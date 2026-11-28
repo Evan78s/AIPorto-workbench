@@ -55,8 +55,14 @@ log "备份完成：$(basename "$LATEST_BACKUP")"
 
 # ---------- 2. 拉取代码 ----------
 log "[2/6] 拉取新代码..."
-if ! git pull --ff-only >>"$LOG" 2>&1; then
-  fail "git pull 失败（可能有本地改动或远端冲突），未做任何更改"
+# 显式指定远端与分支：有些服务器是先 git fetch + git reset 同步的，
+# 本地分支没有 upstream，单纯 git pull 会报 "no tracking information" 而失败。
+BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+[ -n "$BRANCH" ] && [ "$BRANCH" != "HEAD" ] || BRANCH="main"
+git branch --set-upstream-to="origin/$BRANCH" "$BRANCH" >/dev/null 2>&1 || true
+if ! git pull --ff-only origin "$BRANCH" >>"$LOG" 2>&1; then
+  tail -n 20 "$LOG" >&2 || true
+  fail "git pull 失败（可能有本地改动、远端冲突或未配置 upstream），详见 $LOG"
 fi
 NEW_COMMIT="$(git rev-parse HEAD)"
 NEW_SHORT="$(git rev-parse --short HEAD)"
