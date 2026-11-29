@@ -161,22 +161,25 @@ func (a *API) deleteProvider(w http.ResponseWriter, r *http.Request) {
 // 只用该厂商的一把 active key，且密钥不出本机：解密后直接放到请求头。
 func (a *API) fetchProviderModels(w http.ResponseWriter, r *http.Request) {
 	pid := chi.URLParam(r, "id")
-	var baseURL, protocol, encKey string
+	var baseURL, protocol string
+	var encKey []byte
+	// encrypted_key 是 bytea，必须按 []byte 扫描；写成 ::text 会得到 "\x..." 十六进制字符串，
+	// 再转 []byte 就变成 ASCII 文本，DecryptKey 必然报 "key decrypt failed"。
 	err := a.pg.QueryRow(r.Context(), `
 		SELECT p.base_url, p.protocol,
-		       COALESCE((SELECT k.encrypted_key::text FROM upstream_keys k
+		       COALESCE((SELECT k.encrypted_key FROM upstream_keys k
 		                 WHERE k.provider_id=p.id AND k.status='active'
-		                 ORDER BY k.priority, k.id LIMIT 1), '')
+		                 ORDER BY k.priority, k.id LIMIT 1), ''::bytea)
 		FROM upstream_providers p WHERE p.id=$1`, pid).Scan(&baseURL, &protocol, &encKey)
 	if err != nil {
 		writeJSON(w, 404, map[string]string{"error": "provider not found"})
 		return
 	}
-	if encKey == "" {
+	if len(encKey) == 0 {
 		writeJSON(w, 400, map[string]string{"error": "该厂商还没有可用的密钥，请先在「密钥」里添加"})
 		return
 	}
-	plain, err := util.DecryptKey(a.masterKey, []byte(encKey))
+	plain, err := util.DecryptKey(a.masterKey, encKey)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": "key decrypt failed"})
 		return
