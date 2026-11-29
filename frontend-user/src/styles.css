@@ -17,6 +17,11 @@ code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; backgroun
 .topbar { display: flex; align-items: center; justify-content: space-between; padding: 14px 32px;
   background: var(--surface); border-bottom: 1px solid var(--border); }
 .topbar .brand { font-size: 18px; font-weight: 700; color: var(--text); }
+.brand-with-logo { display: inline-flex; align-items: center; gap: 10px; }
+.brand-with-logo .brand-logo { flex: 0 0 auto; }
+.auth-logo { display: flex; justify-content: center; margin-bottom: 16px; }
+.hero-logo { display: flex; justify-content: center; margin-bottom: 18px; }
+.hero-logo .brand-logo { filter: drop-shadow(0 8px 20px rgba(12,68,124,.18)); }
 .topbar .brand span { font-weight: 400; color: var(--muted); }
 .topbar .brand em { display: block; font-size: 11px; font-style: normal; font-weight: 400;
   color: #9ca3af; letter-spacing: 2px; }

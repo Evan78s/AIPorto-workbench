@@ -35,6 +35,17 @@ export default function Register({ onSuccess }) {
   return (
     <div className="auth-wrap">
       <div className="card auth-card">
+        <div className="auth-logo">
+          <svg width="52" height="52" viewBox="0 0 64 64" role="img" aria-label="Aiporto 帆船标志">
+            <rect width="64" height="64" rx="14" fill="#0C447C" />
+            <path d="M32 10 L15 43 L32 43 Z" fill="#FAC775" />
+            <path d="M32 10 L49 43 L32 43 Z" fill="#85B7EB" />
+            <path d="M32 10 L32 46" fill="none" stroke="#FFFFFF" strokeWidth="2.5" />
+            <path d="M23 32 L41 32" fill="none" stroke="#0C447C" strokeWidth="2.5" />
+            <path d="M12 47 Q32 56 52 47 L48 53 Q32 60 16 53 Z" fill="#FFFFFF" />
+            <path d="M8 58 Q16 54 24 58 T40 58 T56 58" fill="none" stroke="#85B7EB" strokeWidth="2.5" strokeLinecap="round" />
+          </svg>
+        </div>
         <h1>注册 Aiporto 账号</h1>
         {step === 1 && (
           <form onSubmit={sendCode} className="form">
