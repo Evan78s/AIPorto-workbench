@@ -102,7 +102,17 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
 
 - **个人资料**（`/profile`）：修改昵称、修改密码。改密码需校验旧密码，成功后所有会话失效，需重新登录。邮箱是登录标识，不可修改。
 - **我的套餐**（`/my-plan`）：查看套餐额度、本月已用/剩余 token、RPM/并发/日 token、已开通的 API Key 前缀；验证当前密码后可自助轮换 API Key（旧 Key 立即停用，新明文只显示一次）。
+- **可用模型**（`/models`）：列出运营方在后台接入、且当前账号可调用的全部模型。每个别名可一键复制，并显示对应的真实模型与厂商；同一别名挂多家厂商时网关会自动分配。这是「后台接入 → 用户可选」链条的关键页面。
 - **接入指南**（`/docs`，无需登录也可看）：完整的 API 对接说明，base URL 由后端 `PUBLIC_BASE_URL` 自动下发，包含 curl / Python / Node.js 示例、OpenClaw / Claude Code 配置、SSE 流式示例和常见问题。
+
+### 模型列表：后台接入 → 用户可选
+
+运营方在后台「简易设置 / 厂商管理 + 模型路由」里接入的厂商与模型，会自动出现在用户端 `/models` 和网关 `GET /v1/models` 里，用户无需运营方逐个告知别名。
+
+- **用户端页面**：`GET /api/user/models`（需登录会话），返回 `{models:[{alias, model, provider, priority}]}`。
+- **网关标准接口**：`GET /v1/models`（需客户 Key `sk-wb-`），返回 OpenAI 兼容的 `{"object":"list","data":[{"id":别名,...}]}`，可直接被 OpenAI SDK / Claude Code / Cursor 等客户端用来拉取可选模型。
+
+两处使用**完全相同的过滤口径**：路由启用、厂商 active、至少一把活跃密钥、且路由为全局或该租户专属——保证用户「看得到的」一定「调得通」。对话请求里 `model` 填别名，网关改写成真实模型名转发；同一别名有多家厂商时按优先级/权重自动分配，并支持故障转移。
 
 ### API Key 自助轮换
 

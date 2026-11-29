@@ -51,6 +51,7 @@ export const userAPI = {
   updateProfile: (nickname) => call('/user/profile', { method: 'PATCH', auth: true, body: { nickname } }),
   changePassword: (oldPassword, newPassword) => call('/user/password', { method: 'POST', auth: true, body: { old_password: oldPassword, new_password: newPassword } }),
   myPlan: () => call('/user/my-plan', { auth: true }),
+  models: () => call('/user/models', { auth: true }),
   keys: () => call('/user/keys', { auth: true }),
   rotateKey: (password) => call('/user/keys/rotate', { method: 'POST', auth: true, body: { password } }),
   config: () => call('/user/config'),

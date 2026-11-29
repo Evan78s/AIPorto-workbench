@@ -3,12 +3,13 @@ package routing
 import (
 	"context"
 	"errors"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"aiporto/internal/util"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var ErrNoRoute = errors.New("no route for model")
@@ -104,6 +105,31 @@ func (r *Router) Resolve(ctx context.Context, tenantID, model string) ([]Candida
 	if len(out) == 0 {
 		return nil, errors.New("no decryptable upstream key")
 	}
+	return out, nil
+}
+
+// AvailableModels 返回该租户当前可调用的全部模型别名（去重、字典序）。
+// 过滤条件与 Resolve 完全一致：只返回已启用、厂商 active、且有可用密钥的路由，
+// 保证「用户端能看到的」与「实际能调通的」一一对应。
+func (r *Router) AvailableModels(ctx context.Context, tenantID string) ([]string, error) {
+	routes, err := r.routesFor(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(routes))
+	for alias, rts := range routes {
+		for _, rt := range rts {
+			if len(rt.keys) > 0 {
+				seen[alias] = struct{}{}
+				break
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for alias := range seen {
+		out = append(out, alias)
+	}
+	sort.Strings(out)
 	return out, nil
 }
 

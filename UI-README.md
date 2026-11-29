@@ -78,6 +78,13 @@
 | POST | `/api/admin/channels/{id}/activate` | 一键切换：同一别名下只启用该通道 |
 | POST | `/api/admin/channels/{id}/models` | 用该通道的 Key 拉取上游模型列表 |
 
+网关 OpenAI 兼容接口（客户 Key `sk-wb-` 鉴权）：
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | `/v1/models` | 列出当前 Key 可调用的全部模型别名（OpenAI 标准格式，供 SDK / Claude Code 等自动发现） |
+| POST | `/v1/chat/completions` | 对话补全，`model` 填上面的别名，支持 `stream: true` |
+
 用户端公开接口（无需鉴权）：
 
 | 方法 | 路径 | 用途 |
@@ -96,6 +103,7 @@
 | --- | --- | --- |
 | POST | `/api/user/logout` | 登出 |
 | GET | `/api/user/me` | 当前用户与套餐 |
+| GET | `/api/user/models` | 可调用的全部模型（别名/真实模型/厂商/优先级），与网关 `/v1/models` 同口径 |
 | POST | `/api/user/orders` | 下单（金额从套餐表读取，不接受前端传入） |
 | GET | `/api/user/orders` | 我的订单 |
 | GET | `/api/user/orders/{order_no}` | 订单详情（含支付二维码/转账信息） |

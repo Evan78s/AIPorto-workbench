@@ -98,6 +98,9 @@ func New(addr string, h *proxy.Handler, st *store.Store, cfg config.Config) *htt
 		_, _ = w.Write([]byte("ok"))
 	})
 
+	// 精确的 /v1/models 必须在通配 /v1/* 之前注册：chi 静态路由优先于通配，
+	// 这里显式保证 OpenAI 客户端能列出当前 Key 可用的全部模型别名。
+	r.Get("/v1/models", h.ServeModels)
 	r.HandleFunc("/v1/*", h.ServeHTTP)
 
 	// B 方案：用户端与支付。邮件未配置时 mailer 为 nil，注册接口返回 503 提示。

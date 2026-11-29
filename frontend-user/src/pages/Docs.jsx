@@ -113,7 +113,8 @@ curl -N ${endpoint} \\
 
           <div className="card">
             <h2>③ 模型别名</h2>
-            <p>请求体里的 <code>model</code> 字段填<strong>模型别名</strong>，不是厂商的真实模型名。网关会根据别名自动路由到对应厂商。可用别名由运营方配置，可调用模型列表接口查看：</p>
+            <p>请求体里的 <code>model</code> 字段填<strong>模型别名</strong>，不是厂商的真实模型名。网关会根据别名自动路由到对应厂商，同一别名挂多家厂商时会自动分配。</p>
+            <p>先到 <Link to="/models">可用模型</Link> 页面查看你能调用的全部别名（可直接复制），或用标准接口拉取：</p>
             <CodeBlock title="查看可用模型" code={`curl ${modelsEndpoint} \\\n  -H "Authorization: Bearer sk-wb-你的APIKey"`} />
             <p className="muted">若返回 <code>no route for model</code>，说明该别名未配置或厂商密钥未就绪，请联系运营方。</p>
           </div>

@@ -8,6 +8,7 @@ import Orders from './pages/Orders'
 import OrderDetail from './pages/OrderDetail'
 import Profile from './pages/Profile'
 import MyPlan from './pages/MyPlan'
+import Models from './pages/Models'
 import Docs from './pages/Docs'
 
 function Shell({ onLogout }) {
@@ -32,6 +33,7 @@ function Shell({ onLogout }) {
         <Link to="/" className="brand">Aiporto <span>智港</span><em>万模入港，统一调度</em></Link>
         <nav>
           <NavLink to="/plans">套餐</NavLink>
+          <NavLink to="/models">可用模型</NavLink>
           <NavLink to="/docs">接入指南</NavLink>
           <NavLink to="/my-plan">我的套餐</NavLink>
           <NavLink to="/orders">我的订单</NavLink>
@@ -55,6 +57,7 @@ function Shell({ onLogout }) {
                   </div>
                   <Link to="/profile" onClick={() => setMenuOpen(false)}>个人资料</Link>
                   <Link to="/my-plan" onClick={() => setMenuOpen(false)}>我的套餐</Link>
+                  <Link to="/models" onClick={() => setMenuOpen(false)}>可用模型</Link>
                   <Link to="/docs" onClick={() => setMenuOpen(false)}>接入指南</Link>
                   <button className="link-btn" onClick={logout}>退出登录</button>
                 </div>
@@ -112,6 +115,7 @@ export default function App() {
       <Route path="/docs" element={<Docs />} />
       <Route element={token ? <Shell onLogout={logout} /> : <Navigate to="/login" replace />}>
         <Route path="/plans" element={<Plans />} />
+        <Route path="/models" element={<Models />} />
         <Route path="/my-plan" element={<MyPlan />} />
         <Route path="/profile" element={<Profile />} />
         <Route path="/orders" element={<Orders />} />

@@ -53,6 +53,7 @@ func (a *API) Mount(r chi.Router) {
 			r.Patch("/profile", a.updateProfile)
 			r.Post("/password", a.changePassword)
 			r.Get("/my-plan", a.myPlan)
+			r.Get("/models", a.listModels)
 			r.Get("/keys", a.keyInfo)
 			r.Post("/keys/rotate", a.rotateKey)
 			r.Post("/orders", a.createOrder)

@@ -44,6 +44,34 @@ func New(a *auth.Authenticator, l *quota.Limiter, r *routing.Router, rep *meteri
 	return &Handler{authn: a, limiter: l, router: r, reporter: rep, client: c}
 }
 
+// ServeModels 实现 OpenAI 兼容的 GET /v1/models：返回当前客户 Key 所属租户可调用的全部模型别名。
+// 与对话请求共用同一套路由过滤条件，保证「列表里能看到的」就一定「调得通」。
+func (h *Handler) ServeModels(w http.ResponseWriter, r *http.Request) {
+	identity, err := h.authn.Authenticate(r.Context(), r.Header.Get("Authorization"))
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	aliases, err := h.router.AvailableModels(r.Context(), identity.TenantID)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "cannot list models")
+		return
+	}
+	type modelObject struct {
+		ID      string `json:"id"`
+		Object  string `json:"object"`
+		Created int64  `json:"created"`
+		OwnedBy string `json:"owned_by"`
+	}
+	data := make([]modelObject, 0, len(aliases))
+	for _, alias := range aliases {
+		data = append(data, modelObject{ID: alias, Object: "model", Created: time.Now().Unix(), OwnedBy: "aiporto"})
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+}
+
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	metrics.Requests.Add(1)

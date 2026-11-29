@@ -138,6 +138,49 @@ func (a *API) myPlan(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// listModels 返回当前用户可调用的全部模型：后台接入的所有厂商模型别名 + 真实模型 + 厂商编号。
+// 过滤口径与网关完全一致（路由启用、厂商 active、至少一把活跃 key、全局或本租户专属），
+// 保证用户端「能看到的」一定「调得通」。同一别名挂多家厂商会各占一行，供前端展示可选通道。
+func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var tenantID string
+	if err := a.pg.QueryRow(ctx, `SELECT id::text FROM tenants WHERE owner_user_id=$1`,
+		userIDFrom(r)).Scan(&tenantID); err != nil {
+		writeJSON(w, 404, map[string]string{"error": "tenant not found"})
+		return
+	}
+	rows, err := a.pg.Query(ctx, `
+		SELECT DISTINCT rr.model_alias, rr.model, p.code, rr.priority
+		FROM routing_rules rr
+		JOIN upstream_providers p ON p.id=rr.provider_id AND p.status='active'
+		WHERE rr.enabled = true
+		  AND (rr.tenant_id IS NULL OR rr.tenant_id = $1)
+		  AND EXISTS (SELECT 1 FROM upstream_keys k
+		              WHERE k.provider_id=p.id AND k.status='active')
+		ORDER BY rr.model_alias, rr.priority, p.code`, tenantID)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	defer rows.Close()
+	type modelView struct {
+		Alias    string `json:"alias"`
+		Model    string `json:"model"`
+		Provider string `json:"provider"`
+		Priority int    `json:"priority"`
+	}
+	models := []modelView{}
+	for rows.Next() {
+		var m modelView
+		if err := rows.Scan(&m.Alias, &m.Model, &m.Provider, &m.Priority); err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		models = append(models, m)
+	}
+	writeJSON(w, 200, map[string]any{"models": models})
+}
+
 // publicConfig 下发前端需要的公开配置。私钥、密钥一律不返回。
 // 网关地址优先取 PUBLIC_BASE_URL，未配置时回退到当前请求的 Host（便于本机/测试环境）。
 func (a *API) publicConfig(w http.ResponseWriter, r *http.Request) {
