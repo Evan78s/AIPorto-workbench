@@ -164,6 +164,43 @@ func (a *API) fetchProviderModels(w http.ResponseWriter, r *http.Request) {
 	a.modelsForProvider(w, r.Context(), chi.URLParam(r, "id"))
 }
 
+// modelListURLs 根据 base_url 与协议生成候选的模型列表地址，按顺序逐个尝试。
+// 各厂商约定并不统一：OpenAI 系是 /v1/models，火山方舟是 /api/v3/models，
+// 有的运营方把 /v1 写进了 base_url。旧实现只试一个固定路径，厂稍一 variation 就 404。
+func modelListURLs(baseURL, protocol string) []string {
+	norm := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if norm == "" {
+		return nil
+	}
+	primary, secondary := "/v1/models", "/models"
+	if protocol == "openai_compatible_no_v1" {
+		primary, secondary = "/models", "/v1/models"
+	}
+	out := []string{}
+	seen := map[string]bool{}
+	add := func(u string) {
+		if u != "" && !seen[u] {
+			seen[u] = true
+			out = append(out, u)
+		}
+	}
+	// 运营方可能把完整 models 端点直接填进了 base_url
+	if strings.HasSuffix(norm, "/models") {
+		return []string{norm}
+	}
+	addPath := func(p string) {
+		// base 已以 /v1 结尾时不要拼成 /v1/v1/models
+		if strings.HasSuffix(norm, "/v1") && p == "/v1/models" {
+			add(norm + "/models")
+		} else {
+			add(norm + p)
+		}
+	}
+	addPath(primary)
+	addPath(secondary)
+	return out
+}
+
 // modelsForProvider 是拉取模型列表的公共实现，供旧的厂商页和新的统一通道页复用。
 func (a *API) modelsForProvider(w http.ResponseWriter, ctx context.Context, pid string) {
 	var baseURL, protocol string
@@ -191,41 +228,53 @@ func (a *API) modelsForProvider(w http.ResponseWriter, ctx context.Context, pid 
 	}
 	defer clear(plain)
 
-	// 无 /v1 协议（火山方舟）用 baseURL+"/models"；普通协议用 baseURL+"/v1/models"。
-	path := "/v1/models"
-	if protocol == "openai_compatible_no_v1" {
-		path = "/models"
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		strings.TrimRight(baseURL, "/")+path, nil)
-	if err != nil {
+	urls := modelListURLs(baseURL, protocol)
+	if len(urls) == 0 {
 		writeJSON(w, 400, map[string]string{"error": "invalid base_url"})
 		return
 	}
-	req.Header.Set("Authorization", "Bearer "+string(plain))
 	client := &http.Client{Timeout: 20 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		writeJSON(w, 502, map[string]string{"error": "上游请求失败: " + err.Error()})
-		return
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		writeJSON(w, 502, map[string]string{"error": "读取上游响应失败"})
-		return
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		writeJSON(w, 502, map[string]string{"error": "上游返回 " + resp.Status + "：" + string(body[:min(len(body), 300)])})
-		return
-	}
 	var parsed struct {
 		Data []struct {
 			ID string `json:"id"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		writeJSON(w, 502, map[string]string{"error": "上游返回的 JSON 无法解析"})
+	attempts := []string{}
+	succeeded := false
+	for _, u := range urls {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			attempts = append(attempts, u+" -> invalid url")
+			continue
+		}
+		req.Header.Set("Authorization", "Bearer "+string(plain))
+		resp, err := client.Do(req)
+		if err != nil {
+			attempts = append(attempts, u+" -> "+err.Error())
+			continue
+		}
+		b, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		resp.Body.Close()
+		if readErr != nil {
+			attempts = append(attempts, u+" -> 读取响应失败")
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			attempts = append(attempts, u+" -> "+resp.Status+" "+string(b[:min(len(b), 120)]))
+			continue
+		}
+		if err := json.Unmarshal(b, &parsed); err != nil {
+			attempts = append(attempts, u+" -> JSON 无法解析")
+			continue
+		}
+		succeeded = true
+		break
+	}
+	if !succeeded {
+		writeJSON(w, 502, map[string]string{
+			"error": "拉取模型失败，已尝试：" + strings.Join(attempts, " | ") +
+				"。若厂商不支持模型列表接口，请在路由里手动填写真实模型名。",
+		})
 		return
 	}
 	models := []string{}

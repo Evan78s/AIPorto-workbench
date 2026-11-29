@@ -50,6 +50,50 @@ func TestProviderKeyEncryptAndHint(t *testing.T) {
 	}
 }
 
+// 拉取模型地址必须覆盖各种 base_url 约定，且不能拼出重复的 /v1。
+func TestModelListURLs(t *testing.T) {
+	cases := []struct {
+		name     string
+		base     string
+		protocol string
+		want     []string
+	}{
+		{
+			name: "普通协议",
+			base: "https://api.deepseek.com", protocol: "openai_compatible",
+			want: []string{"https://api.deepseek.com/v1/models", "https://api.deepseek.com/models"},
+		},
+		{
+			name: "base 已带 /v1 不重复",
+			base: "https://api.openai.com/v1/", protocol: "openai_compatible",
+			want: []string{"https://api.openai.com/v1/models"},
+		},
+		{
+			name: "火山方舟 no_v1 优先 /models",
+			base: "https://ark.cn-beijing.volces.com/api/v3", protocol: "openai_compatible_no_v1",
+			want: []string{"https://ark.cn-beijing.volces.com/api/v3/models", "https://ark.cn-beijing.volces.com/api/v3/v1/models"},
+		},
+		{
+			name: "base 已是完整 models 端点",
+			base: "https://x.com/v1/models", protocol: "openai_compatible",
+			want: []string{"https://x.com/v1/models"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := modelListURLs(c.base, c.protocol)
+			if len(got) != len(c.want) {
+				t.Fatalf("got %v, want %v", got, c.want)
+			}
+			for i := range got {
+				if got[i] != c.want[i] {
+					t.Errorf("[%d] got %q, want %q", i, got[i], c.want[i])
+				}
+			}
+		})
+	}
+}
+
 // 路由查询必须同时匹配全局规则和租户专属规则——这是"租户单独指定模型"的实现基础。
 func TestRouteQuerySupportsTenantOverride(t *testing.T) {
 	// 与 internal/routing/routing.go 的实际 SQL 保持一致的关键子句。
