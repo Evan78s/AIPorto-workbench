@@ -20,8 +20,9 @@
 | 路径 | 页面 | 说明 |
 | --- | --- | --- |
 | `/admin/tenants` | 租户与 key | 列表、创建租户并签发 key、签发额外 key、设置额度 |
-| `/admin/providers` | 厂商管理 | 新增/停用厂商、加密写入厂商 key（只显示掩码）、查看该厂商 key 列表。协议见下方「厂商地址与协议」 |
-| `/admin/routes` | 模型路由 | 新增/编辑/启停/删除路由；全局路由与租户专属路由，别名→真实模型 |
+| `/admin/channels` | 简易设置（新增） | CC Switch 风格单页：名称/别名/Base URL/API Key/真实模型；同一别名点「切换」一键生效，支持拉取模型。已有的厂商/密钥/路由会自动显示为通道 |
+| `/admin/providers` | 厂商管理 | 新增/停用厂商、加密写入厂商 key（只显示掩码）、查看该厂商 key 列表。协议见下方「厂商地址与协议」（高级设置，保留） |
+| `/admin/routes` | 模型路由 | 新增/编辑/启停/删除路由；全局路由与租户专属路由，别名→真实模型（高级设置，保留） |
 | `/admin/usage` | 用量看板 | 按天/按租户/按模型聚合，含 token 与费用，按天有曲线 |
 | `/admin/ledger` | 账本流水 | 手动充值、流水列表 |
 | `/admin/alerts` | 异常告警 | 余额低、单日用量 3 倍突增、上游 429 激增 |
@@ -72,6 +73,10 @@
 | DELETE | `/api/admin/provider-keys/{id}` | 停用厂商 key |
 | GET / POST | `/api/admin/routes` | 路由列表 / 新增路由 |
 | PUT / DELETE | `/api/admin/routes/{id}` | 修改路由（厂商/模型/优先级/启停）/ 删除路由 |
+| GET / POST | `/api/admin/channels` | 通道列表（含 Key 掩码）/ 新增通道（自动建厂商、加密 Key、建路由） |
+| PUT / DELETE | `/api/admin/channels/{id}` | 修改通道（Key 留空则保留原 Key）/ 删除通道（停用路由、归档 Key 与厂商） |
+| POST | `/api/admin/channels/{id}/activate` | 一键切换：同一别名下只启用该通道 |
+| POST | `/api/admin/channels/{id}/models` | 用该通道的 Key 拉取上游模型列表 |
 
 用户端公开接口（无需鉴权）：
 

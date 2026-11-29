@@ -1,6 +1,7 @@
 package consoleapi
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -160,12 +161,16 @@ func (a *API) deleteProvider(w http.ResponseWriter, r *http.Request) {
 // 供后台「模型路由」下拉选择，避免手抄模型名出错。
 // 只用该厂商的一把 active key，且密钥不出本机：解密后直接放到请求头。
 func (a *API) fetchProviderModels(w http.ResponseWriter, r *http.Request) {
-	pid := chi.URLParam(r, "id")
+	a.modelsForProvider(w, r.Context(), chi.URLParam(r, "id"))
+}
+
+// modelsForProvider 是拉取模型列表的公共实现，供旧的厂商页和新的统一通道页复用。
+func (a *API) modelsForProvider(w http.ResponseWriter, ctx context.Context, pid string) {
 	var baseURL, protocol string
 	var encKey []byte
 	// encrypted_key 是 bytea，必须按 []byte 扫描；写成 ::text 会得到 "\x..." 十六进制字符串，
 	// 再转 []byte 就变成 ASCII 文本，DecryptKey 必然报 "key decrypt failed"。
-	err := a.pg.QueryRow(r.Context(), `
+	err := a.pg.QueryRow(ctx, `
 		SELECT p.base_url, p.protocol,
 		       COALESCE((SELECT k.encrypted_key FROM upstream_keys k
 		                 WHERE k.provider_id=p.id AND k.status='active'
@@ -191,7 +196,7 @@ func (a *API) fetchProviderModels(w http.ResponseWriter, r *http.Request) {
 	if protocol == "openai_compatible_no_v1" {
 		path = "/models"
 	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet,
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		strings.TrimRight(baseURL, "/")+path, nil)
 	if err != nil {
 		writeJSON(w, 400, map[string]string{"error": "invalid base_url"})

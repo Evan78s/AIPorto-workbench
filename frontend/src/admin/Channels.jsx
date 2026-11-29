@@ -1,0 +1,178 @@
+import { useState } from 'react'
+import { adminAPI } from '../api'
+import { useFetch } from '../components/useFetch'
+
+const empty = {
+  name: '', alias: '', base_url: '', protocol: '',
+  api_key: '', model: '', priority: 100, enabled: true,
+}
+
+const PROTOCOL_LABELS = {
+  openai_compatible: 'OpenAI 兼容（自动拼 /v1）',
+  openai_compatible_no_v1: 'OpenAI 兼容 · 无 /v1（火山方舟）',
+}
+
+export default function Channels() {
+  const channels = useFetch(() => adminAPI.get('/admin/channels'), [])
+  const [form, setForm] = useState(empty)
+  const [editing, setEditing] = useState(null)
+  const [models, setModels] = useState([])
+  const [msg, setMsg] = useState('')
+  const [okMsg, setOkMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  function notify(err) { setOkMsg(''); setMsg(err.message || String(err)) }
+  function success(text) {
+    setMsg(''); setOkMsg(text)
+    setTimeout(() => setOkMsg(''), 4000)
+  }
+
+  async function reload() { await channels.reload() }
+
+  async function save(e) {
+    e.preventDefault()
+    setBusy(true); setMsg('')
+    try {
+      await adminAPI.post('/admin/channels', form)
+      setForm(empty)
+      await reload()
+      success('通道已创建')
+    } catch (err) { notify(err) } finally { setBusy(false) }
+  }
+
+  async function saveEdit(e) {
+    e.preventDefault()
+    setBusy(true); setMsg('')
+    try {
+      const payload = { ...editing }
+      if (!payload.api_key) delete payload.api_key // 留空表示保留原 Key
+      await adminAPI.put(`/admin/channels/${editing.id}`, payload)
+      setEditing(null); setModels([])
+      await reload()
+      success('通道已更新')
+    } catch (err) { notify(err) } finally { setBusy(false) }
+  }
+
+  async function activate(c) {
+    try {
+      await adminAPI.post(`/admin/channels/${c.id}/activate`, {})
+      await reload()
+      success(`已切换到 ${c.name}`)
+    } catch (err) { notify(err) }
+  }
+
+  async function remove(c) {
+    if (!window.confirm(`确认删除通道「${c.name}」？该通道会立即停止生效。`)) return
+    try {
+      await adminAPI.delete(`/admin/channels/${c.id}`)
+      await reload()
+      success('通道已删除')
+    } catch (err) { notify(err) }
+  }
+
+  async function fetchModels(id) {
+    if (!id) return
+    setBusy(true); setMsg('')
+    try {
+      const res = await adminAPI.post(`/admin/channels/${id}/models`, {})
+      const list = res.models || []
+      setModels(list)
+      if (editing && list.length) setEditing((cur) => ({ ...cur, model: list[0] }))
+      success(`已拉取 ${list.length} 个模型`)
+    } catch (err) { notify(err) } finally { setBusy(false) }
+  }
+
+  return (
+    <>
+      <h1>简易设置</h1>
+      <p className="muted">
+        像 CC Switch 一样配置：一条通道 = 一个模型别名 + 一个上游地址 + 一把 Key + 一个真实模型。
+        同一别名下点「切换」即可启用目标通道、自动停用其他通道；改完立即生效。
+        原有「厂商管理」「模型路由」两页仍保留，可作为高级设置继续使用，两边数据互通。
+      </p>
+      {msg && <div className="error" role="alert">{msg}</div>}
+      {okMsg && <div className="badge active">{okMsg}</div>}
+
+      <div className="card table-wrap">
+        <h2>通道列表</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>名称</th><th>模型别名</th><th>Base URL</th><th>协议</th>
+              <th>真实模型</th><th>Key</th><th>状态</th><th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(channels.data || []).map((c) => (
+              <tr key={c.id}>
+                <td><strong>{c.name}</strong></td>
+                <td><code>{c.alias}</code></td>
+                <td className="muted">{c.base_url}</td>
+                <td className="muted">{c.protocol === 'openai_compatible_no_v1' ? '无 /v1' : '标准'}</td>
+                <td><code>{c.model}</code></td>
+                <td className="muted">{c.key_hint || '-'}</td>
+                <td>
+                  {c.enabled
+                    ? <span className="badge active">当前生效</span>
+                    : <span className="badge">备用</span>}
+                </td>
+                <td>
+                  {!c.enabled && <button className="secondary" onClick={() => activate(c)}>切换</button>}
+                  {c.enabled && <button className="secondary" disabled>使用中</button>}{' '}
+                  <button className="secondary" onClick={() => { setEditing({ ...c, api_key: '' }); fetchModels(c.id) }}>编辑</button>{' '}
+                  <button className="secondary" onClick={() => remove(c)}>删除</button>
+                </td>
+              </tr>
+            ))}
+            {channels.data && channels.data.length === 0 && (
+              <tr><td colSpan="8" className="empty">暂无通道，在下方添加第一条</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {editing && (
+        <div className="card">
+          <h2>编辑通道 · <code>{editing.alias}</code></h2>
+          <form onSubmit={saveEdit} className="grid cols-3">
+            <input placeholder="名称，如 火山方舟主账号" value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} required />
+            <input placeholder="模型别名，如 ark-code-latest" value={editing.alias} onChange={(e) => setEditing({ ...editing, alias: e.target.value })} required />
+            <input placeholder="https://ark.cn-beijing.volces.com/api/v3" value={editing.base_url} onChange={(e) => setEditing({ ...editing, base_url: e.target.value })} required />
+            <select value={editing.protocol} onChange={(e) => setEditing({ ...editing, protocol: e.target.value })}>
+              {Object.entries(PROTOCOL_LABELS).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+            </select>
+            <input type="password" placeholder="新 API Key（留空则保留原 Key）" value={editing.api_key} onChange={(e) => setEditing({ ...editing, api_key: e.target.value })} autoComplete="off" />
+            <input list="edit-model-list" placeholder="真实模型名" value={editing.model} onChange={(e) => setEditing({ ...editing, model: e.target.value })} required />
+            <datalist id="edit-model-list">{models.map((m) => <option key={m} value={m} />)}</datalist>
+            <button type="button" className="secondary" onClick={() => fetchModels(editing.id)} disabled={busy}>拉取模型</button>
+            <input type="number" placeholder="优先级" value={editing.priority} onChange={(e) => setEditing({ ...editing, priority: e.target.value })} />
+            <button disabled={busy}>保存</button>
+            <button type="button" className="secondary" onClick={() => { setEditing(null); setModels([]) }}>取消</button>
+          </form>
+          <p className="muted">保存时如果填了新的 API Key，旧 Key 会被归档，不会继续参与调用。</p>
+        </div>
+      )}
+
+      <div className="card">
+        <h2>新增通道</h2>
+        <form onSubmit={save} className="grid cols-3">
+          <input placeholder="名称，如 DeepSeek 主力" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
+          <input placeholder="模型别名，如 deepseek-chat" value={form.alias} onChange={(e) => setForm({ ...form, alias: e.target.value })} required />
+          <input placeholder="https://api.deepseek.com" value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} required />
+          <select value={form.protocol} onChange={(e) => setForm({ ...form, protocol: e.target.value })}>
+            <option value="">自动识别协议</option>
+            {Object.entries(PROTOCOL_LABELS).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+          </select>
+          <input type="password" placeholder="API Key（只写，不回显）" value={form.api_key} onChange={(e) => setForm({ ...form, api_key: e.target.value })} required autoComplete="off" />
+          <input placeholder="真实模型名（留空则同别名）" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} />
+          <input type="number" placeholder="优先级" value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })} />
+          <button disabled={busy}>{busy ? '保存中…' : '添加通道'}</button>
+        </form>
+        <p className="muted">
+          火山方舟填 <code>https://ark.cn-beijing.volces.com/api/v3</code>，协议会自动识别为「无 /v1」。
+          创建后点「编辑 → 拉取模型」可把上游支持的真实模型带出来。
+        </p>
+      </div>
+    </>
+  )
+}

@@ -107,14 +107,14 @@ func (a *API) Mount(r chi.Router, extra ...func(chi.Router)) {
 			r.Post("/tenants/{id}/keys", a.issueKey)
 			r.Get("/tenants/{id}/keys", a.adminListKeys)
 			r.Put("/tenants/{id}/quota", a.updateQuota)
-		r.Get("/plans", a.listPlans)
-		r.Post("/plans", a.createPlan)
-		r.Put("/plans/{id}", a.updatePlan)
-		r.Delete("/plans/{id}", a.deletePlan)
-		r.Get("/pricing", a.listPricing)
-		r.Delete("/pricing/{id}", a.deletePricing)
-		r.Get("/payment/status", a.paymentStatus)
-		r.Get("/system/version", a.systemVersion)
+			r.Get("/plans", a.listPlans)
+			r.Post("/plans", a.createPlan)
+			r.Put("/plans/{id}", a.updatePlan)
+			r.Delete("/plans/{id}", a.deletePlan)
+			r.Get("/pricing", a.listPricing)
+			r.Delete("/pricing/{id}", a.deletePricing)
+			r.Get("/payment/status", a.paymentStatus)
+			r.Get("/system/version", a.systemVersion)
 			r.Get("/usage", a.adminUsage)
 			r.Get("/ledger", a.adminLedger)
 			r.Post("/recharge", a.recharge)
@@ -125,14 +125,21 @@ func (a *API) Mount(r chi.Router, extra ...func(chi.Router)) {
 			r.Post("/providers", a.createProvider)
 			r.Put("/providers/{id}", a.updateProvider)
 			r.Delete("/providers/{id}", a.deleteProvider)
-		r.Get("/providers/{id}/keys", a.listProviderKeys)
-		r.Get("/providers/{id}/models", a.fetchProviderModels)
-		r.Post("/providers/{id}/keys", a.createProviderKey)
+			r.Get("/providers/{id}/keys", a.listProviderKeys)
+			r.Get("/providers/{id}/models", a.fetchProviderModels)
+			r.Post("/providers/{id}/keys", a.createProviderKey)
 			r.Delete("/provider-keys/{id}", a.deleteProviderKey)
 			r.Get("/routes", a.listRoutes)
 			r.Post("/routes", a.createRoute)
 			r.Put("/routes/{id}", a.updateRoute)
 			r.Delete("/routes/{id}", a.deleteRoute)
+			// CC Switch 风格的统一通道：新增简易设置页使用，旧三层接口与页面继续保留。
+			r.Get("/channels", a.listChannels)
+			r.Post("/channels", a.createChannel)
+			r.Put("/channels/{id}", a.updateChannel)
+			r.Post("/channels/{id}/activate", a.activateChannel)
+			r.Post("/channels/{id}/models", a.channelModels)
+			r.Delete("/channels/{id}", a.deleteChannel)
 			for _, fn := range extra {
 				if fn != nil {
 					fn(r)
@@ -1059,7 +1066,7 @@ func (a *API) writeAgg(w http.ResponseWriter, r *http.Request, sql string, args 
 // systemVersion 返回当前构建版本与升级命令。只做只读展示，不执行任何系统操作。
 func (a *API) systemVersion(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, 200, map[string]any{
-		"version":       version.Get(),
+		"version":        version.Get(),
 		"update_command": "cd /www/docker/aiporto && bash scripts/update.sh",
 		"install_dir":    "/www/docker/aiporto",
 	})

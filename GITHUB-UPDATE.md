@@ -92,7 +92,7 @@ docker compose -f /www/docker/aiporto/docker-compose.prod.yaml ps
 
 1. **`.env` 新增配置**：对照新的 `.env.example` 手动补 `USER_PORTAL_URL`、`PUBLIC_BASE_URL`、`SMTP_HOST/PORT/USER/PASS/FROM/TLS`。SMTP 不配的话，用户注册接口会返回 503。旧 `.env` 不会被 `git pull` 覆盖。
 2. **宝塔加一个用户端站点**：域名 `user.你的域名.com`，反向代理目标 `http://127.0.0.1:8082`，申请 SSL。网关和 admin 两个站点不用动。
-3. **厂商 key 改到后台填**：进入 `/admin` →「厂商管理」「模型路由」页面直接填，不用再跑 seed 命令；已录的 key 不受影响。
+3. **厂商 key 改到后台填**：推荐进入 `/admin` →「简易设置」页，一条通道填完名称/别名/Base URL/API Key/真实模型即可，点「切换」一键生效；原来的「厂商管理」「模型路由」两页仍保留作为高级设置，已录的 key 不受影响，也不用再跑 seed 命令。
 
 ## 出问题怎么退回
 
