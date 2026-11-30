@@ -9,7 +9,7 @@ const empty = {
 
 const PROTOCOL_LABELS = {
   openai_compatible: 'OpenAI 兼容（自动拼 /v1）',
-  openai_compatible_no_v1: 'OpenAI 兼容 · 无 /v1（火山方舟）',
+  openai_compatible_no_v1: 'OpenAI 兼容 · 无 /v1（火山方舟 / 订阅制）',
 }
 
 export default function Channels() {
@@ -169,8 +169,8 @@ export default function Channels() {
           <button disabled={busy}>{busy ? '保存中…' : '添加通道'}</button>
         </form>
         <p className="muted">
-          火山方舟填 <code>https://ark.cn-beijing.volces.com/api/v3</code>，协议会自动识别为「无 /v1」。
-          创建后点「编辑 → 拉取模型」可把上游支持的真实模型带出来。
+          按量计费的火山方舟填 <code>https://ark.cn-beijing.volces.com/api/v3</code>，创建后点「编辑 → 拉取模型」可带出真实模型名。
+          <br />若用的是 <strong>Agent Plan / Coding Plan 订阅套餐</strong>，Base URL 填 <code>.../api/plan/v3</code> 或 <code>.../api/coding/v3</code>（协议选「无 /v1」），这类套餐<strong>不支持自动拉取</strong>，直接在「真实模型」里手动填套餐内的模型名（如 <code>ark-code-latest</code>）即可。
         </p>
       </div>
     </>

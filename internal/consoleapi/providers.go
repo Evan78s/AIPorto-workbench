@@ -164,8 +164,23 @@ func (a *API) fetchProviderModels(w http.ResponseWriter, r *http.Request) {
 	a.modelsForProvider(w, r.Context(), chi.URLParam(r, "id"))
 }
 
+// subscriptionModelsHint 识别订阅制上游（其 base_url 带固定路径段），
+// 这类上游不提供 OpenAI /models 端点，模型名由套餐约定。
+// 返回非空字符串时，调用方应直接把引导展示给用户，不再发注定失败的请求。
+func subscriptionModelsHint(baseURL string) string {
+	lower := strings.ToLower(baseURL)
+	switch {
+	case strings.Contains(lower, "/api/plan"):
+		return "这是火山方舟 Agent Plan（订阅套餐），不支持自动拉取模型列表。请在「真实模型」里手动填写套餐内的模型名，例如 ark-code-latest、doubao-seed-evolving；完整可选模型见火山引擎控制台「Agent Plan → 支持模型」。Base URL 保持 https://ark.cn-beijing.volces.com/api/plan/v3 不变，协议选「无 /v1」。"
+	case strings.Contains(lower, "/api/coding"):
+		return "这是火山方舟 Coding Plan（订阅套餐），不支持自动拉取模型列表。请在「真实模型」里手动填写套餐内的模型名，例如 ark-code-latest、doubao-seed-2.1-pro；Base URL 保持 https://ark.cn-beijing.volces.com/api/coding/v3 不变，协议选「无 /v1」。"
+	default:
+		return ""
+	}
+}
+
 // modelListURLs 根据 base_url 与协议生成候选的模型列表地址，按顺序逐个尝试。
-// 各厂商约定并不统一：OpenAI 系是 /v1/models，火山方舟是 /api/v3/models，
+// 各厂商约定并不统一：OpenAI 系是 /v1/models，火山方舟按量计费是 /api/v3/models，
 // 有的运营方把 /v1 写进了 base_url。旧实现只试一个固定路径，厂稍一 variation 就 404。
 func modelListURLs(baseURL, protocol string) []string {
 	norm := strings.TrimRight(strings.TrimSpace(baseURL), "/")
@@ -219,6 +234,13 @@ func (a *API) modelsForProvider(w http.ResponseWriter, ctx context.Context, pid 
 	}
 	if len(encKey) == 0 {
 		writeJSON(w, 400, map[string]string{"error": "该厂商还没有可用的密钥，请先在「密钥」里添加"})
+		return
+	}
+	// 订阅制上游（火山方舟 Agent Plan / Coding Plan 等）不提供 /models 端点，
+	// 模型名由套餐约定、需在配置文件里静态指定。直接发请求只会得到 401/404，
+	// 这里提前返回可操作的引导，避免用户对着晦涩的上游报错猜。
+	if hint := subscriptionModelsHint(baseURL); hint != "" {
+		writeJSON(w, 400, map[string]string{"error": hint})
 		return
 	}
 	plain, err := util.DecryptKey(a.masterKey, encKey)

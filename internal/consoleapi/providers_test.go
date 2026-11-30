@@ -94,6 +94,28 @@ func TestModelListURLs(t *testing.T) {
 	}
 }
 
+// 订阅制上游不能拉取模型列表，必须给出可操作的手动填写引导。
+func TestSubscriptionModelsHint(t *testing.T) {
+	cases := []struct {
+		base     string
+		wantHint bool
+	}{
+		{"https://ark.cn-beijing.volces.com/api/plan/v3", true},
+		{"https://ark.cn-beijing.volces.com/api/coding/v3", true},
+		{"https://ark.cn-beijing.volces.com/api/v3", false},
+		{"https://api.deepseek.com", false},
+	}
+	for _, c := range cases {
+		got := subscriptionModelsHint(c.base)
+		if (got != "") != c.wantHint {
+			t.Errorf("base=%s hint=%q wantHint=%v", c.base, got, c.wantHint)
+		}
+		if c.wantHint && !strings.Contains(got, "手动") {
+			t.Errorf("base=%s hint should mention manual fill: %q", c.base, got)
+		}
+	}
+}
+
 // 路由查询必须同时匹配全局规则和租户专属规则——这是"租户单独指定模型"的实现基础。
 func TestRouteQuerySupportsTenantOverride(t *testing.T) {
 	// 与 internal/routing/routing.go 的实际 SQL 保持一致的关键子句。
