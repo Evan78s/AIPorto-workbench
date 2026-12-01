@@ -85,7 +85,7 @@
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| GET | `/v1/models` | 列出当前 Key 可调用的全部模型别名（OpenAI 标准格式，供 SDK / Claude Code 等自动发现） |
+| GET | `/v1/models` | 列出当前 Key 可调用的全部模型别名（OpenAI 标准格式，供 OpenAI SDK / Cursor / OpenClaw 等兼容客户端使用；Claude Code 不走此接口） |
 | POST | `/v1/chat/completions` | 对话补全，`model` 填上面的别名，支持 `stream: true` |
 
 用户端公开接口（无需鉴权）：

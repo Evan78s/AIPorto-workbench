@@ -145,7 +145,8 @@ Model:         ${modelAlias}`
             </tbody>
           </table>
         </div>
-        <CodeBox title="OpenClaw / Claude Code / 任意 Agent 填这三项" code={agentConfig} />
+        <CodeBox title="OpenClaw / Cursor / Cline 等 OpenAI 兼容 Agent 填这三项" code={agentConfig} />
+        <p className="muted" style={{ marginTop: 8 }}>Claude Code 走 Anthropic Messages 协议，不能直接用上面三项；需按 <Link to="/docs">接入指南</Link> 的「Claude Code」一节配置 <code>ANTHROPIC_BASE_URL</code> 等变量。</p>
         <CodeBox title="curl 快速验证" code={curlCode} />
         <p className="muted">完整示例见 <Link to="/docs">接入指南</Link>。程序也可调用 <code>GET /v1/models</code> 自动拉取可用别名。</p>
       </div>

@@ -111,9 +111,41 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
 运营方在后台「简易设置 / 厂商管理 + 模型路由」里接入的厂商与模型，会自动出现在用户端 `/models` 和网关 `GET /v1/models` 里，用户无需运营方逐个告知别名。
 
 - **用户端页面**：`GET /api/user/models`（需登录会话），返回 `{models:[{alias, model, provider, priority}]}`。
-- **网关标准接口**：`GET /v1/models`（需客户 Key `sk-wb-`），返回 OpenAI 兼容的 `{"object":"list","data":[{"id":别名,...}]}`，可直接被 OpenAI SDK / Claude Code / Cursor 等客户端用来拉取可选模型。
+- **网关标准接口**：`GET /v1/models`（需客户 Key `sk-wb-`），返回 OpenAI 兼容的 `{"object":"list","data":[{"id":别名,...}]}`，可被 OpenAI SDK / Cursor / OpenClaw 等 **OpenAI 兼容**客户端用来拉取可选模型。**Claude Code 不使用这个接口**——它走 Anthropic Messages 协议，需要 Anthropic 兼容端点，详见下方说明。
 
 两处使用**完全相同的过滤口径**：路由启用、厂商 active、至少一把活跃密钥、且路由为全局或该租户专属——保证用户「看得到的」一定「调得通」。对话请求里 `model` 填别名，网关改写成真实模型名转发；同一别名有多家厂商时按优先级/权重自动分配，并支持故障转移。
+
+### Claude Code 接入（重要：协议不同）
+
+Claude Code **不是** OpenAI 兼容客户端。它只走 Anthropic Messages 协议（`POST /v1/messages`），浏览器里的 `model` 别名列表、`GET /v1/models` 对它都不适用。用 CC Switch 或直接改 `~/.claude/settings.json` 时，正确字段是：
+
+```json
+{
+  "env": {
+    "ANTHROPIC_AUTH_TOKEN": "<Key>",
+    "ANTHROPIC_BASE_URL": "<Anthropic 兼容端点，不带 /v1>",
+    "ANTHROPIC_MODEL": "<该端点认识的模型名>",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "<轻量模型>",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "<日常模型>",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "<复杂模型>",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "<子 Agent 模型>",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+  }
+}
+```
+
+同时在 `~/.claude.json` 里设 `"hasCompletedOnboarding": true` 可跳过官方登录验证。
+
+**当前状态**：Aiporto 网关只提供 OpenAI 兼容端点（`/v1/chat/completions`、`/v1/models`），**还没有 Anthropic Messages 端点**，因此暂时不能作为 `ANTHROPIC_BASE_URL` 使用。要把 Claude Code 的流量纳入网关统一计费/限流，需要先给网关增加 `/v1/messages` 兼容层（Anthropic ↔ OpenAI 双向转换）。
+
+在兼容层就绪前，Claude Code 只能直连厂商官方 Anthropic 端点。以火山方舟订阅制为例：
+
+- Agent Plan：`ANTHROPIC_BASE_URL=https://ark.cn-beijing.volces.com/api/plan`
+- Coding Plan：`ANTHROPIC_BASE_URL=https://ark.cn-beijing.volces.com/api/coding`
+- Token 用订阅**专属** Key，不能用普通方舟 Key，也不能用 DeepSeek Key
+- 模型填 `ark-code-latest` 或套餐支持的 Model Name；**不要填 `claude-sonnet-5`**——那不是订阅套餐里的模型 ID，会报 `may not exist or you may not have access`
+
+> 注意 `/api/v3` 是按量计费端点，用它不会消耗订阅额度，会另外计费。
 
 ### API Key 自助创建与轮换
 
