@@ -304,16 +304,21 @@ func (a *API) deleteChannel(w http.ResponseWriter, r *http.Request) {
 // 拉取模型列表对订阅制上游（Agent Plan / Coding Plan）本就不适用。
 func (a *API) testChannel(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	var baseURL, protocol, model string
+	var baseURL, protocol, model, keyHint string
 	var encKey []byte
+	// 与 listChannels / 网关路由保持一致的取 Key 条件：租户专属优先，且不过滤掉全局 Key。
 	err := a.pg.QueryRow(r.Context(), `
 		SELECT p.base_url, p.protocol, rr.model,
-		       COALESCE((SELECT k.encrypted_key FROM upstream_keys k
-		                 WHERE k.provider_id=p.id AND k.status='active'
-		                 ORDER BY k.priority, k.id LIMIT 1), ''::bytea)
+		       COALESCE(k.encrypted_key, ''::bytea), COALESCE(k.key_hint, '')
 		FROM routing_rules rr
 		JOIN upstream_providers p ON p.id=rr.provider_id AND p.status='active'
-		WHERE rr.id=$1`, id).Scan(&baseURL, &protocol, &model, &encKey)
+		LEFT JOIN LATERAL (
+		    SELECT encrypted_key, key_hint FROM upstream_keys
+		    WHERE provider_id=p.id AND status='active'
+		      AND (tenant_id IS NULL OR tenant_id=rr.tenant_id)
+		    ORDER BY priority, id LIMIT 1
+		) k ON true
+		WHERE rr.id=$1`, id).Scan(&baseURL, &protocol, &model, &encKey, &keyHint)
 	if err != nil {
 		writeJSON(w, 404, map[string]string{"error": "通道不存在或厂商已停用"})
 		return
@@ -355,7 +360,7 @@ func (a *API) testChannel(w http.ResponseWriter, r *http.Request) {
 	resp, err := client.Do(req)
 	if err != nil {
 		writeJSON(w, 200, map[string]any{
-			"ok": false, "url": url,
+			"ok": false, "url": url, "model": model, "key_hint": keyHint,
 			"error":    "连接上游失败：" + err.Error() + "。请检查 Base URL 是否正确、服务器能否访问该地址。",
 			"diagnose": "服务器无法连到上游，通常是地址写错、DNS 解析失败或网络不通；订阅制套餐请确认用的是专属 Base URL。",
 		})
@@ -367,7 +372,7 @@ func (a *API) testChannel(w http.ResponseWriter, r *http.Request) {
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		writeJSON(w, 200, map[string]any{
-			"ok": false, "url": url, "status": resp.StatusCode,
+			"ok": false, "url": url, "status": resp.StatusCode, "model": model, "key_hint": keyHint,
 			"error":    "上游返回 " + resp.Status + "：" + string(body[:min(len(body), 500)]),
 			"diagnose": diagnoseUpstreamStatus(resp.StatusCode, string(body)),
 		})
@@ -384,14 +389,14 @@ func (a *API) testChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil || len(parsed.Choices) == 0 {
 		writeJSON(w, 200, map[string]any{
-			"ok": false, "url": url, "status": resp.StatusCode,
+			"ok": false, "url": url, "status": resp.StatusCode, "model": model, "key_hint": keyHint,
 			"error":    "上游返回 200 但内容不是有效对话响应：" + string(body[:min(len(body), 500)]),
 			"diagnose": "可能模型名不对或上游返回的格式非 OpenAI 兼容。请确认「真实模型名」填写正确。",
 		})
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"ok": true, "url": url, "status": resp.StatusCode,
+		"ok": true, "url": url, "status": resp.StatusCode, "key_hint": keyHint,
 		"model": parsed.Model, "elapsed_ms": elapsed,
 		"reply":   parsed.Choices[0].Message.Content,
 		"message": "连接成功，厂商已接通。用户端现在可以选用这个通道的模型别名。",

@@ -107,9 +107,10 @@ export default function Channels() {
         <div className={`card ${testResult.ok ? 'ok-msg' : 'error'}`}>
           <h2>{testResult.ok ? '✓ 连接成功' : '✗ 连接失败'} · {testResult.channel}</h2>
           <p><strong>请求地址：</strong><code>{testResult.url}</code></p>
+          <p><strong>使用 Key：</strong><code>{testResult.key_hint || '(未显示)'}</code>　<strong>真实模型：</strong><code>{testResult.model || '(未设置)'}</code></p>
           {testResult.ok ? (
             <>
-              <p><strong>耗时：</strong>{testResult.elapsed_ms} ms　<strong>实际模型：</strong><code>{testResult.model}</code></p>
+              <p><strong>耗时：</strong>{testResult.elapsed_ms} ms</p>
               <p><strong>回复：</strong>{testResult.reply || '(空)'}</p>
               <p>{testResult.message}</p>
             </>
@@ -118,6 +119,7 @@ export default function Channels() {
               {testResult.status && <p><strong>HTTP 状态：</strong>{testResult.status}</p>}
               <p><strong>上游返回：</strong>{testResult.error}</p>
               {testResult.diagnose && <p><strong>诊断：</strong>{testResult.diagnose}</p>}
+              <p className="muted">若这里的 Key 尾号和你刚保存的不一致，说明改到了别的通道，或保存时 API Key 输入框留空了（留空代表不修改）。</p>
             </>
           )}
         </div>
