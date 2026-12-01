@@ -37,7 +37,7 @@ export default function Docs() {
   -H "Authorization: Bearer sk-wb-你的APIKey" \\
   -H "Content-Type: application/json" \\
   -d '{
-    "model": "你的模型别名",
+    "model": "你的模型名",
     "messages": [{"role": "user", "content": "你好"}],
     "stream": false
   }'`
@@ -50,7 +50,7 @@ client = OpenAI(
 )
 
 resp = client.chat.completions.create(
-    model="你的模型别名",
+    model="你的模型名",
     messages=[{"role": "user", "content": "你好"}],
 )
 print(resp.choices[0].message.content)`
@@ -63,7 +63,7 @@ const client = new OpenAI({
 });
 
 const resp = await client.chat.completions.create({
-  model: "你的模型别名",
+  model: "你的模型名",
   messages: [{ role: "user", content: "你好" }],
 });
 console.log(resp.choices[0].message.content);`
@@ -72,7 +72,7 @@ console.log(resp.choices[0].message.content);`
 curl -N ${endpoint} \\
   -H "Authorization: Bearer sk-wb-你的APIKey" \\
   -H "Content-Type: application/json" \\
-  -d '{"model":"你的模型别名","stream":true,
+  -d '{"model":"你的模型名","stream":true,
        "messages":[{"role":"user","content":"写首诗"}]}'`
 
   return (
@@ -89,39 +89,28 @@ curl -N ${endpoint} \\
       {tab === 'quickstart' && (
         <>
           <div className="card">
-            <h2>① 准备 API Key</h2>
-            <ol className="steps">
-              <li>注册并登录账号，默认进入 <Link to="/workbench">模型配置</Link>；在这里选模型、看 Key 和用量。还没有套餐时先到 <Link to="/plans">套餐</Link> 完成购买。</li>
-              <li>支付成功后到 <Link to="/workbench">模型配置</Link> 创建或轮换 Key，或到 <Link to="/orders">我的订单</Link> 详情领取一次性明文 <strong>API Key</strong> 与 <strong>控制台令牌</strong>（明文只显示一次，请立即保存）。</li>
-              <li>API Key 形如 <code>sk-wb-xxxxxxxx</code>，请妥善保管，不要提交到代码仓库或公开渠道。</li>
-            </ol>
+            <h2>① 拿 API Key</h2>
+            <p>注册登录后进入 <Link to="/workbench">模型配置</Link>，创建 Key（明文只显示一次，请立即保存）。或到 <Link to="/orders">我的订单</Link> 详情领取。Key 形如 <code>sk-wb-xxxxxxxx</code>。</p>
+            <p className="muted">还没有套餐？先到 <Link to="/plans">套餐</Link> 购买。</p>
           </div>
 
           <div className="card">
-            <h2>② 接口地址</h2>
+            <h2>② 复制三项配置</h2>
+            <p>和 DeepSeek 官方一样，只需 Base URL、Key、模型名三项，其余代码不用改：</p>
             <table className="kv-table">
               <tbody>
-                <tr><th>接口地址（Base URL）</th><td><code>{base}</code></td></tr>
-                <tr><th>对话补全</th><td><code>POST {config?.chat_path || '/v1/chat/completions'}</code></td></tr>
-                <tr><th>模型列表</th><td><code>GET /v1/models</code></td></tr>
-                <tr><th>鉴权方式</th><td><code>Authorization: Bearer sk-wb-你的APIKey</code></td></tr>
-                <tr><th>协议</th><td>OpenAI 兼容（支持 <code>stream: true</code> 流式输出）</td></tr>
+                <tr><th>API Base URL</th><td><code>{base}/v1</code></td></tr>
+                <tr><th>API Key</th><td><code>sk-wb-你的APIKey</code></td></tr>
+                <tr><th>模型名（Model）</th><td>到 <Link to="/workbench">模型配置</Link> 一键复制；通常就是 <code>deepseek-chat</code> 这类官方名</td></tr>
               </tbody>
             </table>
-            <p className="muted" style={{ marginTop: 10 }}>完整对话地址：<code>{endpoint}</code></p>
+            <p className="muted" style={{ marginTop: 10 }}>鉴权：<code>Authorization: Bearer sk-wb-你的APIKey</code>。完整对话地址 <code>{endpoint}</code>，模型列表 <code>{modelsEndpoint}</code>。支持 <code>stream: true</code> 流式输出。</p>
           </div>
 
           <div className="card">
-            <h2>③ 模型别名</h2>
-            <p>请求体里的 <code>model</code> 字段填<strong>模型别名</strong>，不是厂商的真实模型名。网关会根据别名自动路由到对应厂商，同一别名挂多家厂商时会自动分配。</p>
-            <p>先到 <Link to="/models">可用模型</Link> 页面查看你能调用的全部别名（可直接复制），或用标准接口拉取：</p>
-            <CodeBlock title="查看可用模型" code={`curl ${modelsEndpoint} \\\n  -H "Authorization: Bearer sk-wb-你的APIKey"`} />
-            <p className="muted">若返回 <code>no route for model</code>，说明该别名未配置或厂商密钥未就绪，请联系运营方。</p>
-          </div>
-
-          <div className="card">
-            <h2>④ 第一个请求</h2>
+            <h2>③ 发第一个请求</h2>
             <CodeBlock title="curl 示例" code={curlCode} />
+            <p className="muted">把 <code>model</code> 换成上一步复制的模型名即可。若返回 <code>no route for model</code>，说明模型名未配置或厂商密钥未就绪，联系运营方。</p>
           </div>
         </>
       )}
@@ -135,7 +124,7 @@ curl -N ${endpoint} \\
               <tbody>
                 <tr><th>API Base URL</th><td><code>{base}/v1</code></td></tr>
                 <tr><th>API Key</th><td><code>sk-wb-你的APIKey</code></td></tr>
-                <tr><th>模型名（Model）</th><td>到 <Link to="/models">可用模型</Link> 复制；运营方若把别名设成 <code>deepseek-chat</code> 等官方名，填法与 DeepSeek 官方完全一致</td></tr>
+                <tr><th>模型名（Model）</th><td>到 <Link to="/models">可用模型</Link> 复制；运营方一般直接用 <code>deepseek-chat</code> 这类官方名，填法与 DeepSeek 官方完全一致</td></tr>
               </tbody>
             </table>
             <p className="muted" style={{ marginTop: 10 }}>如果工具只接受完整的对话地址，填 <code>{endpoint}</code>；程序也可调用 <code>GET /v1/models</code> 自动拉取模型名。</p>
@@ -150,7 +139,7 @@ curl -N ${endpoint} \\
 
           <div className="card">
             <h2>定制工作台 / 自己的应用</h2>
-            <p>任何能发 HTTP 请求的程序都能接入：带上 Bearer Key、指定模型别名、POST JSON 即可。流式场景把 <code>stream</code> 设为 <code>true</code> 并逐行读取 SSE 事件。</p>
+            <p>任何能发 HTTP 请求的程序都能接入：带上 Bearer Key、指定模型名、POST JSON 即可。流式场景把 <code>stream</code> 设为 <code>true</code> 并逐行读取 SSE 事件。</p>
             <CodeBlock title="流式请求（SSE）" code={sseCode} />
           </div>
         </>
@@ -163,7 +152,7 @@ curl -N ${endpoint} \\
             <h3>提示 401 / invalid session 怎么办？</h3>
             <p>检查 Key 是否填写正确、是否带了 <code>Bearer </code> 前缀，以及套餐是否过期。Key 明文只显示一次；遗失可到 <Link to="/workbench">模型配置</Link> 验证登录密码后自助创建或轮换，旧 Key 会立即停用。</p>
             <h3>提示 no route for model？</h3>
-            <p>说明 <code>model</code> 填的别名未配置。用模型列表接口查看可用别名，或联系运营方添加路由。</p>
+            <p>说明 <code>model</code> 填的模型名未配置。到 <Link to="/models">可用模型</Link> 查看可调用的模型名，或联系运营方添加路由。</p>
             <h3>提示额度不足 / 429？</h3>
             <p>本月 token 或 RPM/并发额度已用完。到 <Link to="/my-plan">我的套餐</Link> 查看用量，或升级套餐。</p>
             <h3>支持流式输出吗？</h3>
