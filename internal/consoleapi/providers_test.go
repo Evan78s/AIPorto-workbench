@@ -123,7 +123,7 @@ func TestDiagnoseUpstreamStatus(t *testing.T) {
 		body   string
 		want   string
 	}{
-		{401, `{"error":"invalid api key"}`, "API Key 无效"},
+		{401, `{"error":"invalid api key"}`, "鉴权失败"},
 		{404, `{"error":"model not found"}`, "地址或模型名不对"},
 		{429, `{"error":"rate limit"}`, "限流"},
 		{503, `{"error":"busy"}`, "上游服务暂时不可用"},

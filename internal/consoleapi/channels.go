@@ -403,7 +403,7 @@ func diagnoseUpstreamStatus(status int, body string) string {
 	lower := strings.ToLower(body)
 	switch {
 	case status == 401 || status == 403:
-		return "鉴权失败：API Key 无效、过期或不属于这个上游。请重新复制正确的 Key 粘贴到通道里（不要带 Bearer 前缀或空格）。订阅制套餐要用专属 Key，不能混用普通方舟 Key。"
+		return "鉴权失败：这把 API Key 对该厂商无效、过期或不属于它。请到该厂商官网重新生成一把 Key，粘贴时不要带 Bearer 前缀或空格。注意：不同厂商的 Key 不能通用——火山方舟的 Key 在 DeepSeek 一定报 401，订阅制套餐还要用专属 Key，不能混用普通方舟 Key。"
 	case status == 404:
 		return "地址或模型名不对：检查 Base URL（订阅制方舟用 /api/plan/v3 或 /api/coding/v3，按量计费用 /api/v3），以及「真实模型名」是否为套餐支持的名称。"
 	case status == 429:

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -262,6 +263,8 @@ func (a *API) modelsForProvider(w http.ResponseWriter, ctx context.Context, pid 
 		} `json:"data"`
 	}
 	attempts := []string{}
+	firstStatus := 0
+	firstBody := ""
 	succeeded := false
 	for _, u := range urls {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -282,7 +285,11 @@ func (a *API) modelsForProvider(w http.ResponseWriter, ctx context.Context, pid 
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			attempts = append(attempts, u+" -> "+resp.Status+" "+string(b[:min(len(b), 120)]))
+			if firstStatus == 0 {
+				firstStatus = resp.StatusCode
+				firstBody = string(b[:min(len(b), 500)])
+			}
+			attempts = append(attempts, resp.Status)
 			continue
 		}
 		if err := json.Unmarshal(b, &parsed); err != nil {
@@ -293,10 +300,15 @@ func (a *API) modelsForProvider(w http.ResponseWriter, ctx context.Context, pid 
 		break
 	}
 	if !succeeded {
-		writeJSON(w, 502, map[string]string{
-			"error": "拉取模型失败，已尝试：" + strings.Join(attempts, " | ") +
-				"。若厂商不支持模型列表接口，请在路由里手动填写真实模型名。",
-		})
+		msg := "拉取模型失败"
+		if firstStatus > 0 {
+			msg += "（上游返回 " + http.StatusText(firstStatus) + " " + strconv.Itoa(firstStatus) + "）：" +
+				diagnoseUpstreamStatus(firstStatus, firstBody)
+		} else {
+			msg += "（无法连接上游）：请检查 Base URL 是否正确、服务器能否访问该地址。"
+		}
+		msg += " 已试地址：" + strings.Join(attempts, "、")
+		writeJSON(w, 502, map[string]string{"error": msg})
 		return
 	}
 	models := []string{}
