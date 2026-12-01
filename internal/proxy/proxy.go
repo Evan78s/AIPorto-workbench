@@ -217,6 +217,251 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// ServeMessages 实现 Anthropic Messages API 的 POST /v1/messages。
+// Claude Code / CC Switch 等客户端可把 ANTHROPIC_BASE_URL 直接指向本网关，
+// 用客户 Key（sk-wb-）鉴权，流量同样纳入统一限流、路由与计量，无需本地协议转换代理。
+func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
+	metrics.Requests.Add(1)
+
+	// Claude Code 用 ANTHROPIC_AUTH_TOKEN 时发 Authorization: Bearer，
+	// 用 ANTHROPIC_API_KEY 时发 x-api-key；两种都接受。
+	authHeader := r.Header.Get("Authorization")
+	if authHeader == "" {
+		if k := r.Header.Get("X-Api-Key"); k != "" {
+			authHeader = "Bearer " + k
+		}
+	}
+	identity, err := h.authn.Authenticate(r.Context(), authHeader)
+	if err != nil {
+		writeAnthropicError(w, http.StatusUnauthorized, anthropicErrBody("unauthorized: invalid Aiporto API Key"))
+		return
+	}
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+	if err != nil {
+		writeAnthropicError(w, http.StatusBadRequest, anthropicErrBody("cannot read body"))
+		return
+	}
+	model, stream, inputText, err := parseAnthropicRequest(body)
+	if err != nil || model == "" {
+		writeAnthropicError(w, http.StatusBadRequest, anthropicErrBody("invalid body or missing model"))
+		return
+	}
+	inputTokens := util.EstimateTokens(inputText)
+
+	candidates, err := h.router.Resolve(r.Context(), identity.TenantID, model)
+	if err != nil {
+		writeAnthropicError(w, http.StatusNotFound, anthropicErrBody("no route for model: "+model))
+		return
+	}
+
+	requestID := util.NewID()
+	estimate := inputTokens + outputPreEstimate(body)
+	decision, err := h.limiter.Acquire(r.Context(), identity, requestID, estimate)
+	if err != nil {
+		metrics.QuotaErrors.Add(1)
+		writeAnthropicError(w, http.StatusServiceUnavailable, anthropicErrBody("quota service unavailable"))
+		return
+	}
+	if !decision.Allowed {
+		metrics.Rejected429.Add(1)
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", decision.RetryAfter))
+		writeAnthropicError(w, http.StatusTooManyRequests, anthropicErrBody("quota exceeded: "+decision.Reason))
+		return
+	}
+
+	var promptTokens, completionTokens, statusCode, ttftMS int
+	used := candidates[0]
+	defer func() {
+		metrics.Observe(time.Since(started))
+		bg := context.Background()
+		h.limiter.Settle(bg, identity, requestID, estimate, promptTokens+completionTokens)
+		h.reporter.Enqueue(metering.Record{
+			RequestID:        requestID,
+			TenantID:         identity.TenantID,
+			KeyID:            identity.KeyID,
+			ProviderID:       used.Provider.ID,
+			UpstreamKeyID:    used.KeyID,
+			ModelAlias:       model,
+			ModelResolved:    used.Model,
+			Endpoint:         "/v1/messages",
+			Stream:           stream,
+			PromptTokens:     promptTokens,
+			CompletionTokens: completionTokens,
+			StatusCode:       statusCode,
+			LatencyMS:        int(time.Since(started).Milliseconds()),
+			TTFTMS:           ttftMS,
+			CreatedAt:        time.Now().UTC(),
+		})
+	}()
+
+	committed := false
+	attempts := len(candidates)
+	if attempts > 2 {
+		attempts = 2
+	}
+
+	for i := 0; i < attempts; i++ {
+		c := candidates[i]
+		used = c
+		native := util.IsAnthropicProtocol(c.Provider.Protocol)
+
+		// 上游本身说 Anthropic 协议时纯透传；否则转成 OpenAI chat/completions。
+		var upstreamBody []byte
+		incomingPath := "/v1/messages"
+		if native {
+			upstreamBody = rewriteModel(body, c.Model)
+		} else {
+			upstreamBody, err = anthropicToOpenAI(body, c.Model)
+			if err != nil {
+				writeAnthropicError(w, http.StatusBadRequest, anthropicErrBody("cannot convert request: "+err.Error()))
+				return
+			}
+			incomingPath = "/v1/chat/completions"
+		}
+
+		url := strings.TrimRight(c.Provider.BaseURL, "/") +
+			upstreamPath(c.Provider.Protocol, c.Provider.BaseURL, incomingPath)
+		upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, url, bytes.NewReader(upstreamBody))
+		if err != nil {
+			clear(c.PlainKey)
+			statusCode = 502
+			continue
+		}
+		copyRequestHeaders(upReq.Header, r.Header)
+		// 客户端自带的 Anthropic 头不能带到上游，换成上游厂商的 Key。
+		upReq.Header.Del("X-Api-Key")
+		upReq.Header.Del("Anthropic-Version")
+		upReq.Header.Set("Content-Type", "application/json")
+		upReq.Header.Set("Authorization", "Bearer "+string(c.PlainKey))
+		if native {
+			upReq.Header.Set("X-Api-Key", string(c.PlainKey))
+			upReq.Header.Set("Anthropic-Version", "2023-06-01")
+		}
+		upReq.Header.Set("X-Request-Id", requestID)
+		upReq.Host = ""
+
+		resp, err := h.client.Do(upReq)
+		if err != nil {
+			metrics.UpstreamFailures.Add(1)
+			clear(c.PlainKey)
+			statusCode = 502
+			continue
+		}
+		if resp.StatusCode >= 500 && !committed && i+1 < attempts {
+			metrics.UpstreamFailures.Add(1)
+			resp.Body.Close()
+			clear(c.PlainKey)
+			statusCode = resp.StatusCode
+			continue
+		}
+
+		statusCode = resp.StatusCode
+		committed = true
+		captured := newCapture(256 << 10)
+		rc := http.NewResponseController(w)
+		fw := &flushWriter{w: w, rc: rc}
+		flush := func() { _ = rc.Flush() }
+
+		// 转换模式下的上游错误需要包成 Anthropic 格式；原生模式上游本身就是 Anthropic，原样透传。
+		if !native && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+			_, _ = captured.Write(raw)
+			resp.Body.Close()
+			clear(c.PlainKey)
+			writeAnthropicError(w, resp.StatusCode, raw)
+			promptTokens, completionTokens = tokensFromCapture(captured.Bytes(), inputTokens, stream)
+			return
+		}
+
+		if native {
+			copyResponseHeaders(w.Header(), resp.Header)
+		} else if stream {
+			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+		} else {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		}
+		w.Header().Del("Content-Length")
+		w.WriteHeader(resp.StatusCode)
+
+		tee := io.TeeReader(resp.Body, captured)
+		buf := make([]byte, 16<<10)
+
+		if native {
+			for {
+				n, readErr := tee.Read(buf)
+				if n > 0 {
+					if ttftMS == 0 {
+						ttftMS = int(time.Since(started).Milliseconds())
+					}
+					if _, writeErr := fw.Write(buf[:n]); writeErr != nil {
+						break
+					}
+				}
+				if readErr != nil {
+					break
+				}
+			}
+		} else if !stream {
+			raw, _ := io.ReadAll(tee)
+			out := openaiToAnthropicMessage(raw, model)
+			if out == nil {
+				out = raw
+			}
+			_, _ = fw.Write(out)
+		} else {
+			sse := newAnthropicSSE(fw, flush, model)
+			for {
+				n, readErr := tee.Read(buf)
+				if n > 0 {
+					if ttftMS == 0 {
+						ttftMS = int(time.Since(started).Milliseconds())
+					}
+					if _, writeErr := sse.Write(buf[:n]); writeErr != nil {
+						break
+					}
+				}
+				if readErr != nil {
+					break
+				}
+			}
+			sse.Finish()
+		}
+
+		resp.Body.Close()
+		clear(c.PlainKey)
+		promptTokens, completionTokens = tokensFromCapture(captured.Bytes(), inputTokens, stream)
+		return
+	}
+
+	if !committed {
+		if statusCode == 0 {
+			statusCode = 502
+		}
+		writeAnthropicError(w, statusCode, anthropicErrBody("upstream unavailable"))
+	}
+}
+
+// ServeCountTokens 是 Anthropic 的 token 计数端点，Claude Code 在长上下文场景会调用。
+// 用本地保守估算，不发上游请求，避免额外往返。
+func (h *Handler) ServeCountTokens(w http.ResponseWriter, r *http.Request) {
+	authHeader := r.Header.Get("Authorization")
+	if authHeader == "" {
+		if k := r.Header.Get("X-Api-Key"); k != "" {
+			authHeader = "Bearer " + k
+		}
+	}
+	if _, err := h.authn.Authenticate(r.Context(), authHeader); err != nil {
+		writeAnthropicError(w, http.StatusUnauthorized, anthropicErrBody("unauthorized"))
+		return
+	}
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"input_tokens": util.EstimateTokens(string(body))})
+}
+
 func parseRequest(body []byte) (model string, stream bool, inputText string, err error) {
 	var obj map[string]json.RawMessage
 	if err = json.Unmarshal(body, &obj); err != nil {
@@ -319,18 +564,28 @@ func (c *capture) Bytes() []byte { return c.buf }
 func tokensFromCapture(raw []byte, inputTokens int, stream bool) (int, int) {
 	s := string(raw)
 	if m := usageRe.FindStringSubmatch(s); len(m) > 1 {
+		// OpenAI 用 prompt_tokens/completion_tokens，Anthropic 用 input_tokens/output_tokens。
 		var u struct {
 			Prompt     int `json:"prompt_tokens"`
 			Completion int `json:"completion_tokens"`
+			Input      int `json:"input_tokens"`
+			Output     int `json:"output_tokens"`
 		}
-		if json.Unmarshal([]byte(m[1]), &u) == nil && u.Prompt+u.Completion > 0 {
-			return u.Prompt, u.Completion
+		if json.Unmarshal([]byte(m[1]), &u) == nil {
+			if u.Prompt+u.Completion > 0 {
+				return u.Prompt, u.Completion
+			}
+			if u.Input+u.Output > 0 {
+				return u.Input, u.Output
+			}
 		}
 	}
 	return inputTokens, util.EstimateTokens(extractContent(s, stream))
 }
 
+// extractContent 兼容四种响应形态，保证原生 Anthropic 透传时也能估算出输出 token。
 func extractContent(raw string, stream bool) string {
+	var sb strings.Builder
 	if !stream {
 		var obj struct {
 			Choices []struct {
@@ -339,13 +594,26 @@ func extractContent(raw string, stream bool) string {
 				} `json:"message"`
 			} `json:"choices"`
 		}
-		if json.Unmarshal([]byte(raw), &obj) == nil && len(obj.Choices) > 0 {
-			return obj.Choices[0].Message.Content
+		if json.Unmarshal([]byte(raw), &obj) == nil {
+			for _, c := range obj.Choices {
+				sb.WriteString(c.Message.Content)
+			}
 		}
-		return ""
+		if sb.Len() == 0 {
+			var am struct {
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			}
+			if json.Unmarshal([]byte(raw), &am) == nil {
+				for _, c := range am.Content {
+					sb.WriteString(c.Text)
+				}
+			}
+		}
+		return sb.String()
 	}
 
-	var sb strings.Builder
 	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "data:") {
@@ -362,8 +630,23 @@ func extractContent(raw string, stream bool) string {
 				} `json:"delta"`
 			} `json:"choices"`
 		}
+		// 只有确实含 choices 时才算 OpenAI chunk；否则继续尝试 Anthropic 事件，
+		// 因为未知字段在 json.Unmarshal 时不会报错、容易把 Anthropic payload 误吞。
 		if json.Unmarshal([]byte(payload), &obj) == nil && len(obj.Choices) > 0 {
-			sb.WriteString(obj.Choices[0].Delta.Content)
+			for _, c := range obj.Choices {
+				sb.WriteString(c.Delta.Content)
+			}
+			continue
+		}
+		// Anthropic 原生透传时的 content_block_delta 事件。
+		var delta struct {
+			Type  string `json:"type"`
+			Delta struct {
+				Text string `json:"text"`
+			} `json:"delta"`
+		}
+		if json.Unmarshal([]byte(payload), &delta) == nil && delta.Type == "content_block_delta" {
+			sb.WriteString(delta.Delta.Text)
 		}
 	}
 	return sb.String()

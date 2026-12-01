@@ -62,8 +62,10 @@ func normalizeChannelReq(req *channelReq) string {
 		// 标准协议即可：util.UpstreamPath 会自动识别 Base URL 末尾的 /v1 /v3 /v4。
 		req.Protocol = "openai_compatible"
 	}
-	if req.Protocol != "openai_compatible" && req.Protocol != "openai_compatible_no_v1" {
-		return "协议只支持 openai_compatible 或 openai_compatible_no_v1"
+	if req.Protocol != "openai_compatible" &&
+		req.Protocol != "openai_compatible_no_v1" &&
+		!util.IsAnthropicProtocol(req.Protocol) {
+		return "协议只支持 openai_compatible、openai_compatible_no_v1 或 anthropic_messages"
 	}
 	if req.Model == "" {
 		req.Model = req.Alias
@@ -331,7 +333,13 @@ func (a *API) testChannel(w http.ResponseWriter, r *http.Request) {
 	defer clear(plain)
 
 	// 与网关 proxy.upstreamPath 保持一致的 URL 拼接规则（版本化 Base URL 不再多拼 /v1）。
-	path := util.UpstreamPath(protocol, baseURL, "/v1/chat/completions")
+	// 原生 Anthropic 上游走 /v1/messages，OpenAI 兼容上游走 /v1/chat/completions。
+	native := util.IsAnthropicProtocol(protocol)
+	incomingPath := "/v1/chat/completions"
+	if native {
+		incomingPath = "/v1/messages"
+	}
+	path := util.UpstreamPath(protocol, baseURL, incomingPath)
 	url := strings.TrimRight(baseURL, "/") + path
 
 	payload, _ := json.Marshal(map[string]any{
@@ -347,6 +355,10 @@ func (a *API) testChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Header.Set("Authorization", "Bearer "+string(plain))
 	req.Header.Set("Content-Type", "application/json")
+	if native {
+		req.Header.Set("X-Api-Key", string(plain))
+		req.Header.Set("Anthropic-Version", "2023-06-01")
+	}
 
 	start := time.Now()
 	client := &http.Client{Timeout: 25 * time.Second}
@@ -371,28 +383,47 @@ func (a *API) testChannel(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	// 2xx 也可能被某些网关用 JSON error 包装，解析出回复内容才算真正通。
+	// 2xx 也可能被某些网关用 JSON error 包装，解析出合法响应结构才算真正通。
+	// OpenAI 返回 choices[].message.content；Anthropic 返回 type=message + content[].text。
 	var parsed struct {
+		Type    string `json:"type"`
+		Model   string `json:"model"`
 		Choices []struct {
 			Message struct {
 				Content string `json:"content"`
 			} `json:"message"`
 		} `json:"choices"`
-		Model string `json:"model"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
 	}
-	if err := json.Unmarshal(body, &parsed); err != nil || len(parsed.Choices) == 0 {
+	parseErr := json.Unmarshal(body, &parsed)
+	reply := ""
+	if len(parsed.Choices) > 0 {
+		reply = parsed.Choices[0].Message.Content
+	} else {
+		for _, c := range parsed.Content {
+			reply += c.Text
+		}
+	}
+	valid := parseErr == nil && (len(parsed.Choices) > 0 || parsed.Type == "message" || len(parsed.Content) > 0)
+	if !valid {
 		writeJSON(w, 200, map[string]any{
 			"ok": false, "url": url, "status": resp.StatusCode, "model": model, "key_hint": keyHint,
 			"error":    "上游返回 200 但内容不是有效对话响应：" + string(body[:min(len(body), 500)]),
-			"diagnose": "可能模型名不对或上游返回的格式非 OpenAI 兼容。请确认「真实模型名」填写正确。",
+			"diagnose": "可能模型名不对，或协议选错了（Anthropic 原生上游要选 anthropic_messages，OpenAI 兼容上游选标准）。请确认「真实模型名」与协议。",
 		})
 		return
+	}
+	note := "连接成功，厂商已接通。用户端现在可以选用这个通道的模型名。"
+	if native {
+		note = "连接成功，厂商已接通（Anthropic 原生协议）。Claude Code 可把 ANTHROPIC_BASE_URL 直接指向网关，无需 CC Switch 转换。"
 	}
 	writeJSON(w, 200, map[string]any{
 		"ok": true, "url": url, "status": resp.StatusCode, "key_hint": keyHint,
 		"model": parsed.Model, "elapsed_ms": elapsed,
-		"reply":   parsed.Choices[0].Message.Content,
-		"message": "连接成功，厂商已接通。用户端现在可以选用这个通道的模型别名。",
+		"reply":   reply,
+		"message": note,
 	})
 }
 
@@ -403,7 +434,7 @@ func diagnoseUpstreamStatus(status int, body string) string {
 	case status == 401 || status == 403:
 		return "鉴权失败：这把 API Key 对该厂商无效、过期或不属于它。请到该厂商官网重新生成一把 Key，粘贴时不要带 Bearer 前缀或空格。注意：不同厂商的 Key 不能通用——火山方舟的 Key 在 DeepSeek 一定报 401，订阅制套餐还要用专属 Key，不能混用普通方舟 Key。"
 	case status == 404:
-		return "地址或模型名不对：检查 Base URL（订阅制方舟用 /api/plan/v3 或 /api/coding/v3，按量计费用 /api/v3），以及「真实模型名」是否为套餐支持的名称。当前版本会自动识别 /v1 /v3 /v4 结尾的地址，不再多拼 /v1；若仍失败，确认服务器已更新。"
+		return "地址或模型名不对：检查 Base URL（OpenAI 兼容的订阅制方舟用 /api/plan/v3 或 /api/coding/v3，按量计费用 /api/v3；Anthropic 原生用 /api/plan 或 /api/coding，不带 /v3），以及「真实模型名」是否为套餐支持的名称、协议是否与地址配套。当前版本会自动识别 /v1 /v3 /v4 结尾的地址；若仍失败，确认服务器已更新。"
 	case status == 429:
 		return "被上游限流：Key 可用，但请求太频繁或额度用尽。稍后重试，或检查套餐余量。"
 	case status >= 500:

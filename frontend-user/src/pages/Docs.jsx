@@ -133,8 +133,25 @@ curl -N ${endpoint} \\
           </div>
 
           <div className="card">
-            <h2>少数只走 Anthropic 协议的客户端</h2>
-            <p className="muted">Claude Code 等工具不读上面的 OpenAI 三项配置，而是读 <code>ANTHROPIC_BASE_URL</code> / <code>ANTHROPIC_AUTH_TOKEN</code> / <code>ANTHROPIC_MODEL</code> 等变量。本网关目前只有 OpenAI 兼容端点，暂不能作为 <code>ANTHROPIC_BASE_URL</code>；这类工具请先直连厂商官方 Anthropic 端点（如火山方舟 <code>/api/plan</code>、<code>/api/coding</code>，模型填 <code>ark-code-latest</code>，不要填 <code>claude-sonnet-5</code>）。</p>
+            <h2>Claude Code（Anthropic 原生，直连网关）</h2>
+            <p>网关已支持 <code>POST /v1/messages</code>，Claude Code 可以把 <code>ANTHROPIC_BASE_URL</code> 直接指向网关，用你的 <code>sk-wb-</code> Key。<strong>不再需要 CC Switch 之类的本地协议转换代理</strong>，流量同样计入套餐限流、路由与用量。</p>
+            <p>在 <code>~/.claude/settings.json</code> 的 <code>env</code> 块里填：</p>
+            <CodeBlock title="~/.claude/settings.json" code={`{
+  "env": {
+    "ANTHROPIC_BASE_URL": "${base}",
+    "ANTHROPIC_AUTH_TOKEN": "sk-wb-你的APIKey",
+    "ANTHROPIC_MODEL": "你的模型名",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "你的模型名",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "你的模型名",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "你的模型名",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "你的模型名",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+  }
+}`} />
+            <p className="muted" style={{ marginTop: 10 }}>
+              模型名填 <Link to="/models">可用模型</Link> 里显示的名字（如 <code>deepseek-flash</code>、<code>ark-code-latest</code>），<strong>不要填 <code>claude-sonnet-5</code></strong>——那不是你账号里的模型，会报「模型不存在或没权限」。CC Switch 里也把供应商地址填 <code>{base}</code>、模型填同一个名字即可。
+              运营方若把某条通道配成「Anthropic 原生」上游（如方舟订阅套餐），网关纯透传、零协议转换；上游是 OpenAI 兼容（如 DeepSeek）时，网关自动完成请求/响应/SSE 流式与工具调用的双向转换。另提供 <code>POST /v1/messages/count_tokens</code>。
+            </p>
           </div>
 
           <div className="card">

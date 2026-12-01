@@ -146,7 +146,7 @@ Model:         ${modelAlias}`
           </table>
         </div>
         <CodeBox title="Agent 通用配置（同 DeepSeek 官方：Base URL + Key + Model）" code={agentConfig} />
-        <p className="muted" style={{ marginTop: 8 }}>与 DeepSeek 官方一样是 OpenAI 兼容三项配置，支持自定义 OpenAI 端点的 Agent 都能用。少数只认 Anthropic 协议的客户端（如 Claude Code）不能用这三项，需按厂商官方 Anthropic 端点配置；网关暂不提供 Anthropic 端点。</p>
+        <p className="muted" style={{ marginTop: 8 }}>与 DeepSeek 官方一样是 OpenAI 兼容三项配置，支持自定义 OpenAI 端点的 Agent 都能用。Claude Code 这类只认 Anthropic 协议的客户端也能直连网关：把 <code>ANTHROPIC_BASE_URL</code> 指向 <code>{base}</code>、Token 填同一个 Key，详见 <Link to="/docs">接入指南</Link>。</p>
         <CodeBox title="curl 快速验证" code={curlCode} />
         <p className="muted">完整示例见 <Link to="/docs">接入指南</Link>。程序也可调用 <code>GET /v1/models</code> 自动拉取可用模型名。</p>
       </div>

@@ -21,6 +21,8 @@ func TestUpstreamPath(t *testing.T) {
 		{"openai base v1 idempotent", "openai_compatible", "https://api.openai.com/v1", "/v1/chat/completions", "/chat/completions"},
 		{"zhipu v4 auto strips v1", "openai_compatible", "https://open.bigmodel.cn/api/paas/v4", "/v1/models", "/models"},
 		{"v1beta is not versioned", "openai_compatible", "https://x.com/v1beta", "/v1/chat/completions", "/v1/chat/completions"},
+		{"anthropic agent plan keeps v1 messages", "anthropic_messages", "https://ark.cn-beijing.volces.com/api/plan", "/v1/messages", "/v1/messages"},
+		{"anthropic official v1 base strips v1", "anthropic_messages", "https://api.anthropic.com/v1", "/v1/messages", "/messages"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

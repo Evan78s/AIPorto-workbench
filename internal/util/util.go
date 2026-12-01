@@ -15,6 +15,14 @@ import (
 
 var versionedBaseURL = regexp.MustCompile(`/v\d+$`)
 
+// ProtocolAnthropicMessages 表示上游厂商本身接受 Anthropic Messages 协议
+// （如火山方舟 Agent Plan 的 /api/plan）。此时网关只做透传，不做协议转换。
+const ProtocolAnthropicMessages = "anthropic_messages"
+
+func IsAnthropicProtocol(protocol string) bool {
+	return protocol == ProtocolAnthropicMessages
+}
+
 // NewID 生成一个 UUID v4 形状的字符串，用作 request_id 及各实体 id。
 func NewID() string {
 	var b [16]byte

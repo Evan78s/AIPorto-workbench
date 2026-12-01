@@ -127,7 +127,30 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
 
 系统允许**别名与厂商真实模型名完全相同**，运营方在「简易设置 / 模型路由」里把别名直接设成厂商官方模型名即可（后台有「别名同真实模型」一键同步），客户端代码就与 DeepSeek 官方教程一致，只换地址与 Key。任何支持自定义 OpenAI 端点的 Agent 软件（Cursor、Cline、OpenClaw、Continue、Cherry Studio 等）都按这三项配置；`GET /v1/models` 可用于自动拉取模型名。完整 curl / Python / Node.js 示例见用户端 `/docs`。
 
-**协议例外**：Claude Code 只认 Anthropic Messages 协议，从 `~/.claude/settings.json` 读 `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL` 等变量，不能用上面的 OpenAI 三项。本网关目前没有 `/v1/messages` 端点，暂不能作为 `ANTHROPIC_BASE_URL`；这类工具需先直连厂商官方 Anthropic 端点。以火山方舟订阅制为例：Agent Plan 用 `https://ark.cn-beijing.volces.com/api/plan`，Coding Plan 用 `.../api/coding`，模型填 `ark-code-latest`，**不要填 `claude-sonnet-5`**（不是订阅套餐里的模型 ID，会报 `may not exist or you may not have access`）。注意 `/api/v3` 是按量计费端点，不会消耗订阅额度。
+### Claude Code 直连网关（Anthropic 原生）
+
+网关提供 `POST /v1/messages`（及 `POST /v1/messages/count_tokens`），Claude Code 只用 Anthropic Messages 协议也能直连，不必再经 CC Switch 之类的本地转换代理。在 `~/.claude/settings.json` 的 `env` 块填：
+
+```json
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://gw.aiporto.net",
+    "ANTHROPIC_AUTH_TOKEN": "sk-wb-你的APIKey",
+    "ANTHROPIC_MODEL": "你的模型名",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "你的模型名",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "你的模型名",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "你的模型名",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "你的模型名",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+  }
+}
+```
+
+- `ANTHROPIC_BASE_URL` 填网关根地址，**不带 `/v1`**；用 `ANTHROPIC_API_KEY`（发 `x-api-key` 头）也支持。
+- `ANTHROPIC_MODEL` 填「可用模型」页显示的名字（如 `deepseek-flash`、`ark-code-latest`），**不要填 `claude-sonnet-5`**——那不是你账号里的模型，会报 `may not exist or you may not have access`。
+- 两种上游模式：运营方若把通道协议设成 `anthropic_messages`（方舟订阅套餐的 `/api/plan`、`/api/coding`，不带 `/v3`），网关**纯透传、零协议转换**，延迟最低；若上游是 OpenAI 兼容（DeepSeek 等），网关自动完成请求/响应/SSE 流式/工具调用的双向转换，Claude Code 也能用所有已接入模型。
+- 两种模式都走同一套客户 Key 鉴权、限流、路由与计量，用量在「模型配置」页可见。
+- 若上游是方舟订阅套餐，`/api/v3` 是按量计费端点，不会消耗订阅额度；原生协议请用不带 `/v3` 的地址。
 
 ### API Key 自助创建与轮换
 

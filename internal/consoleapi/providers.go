@@ -172,9 +172,9 @@ func subscriptionModelsHint(baseURL string) string {
 	lower := strings.ToLower(baseURL)
 	switch {
 	case strings.Contains(lower, "/api/plan"):
-		return "这是火山方舟 Agent Plan（订阅套餐），不支持自动拉取模型列表。请在「真实模型」里手动填写套餐内的模型名，例如 ark-code-latest、doubao-seed-evolving；完整可选模型见火山引擎控制台「Agent Plan → 支持模型」。Base URL 保持 https://ark.cn-beijing.volces.com/api/plan/v3 不变，协议用默认「标准」即可（系统会自动识别 /v3，不再多拼 /v1）。"
+		return "这是火山方舟 Agent Plan（订阅套餐），不支持自动拉取模型列表。请在「真实模型」里手动填写套餐内的模型名，例如 ark-code-latest、doubao-seed-evolving；完整可选模型见火山引擎控制台「Agent Plan → 支持模型」。两种接法二选一：① OpenAI 兼容（普通 Agent）用 https://ark.cn-beijing.volces.com/api/plan/v3 + 协议「标准」；② Anthropic 原生（让 Claude Code 直连网关、零协议转换）用 https://ark.cn-beijing.volces.com/api/plan + 协议「Anthropic Messages 原生」。"
 	case strings.Contains(lower, "/api/coding"):
-		return "这是火山方舟 Coding Plan（订阅套餐），不支持自动拉取模型列表。请在「真实模型」里手动填写套餐内的模型名，例如 ark-code-latest、doubao-seed-2.1-pro；Base URL 保持 https://ark.cn-beijing.volces.com/api/coding/v3 不变，协议用默认「标准」即可（系统会自动识别 /v3，不再多拼 /v1）。"
+		return "这是火山方舟 Coding Plan（订阅套餐），不支持自动拉取模型列表。请在「真实模型」里手动填写套餐内的模型名，例如 ark-code-latest、doubao-seed-2.1-pro；两种接法：① OpenAI 兼容用 https://ark.cn-beijing.volces.com/api/coding/v3 + 协议「标准」；② Anthropic 原生（Claude Code 直连网关）用 https://ark.cn-beijing.volces.com/api/coding + 协议「Anthropic Messages 原生」。"
 	default:
 		return ""
 	}
@@ -235,6 +235,11 @@ func (a *API) modelsForProvider(w http.ResponseWriter, ctx context.Context, pid 
 	}
 	if len(encKey) == 0 {
 		writeJSON(w, 400, map[string]string{"error": "该厂商还没有可用的密钥，请先在「密钥」里添加"})
+		return
+	}
+	// Anthropic Messages 原生协议没有 /models 端点，无需尝试注定失败的请求。
+	if util.IsAnthropicProtocol(protocol) {
+		writeJSON(w, 400, map[string]string{"error": "Anthropic Messages 原生协议没有 /models 端点，不支持自动拉取模型列表。请在「真实模型」里手动填写上游套餐支持的模型名（如 ark-code-latest），然后用「测试连接」验证。"})
 		return
 	}
 	// 订阅制上游（火山方舟 Agent Plan / Coding Plan 等）不提供 /models 端点，

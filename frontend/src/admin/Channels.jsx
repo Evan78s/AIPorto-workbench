@@ -10,6 +10,7 @@ const empty = {
 const PROTOCOL_LABELS = {
   openai_compatible: 'OpenAI 兼容（标准，自动识别 /v1 /v3 /v4）',
   openai_compatible_no_v1: 'OpenAI 兼容 · 强制无 /v1（特殊上游）',
+  anthropic_messages: 'Anthropic Messages 原生（Claude Code 直连网关，零协议转换）',
 }
 
 export default function Channels() {
@@ -140,7 +141,7 @@ export default function Channels() {
                 <td><strong>{c.name}</strong></td>
                 <td><code>{c.alias}</code></td>
                 <td className="muted">{c.base_url}</td>
-                <td className="muted">{c.protocol === 'openai_compatible_no_v1' ? '无 /v1' : '标准'}</td>
+                <td className="muted">{c.protocol === 'anthropic_messages' ? 'Anthropic 原生' : c.protocol === 'openai_compatible_no_v1' ? '无 /v1' : '标准'}</td>
                 <td><code>{c.model}</code></td>
                 <td className="muted">{c.key_hint || '-'}</td>
                 <td>
@@ -216,6 +217,7 @@ export default function Channels() {
           <strong>别名可以与厂商真实模型名完全相同</strong>（如 <code>deepseek-chat</code>、<code>ark-code-latest</code>），建议直接用官方名，用户端看到的就是可辨识的模型名。填好真实模型名后点「别名同真实模型」即可一键同步。
           <br />按量计费的火山方舟填 <code>https://ark.cn-beijing.volces.com/api/v3</code>，创建后点「编辑 → 拉取模型」可带出真实模型名。
           <br />若用的是 <strong>Agent Plan / Coding Plan 订阅套餐</strong>，Base URL 填 <code>.../api/plan/v3</code> 或 <code>.../api/coding/v3</code>，协议用「标准」即可（系统自动识别 /v3，不再多拼 /v1）。这类套餐<strong>不支持自动拉取</strong>，直接在「真实模型」里手动填套餐内的模型名（如 <code>ark-code-latest</code>）即可。
+          <br /><strong>让 Claude Code 直连网关</strong>：新增一条通道，协议选「Anthropic Messages 原生」，Base URL 填订阅套餐的 Anthropic 端点 <code>https://ark.cn-beijing.volces.com/api/plan</code>（或 <code>.../api/coding</code>，不带 /v3），真实模型手动填 <code>ark-code-latest</code>。网关会纯透传、不做协议转换；用户把 <code>ANTHROPIC_BASE_URL</code> 指向 <code>https://gw.aiporto.net</code> 即可，无需 CC Switch。原生协议没有 <code>/models</code> 端点，请用「测试连接」验证。
         </p>
       </div>
     </>

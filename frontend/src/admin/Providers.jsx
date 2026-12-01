@@ -186,6 +186,7 @@ export default function Providers() {
           <select value={provider.protocol} onChange={(e) => setProvider({ ...provider, protocol: e.target.value })}>
             <option value="openai_compatible">openai_compatible（标准，自动识别 /v1 /v3 /v4）</option>
             <option value="openai_compatible_no_v1">openai_compatible_no_v1（强制无 /v1）</option>
+            <option value="anthropic_messages">anthropic_messages（Anthropic 原生，Claude Code 直连）</option>
           </select>
           <button>添加厂商</button>
         </form>
@@ -193,6 +194,8 @@ export default function Providers() {
           常见填法：DeepSeek 地址填 <code>https://api.deepseek.com</code>；方舟按量版填 <code>https://ark.cn-beijing.volces.com/api/v3</code>；
           Agent / Coding Plan 填 <code>.../api/plan/v3</code> 或 <code>.../api/coding/v3</code>。协议用标准 openai_compatible 即可，
           系统会自动识别地址末尾的 /v1 /v3 /v4，不再多拼 /v1。
+          <br />订阅套餐若走 <strong>Anthropic 原生</strong>，地址填 <code>.../api/plan</code>（不带 /v3）并选 <code>anthropic_messages</code> 协议，
+          网关会纯透传 <code>/v1/messages</code>，让 Claude Code 直连且无协议转换开销。
         </p>
       </div>
 

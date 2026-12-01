@@ -52,6 +52,26 @@
 
 **别名建议直接用厂商官方模型名**（如 `deepseek-chat`、`deepseek-reasoner`、`ark-code-latest`）：这样客户端的 `model` 字段与厂商官方教程完全一致，只需把 Base URL 和 Key 换成 Aiporto 的，所有支持 OpenAI 兼容端点的 Agent 软件都能直接对接。别名只是网关内部路由键，真实模型名仍填在「真实模型」字段。
 
+#### Anthropic Messages 原生协议（Claude Code 直连）
+
+网关另提供 `POST /v1/messages`（及 `POST /v1/messages/count_tokens`），让 Claude Code / CC Switch 等只认 Anthropic 协议的客户端可以**直接把 `ANTHROPIC_BASE_URL` 指向网关**，用同一个 `sk-wb-` Key，流量照常计入限流、路由与计量，不再需要本地协议转换代理。
+
+有两种上游模式，由通道的「协议」字段决定：
+
+| 通道协议 | 上游类型 | 网关行为 | 适用 |
+| --- | --- | --- | --- |
+| `anthropic_messages` | 上游本身说 Anthropic（如方舟 Agent Plan 的 `/api/plan`、Coding Plan 的 `/api/coding`，**不带 /v3**） | **纯透传**：只改写 `model` 与鉴权头（`x-api-key` / `anthropic-version`），请求体和响应体零转换 | 延迟最低，Claude Code 功能最完整 |
+| 标准 `openai_compatible` | OpenAI 兼容上游（DeepSeek、方舟按量版等） | 双向转换：Anthropic 请求 → `chat/completions`，响应（含 SSE 流式、工具调用 `tool_use`/`tool_result`）→ Anthropic 事件序列 | 让 Claude Code 也能用所有已接入的 OpenAI 模型 |
+
+配置要点：
+
+- 原生协议的 Base URL **不要带 `/v3`**（那是 OpenAI 端点），例如 `https://ark.cn-beijing.volces.com/api/plan`；网关会拼成 `/api/plan/v1/messages`。
+- 原生协议没有 `/models` 端点，后台「拉取模型」会给出明确提示，请手动填模型名并用「测试连接」验证。
+- Claude Code 配置：`ANTHROPIC_BASE_URL=https://gw.aiporto.net`（**不带 `/v1`**）、`ANTHROPIC_AUTH_TOKEN=sk-wb-...`、`ANTHROPIC_MODEL` 填网关里的模型名。也可用 `ANTHROPIC_API_KEY` 发 `x-api-key` 头，网关同样接受。
+- 客户端鉴权同时兼容 `Authorization: Bearer` 与 `x-api-key`；转发到上游时会替换成该厂商的 Key，不会泄露客户 Key。
+
+> 关于延迟：纯透传省掉了「客户端↔本地代理」一跳和双重协议转换；转换模式只是把转换从 CC Switch 挪到网关，主要收益是链路简化与统一计费，不会改变上游模型的推理耗时。
+
 ### 后端接口清单
 
 运营后台（登录两步；除登录接口外全部需要双因素会话 Bearer 令牌）：
@@ -83,12 +103,14 @@
 | POST | `/api/admin/channels/{id}/activate` | 一键切换：同一别名下只启用该通道 |
 | POST | `/api/admin/channels/{id}/models` | 用该通道的 Key 拉取上游模型列表 |
 
-网关 OpenAI 兼容接口（客户 Key `sk-wb-` 鉴权）：
+网关对外接口（客户 Key `sk-wb-` 鉴权）：
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
 | GET | `/v1/models` | 列出当前 Key 可调用的全部模型名（OpenAI 标准格式，供 OpenAI SDK / Cursor / OpenClaw 等兼容客户端自动发现；Claude Code 不走此接口） |
 | POST | `/v1/chat/completions` | 对话补全，`model` 填上面的模型名（网关内部叫别名），支持 `stream: true` |
+| POST | `/v1/messages` | Anthropic Messages 端点，供 Claude Code / CC Switch 直连；按通道协议决定纯透传或双向转换，支持 SSE 流式与工具调用 |
+| POST | `/v1/messages/count_tokens` | Anthropic token 计数（本地估算，不发上游），避免 Claude Code 长上下文时报错 |
 
 用户端公开接口（无需鉴权）：
 
