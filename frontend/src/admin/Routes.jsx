@@ -173,6 +173,7 @@ export default function Routes() {
           </select>
           <button type="button" className="secondary" onClick={() => fetchModels(form.provider_id, 'new')}>拉取模型</button>
           <input list="new-model-list" placeholder="真实模型名（先拉模型再选）" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} required />
+          <button type="button" className="secondary" onClick={() => setForm((cur) => ({ ...cur, model_alias: cur.model }))} disabled={!form.model}>别名同真实模型</button>
           <datalist id="new-model-list">
             {modelsFor === form.provider_id && modelOptions.map((m) => <option key={m} value={m} />)}
           </datalist>
@@ -184,7 +185,7 @@ export default function Routes() {
           <input type="number" placeholder="优先级" value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })} />
           <button>添加路由</button>
         </form>
-        <p className="muted">先选厂商再点「拉取模型」，网关会用该厂商已保存的密钥调用上游 <code>/models</code> 接口，把模型列表填进输入框的候选项，选中后即为真实模型名。部分厂商不提供该接口，可手工填写。同一别名可配多条路由指向不同厂商，网关按优先级做负载均衡与失败转移；租户专属路由优先于全局路由。</p>
+        <p className="muted">先选厂商再点「拉取模型」，网关会用该厂商已保存的密钥调用上游 <code>/models</code> 接口，把模型列表填进输入框的候选项，选中后即为真实模型名。部分厂商不提供该接口，可手工填写。<strong>别名可以与真实模型名完全相同</strong>（如 <code>deepseek-chat</code>），填好后点「别名同真实模型」一键同步，用户端会直接显示厂商官方名，便于识别。同一别名可配多条路由指向不同厂商，网关按优先级做负载均衡与失败转移；租户专属路由优先于全局路由。</p>
       </div>
     </>
   )

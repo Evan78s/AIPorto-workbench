@@ -100,52 +100,34 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
 
 登录后的顶栏右上角显示用户头像与昵称，点击展开菜单：
 
-- **模型配置**（`/workbench`，登录后默认落地页）：一页完成接入——选模型别名、复制 base URL / curl / Agent 配置、查看每把 Key 的本月用量、创建或轮换 Key、查看套餐额度。旧「我的套餐」「可用模型」页仍保留，便于查看历史数据。
+- **模型配置**（`/workbench`，登录后默认落地页）：一页完成接入——选模型名、复制 base URL / curl / Agent 配置、查看每把 Key 的本月用量、创建或轮换 Key、查看套餐额度。旧「我的套餐」「可用模型」页仍保留，便于查看历史数据。
 - **个人资料**（`/profile`）：修改昵称、修改密码。改密码需校验旧密码，成功后所有会话失效，需重新登录。邮箱是登录标识，不可修改。
 - **我的套餐**（`/my-plan`）：查看套餐额度、本月已用/剩余 token、RPM/并发/日 token、已开通的 API Key 前缀；验证当前密码后可自助轮换 API Key（旧 Key 立即停用，新明文只显示一次）。
 - **可用模型**（`/models`）：列出运营方在后台接入、且当前账号可调用的全部模型。每个别名可一键复制，并显示对应的真实模型与厂商；同一别名挂多家厂商时网关会自动分配。这是「后台接入 → 用户可选」链条的关键页面。
-- **接入指南**（`/docs`，无需登录也可看）：完整的 API 对接说明，base URL 由后端 `PUBLIC_BASE_URL` 自动下发，包含 curl / Python / Node.js 示例、OpenClaw / Claude Code 配置、SSE 流式示例和常见问题。
+- **接入指南**（`/docs`，无需登录也可看）：完整的 API 对接说明，base URL 由后端 `PUBLIC_BASE_URL` 自动下发，包含 curl / Python / Node.js 示例、Agent 通用配置（同 DeepSeek 官方三项）、SSE 流式示例和常见问题。
 
 ### 模型列表：后台接入 → 用户可选
 
 运营方在后台「简易设置 / 厂商管理 + 模型路由」里接入的厂商与模型，会自动出现在用户端 `/models` 和网关 `GET /v1/models` 里，用户无需运营方逐个告知别名。
 
 - **用户端页面**：`GET /api/user/models`（需登录会话），返回 `{models:[{alias, model, provider, priority}]}`。
-- **网关标准接口**：`GET /v1/models`（需客户 Key `sk-wb-`），返回 OpenAI 兼容的 `{"object":"list","data":[{"id":别名,...}]}`，可被 OpenAI SDK / Cursor / OpenClaw 等 **OpenAI 兼容**客户端用来拉取可选模型。**Claude Code 不使用这个接口**——它走 Anthropic Messages 协议，需要 Anthropic 兼容端点，详见下方说明。
+- **网关标准接口**：`GET /v1/models`（需客户 Key `sk-wb-`），返回 OpenAI 兼容的 `{"object":"list","data":[{"id":模型名,...}]}`，可被 OpenAI SDK / Cursor / OpenClaw 等 **OpenAI 兼容**客户端用来拉取可选模型。Claude Code 不走这个接口。
 
-两处使用**完全相同的过滤口径**：路由启用、厂商 active、至少一把活跃密钥、且路由为全局或该租户专属——保证用户「看得到的」一定「调得通」。对话请求里 `model` 填别名，网关改写成真实模型名转发；同一别名有多家厂商时按优先级/权重自动分配，并支持故障转移。
+两处使用**完全相同的过滤口径**：路由启用、厂商 active、至少一把活跃密钥、且路由为全局或该租户专属——保证用户「看得到的」一定「调得通」。对话请求里 `model` 填模型名（网关内部叫别名），网关改写成真实模型名转发；同一模型名有多家厂商时按优先级/权重自动分配，并支持故障转移。
 
-### Claude Code 接入（重要：协议不同）
+### 客户端接入：与 DeepSeek 官方一致
 
-Claude Code **不是** OpenAI 兼容客户端。它只走 Anthropic Messages 协议（`POST /v1/messages`），浏览器里的 `model` 别名列表、`GET /v1/models` 对它都不适用。用 CC Switch 或直接改 `~/.claude/settings.json` 时，正确字段是：
+网关对外就是 OpenAI 兼容 API，客户端只需三项，和 DeepSeek 官方接入的填法完全同构：
 
-```json
-{
-  "env": {
-    "ANTHROPIC_AUTH_TOKEN": "<Key>",
-    "ANTHROPIC_BASE_URL": "<Anthropic 兼容端点，不带 /v1>",
-    "ANTHROPIC_MODEL": "<该端点认识的模型名>",
-    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "<轻量模型>",
-    "ANTHROPIC_DEFAULT_SONNET_MODEL": "<日常模型>",
-    "ANTHROPIC_DEFAULT_OPUS_MODEL": "<复杂模型>",
-    "CLAUDE_CODE_SUBAGENT_MODEL": "<子 Agent 模型>",
-    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
-  }
-}
-```
+| 配置项 | Aiporto 网关 | DeepSeek 官方 |
+| --- | --- | --- |
+| Base URL | `https://gw.aiporto.net/v1`（由 `PUBLIC_BASE_URL` 下发） | `https://api.deepseek.com` |
+| API Key | `sk-wb-...` | `sk-...` |
+| Model | 运营方配置的模型名，建议直接用 `deepseek-chat` 等厂商官方名 | `deepseek-chat` / `deepseek-reasoner` |
 
-同时在 `~/.claude.json` 里设 `"hasCompletedOnboarding": true` 可跳过官方登录验证。
+系统允许**别名与厂商真实模型名完全相同**，运营方在「简易设置 / 模型路由」里把别名直接设成厂商官方模型名即可（后台有「别名同真实模型」一键同步），客户端代码就与 DeepSeek 官方教程一致，只换地址与 Key。任何支持自定义 OpenAI 端点的 Agent 软件（Cursor、Cline、OpenClaw、Continue、Cherry Studio 等）都按这三项配置；`GET /v1/models` 可用于自动拉取模型名。完整 curl / Python / Node.js 示例见用户端 `/docs`。
 
-**当前状态**：Aiporto 网关只提供 OpenAI 兼容端点（`/v1/chat/completions`、`/v1/models`），**还没有 Anthropic Messages 端点**，因此暂时不能作为 `ANTHROPIC_BASE_URL` 使用。要把 Claude Code 的流量纳入网关统一计费/限流，需要先给网关增加 `/v1/messages` 兼容层（Anthropic ↔ OpenAI 双向转换）。
-
-在兼容层就绪前，Claude Code 只能直连厂商官方 Anthropic 端点。以火山方舟订阅制为例：
-
-- Agent Plan：`ANTHROPIC_BASE_URL=https://ark.cn-beijing.volces.com/api/plan`
-- Coding Plan：`ANTHROPIC_BASE_URL=https://ark.cn-beijing.volces.com/api/coding`
-- Token 用订阅**专属** Key，不能用普通方舟 Key，也不能用 DeepSeek Key
-- 模型填 `ark-code-latest` 或套餐支持的 Model Name；**不要填 `claude-sonnet-5`**——那不是订阅套餐里的模型 ID，会报 `may not exist or you may not have access`
-
-> 注意 `/api/v3` 是按量计费端点，用它不会消耗订阅额度，会另外计费。
+**协议例外**：Claude Code 只认 Anthropic Messages 协议，从 `~/.claude/settings.json` 读 `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL` 等变量，不能用上面的 OpenAI 三项。本网关目前没有 `/v1/messages` 端点，暂不能作为 `ANTHROPIC_BASE_URL`；这类工具需先直连厂商官方 Anthropic 端点。以火山方舟订阅制为例：Agent Plan 用 `https://ark.cn-beijing.volces.com/api/plan`，Coding Plan 用 `.../api/coding`，模型填 `ark-code-latest`，**不要填 `claude-sonnet-5`**（不是订阅套餐里的模型 ID，会报 `may not exist or you may not have access`）。注意 `/api/v3` 是按量计费端点，不会消耗订阅额度。
 
 ### API Key 自助创建与轮换
 

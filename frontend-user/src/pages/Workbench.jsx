@@ -123,7 +123,7 @@ Model:         ${modelAlias}`
       <div className="card">
         <h2>① 接入配置 · 复制到你的 Agent</h2>
         <div className="form-field">
-          <label>选择模型别名</label>
+          <label>选择模型名（Model）</label>
           <div className="model-select-row">
             <input placeholder="搜索别名" value={filter} onChange={(e) => setFilter(e.target.value)} />
             <select value={selected} onChange={(e) => setSelected(e.target.value)}>
@@ -131,7 +131,7 @@ Model:         ${modelAlias}`
             </select>
             <button type="button" className="secondary" onClick={() => copyText(modelAlias, '✓ 模型别名已复制')}>复制别名</button>
           </div>
-          <p className="muted">别名是你在代码里填的 <code>model</code> 值；同一别名若有多家厂商，网关自动分配。共 {aliases.length} 个可用别名。</p>
+          <p className="muted">模型名就是代码里填的 <code>model</code> 值（网关里叫别名）；运营方可直接用 <code>deepseek-chat</code> 等厂商官方名，客户端填法与 DeepSeek 官方一致。同一模型名有多家厂商时网关自动分配。共 {aliases.length} 个可用模型。</p>
         </div>
         <div className="kv-table-wrap">
           <table className="kv-table">
@@ -141,20 +141,20 @@ Model:         ${modelAlias}`
               <tr><th>API Key</th><td>{activeKeys.length
                 ? <><code>{activeKeys[0].key_prefix}…</code> <span className="muted">（明文仅创建/轮换时显示一次）</span></>
                 : <span className="muted">暂无 Key，请在下方创建</span>}</td></tr>
-              <tr><th>模型别名</th><td><code>{modelAlias}</code></td></tr>
+              <tr><th>模型名（Model）</th><td><code>{modelAlias}</code></td></tr>
             </tbody>
           </table>
         </div>
-        <CodeBox title="OpenClaw / Cursor / Cline 等 OpenAI 兼容 Agent 填这三项" code={agentConfig} />
-        <p className="muted" style={{ marginTop: 8 }}>Claude Code 走 Anthropic Messages 协议，不能直接用上面三项；需按 <Link to="/docs">接入指南</Link> 的「Claude Code」一节配置 <code>ANTHROPIC_BASE_URL</code> 等变量。</p>
+        <CodeBox title="Agent 通用配置（同 DeepSeek 官方：Base URL + Key + Model）" code={agentConfig} />
+        <p className="muted" style={{ marginTop: 8 }}>与 DeepSeek 官方一样是 OpenAI 兼容三项配置，支持自定义 OpenAI 端点的 Agent 都能用。少数只认 Anthropic 协议的客户端（如 Claude Code）不能用这三项，需按厂商官方 Anthropic 端点配置；网关暂不提供 Anthropic 端点。</p>
         <CodeBox title="curl 快速验证" code={curlCode} />
-        <p className="muted">完整示例见 <Link to="/docs">接入指南</Link>。程序也可调用 <code>GET /v1/models</code> 自动拉取可用别名。</p>
+        <p className="muted">完整示例见 <Link to="/docs">接入指南</Link>。程序也可调用 <code>GET /v1/models</code> 自动拉取可用模型名。</p>
       </div>
 
       {/* ② 可用模型 */}
       <div className="card">
         <h2>② 可用模型</h2>
-        <p className="muted">运营方已接入、且你当前账号可调用的全部模型。点击别名即设为上方接入配置。</p>
+        <p className="muted">运营方已接入、且你当前账号可调用的全部模型。点击模型名即设为上方接入配置。</p>
         {models.length === 0 ? (
           <p className="empty">暂无可用模型，请联系运营方在后台接入。</p>
         ) : (

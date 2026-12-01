@@ -13,13 +13,13 @@ import (
 // 客户控制台的每一条查询都必须带租户过滤；新增 SQL 常量时本测试会自动覆盖。
 func TestConsoleQueriesHaveTenantFilter(t *testing.T) {
 	queries := map[string]string{
-		"overview":        consoleOverviewSQL,
-		"by_model":        consoleByModelSQL,
-		"daily":           consoleDailySQL,
-		"keys":            consoleKeysSQL,
-		"recharges":       consoleRechargesSQL,
-		"usage_export":    consoleUsageExportSQL,
-		"bill_export":     consoleBillExportSQL,
+		"overview":     consoleOverviewSQL,
+		"by_model":     consoleByModelSQL,
+		"daily":        consoleDailySQL,
+		"keys":         consoleKeysSQL,
+		"recharges":    consoleRechargesSQL,
+		"usage_export": consoleUsageExportSQL,
+		"bill_export":  consoleBillExportSQL,
 	}
 	for name, q := range queries {
 		if !strings.Contains(q, "tenant_id = $1") {
@@ -91,5 +91,30 @@ func TestAuditDetailNeverContainsBodyOrAuth(t *testing.T) {
 		if strings.Contains(joined, strings.ToLower(forbidden)) {
 			t.Errorf("audit detail leaked %q: %s", forbidden, joined)
 		}
+	}
+}
+
+// 通道别名必须允许与厂商真实模型名完全相同，用户端才能直接显示可辨识的官方名。
+func TestChannelAliasMayEqualModelName(t *testing.T) {
+	req := channelReq{
+		Name:    "DeepSeek 主力",
+		Alias:   "deepseek-chat",
+		BaseURL: " https://api.deepseek.com/ ",
+		Model:   "deepseek-chat",
+	}
+	if msg := normalizeChannelReq(&req); msg != "" {
+		t.Fatalf("alias equal to model name must be accepted, got: %s", msg)
+	}
+	if req.Alias != "deepseek-chat" || req.Model != "deepseek-chat" {
+		t.Fatalf("normalize changed alias/model: alias=%q model=%q", req.Alias, req.Model)
+	}
+
+	// 真实模型留空时默认同别名：别名本身就是官方名也要正常工作。
+	blankModel := channelReq{Name: "方舟", Alias: "ark-code-latest", BaseURL: "https://ark.cn-beijing.volces.com/api/plan/v3"}
+	if msg := normalizeChannelReq(&blankModel); msg != "" {
+		t.Fatalf("model defaulting to alias failed: %s", msg)
+	}
+	if blankModel.Model != blankModel.Alias {
+		t.Fatalf("expected model=%q, got %q", blankModel.Alias, blankModel.Model)
 	}
 }

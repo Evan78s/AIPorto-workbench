@@ -180,6 +180,14 @@ export default function Channels() {
             <input list="edit-model-list" placeholder="真实模型名" value={editing.model} onChange={(e) => setEditing({ ...editing, model: e.target.value })} required />
             <datalist id="edit-model-list">{models.map((m) => <option key={m} value={m} />)}</datalist>
             <button type="button" className="secondary" onClick={() => fetchModels(editing.id)} disabled={busy}>拉取模型</button>
+            <button type="button" className="secondary" onClick={() => setEditing((cur) => ({ ...cur, alias: cur.model }))} disabled={!editing.model}>别名同真实模型</button>
+            {models.length > 0 && (
+              <div className="model-chip-list" style={{ gridColumn: '1 / -1' }}>
+                {models.map((m) => (
+                  <button type="button" key={m} className={`model-chip ${editing.model === m ? 'active' : ''}`} onClick={() => setEditing((cur) => ({ ...cur, model: m }))}>{m}</button>
+                ))}
+              </div>
+            )}
             <input type="number" placeholder="优先级" value={editing.priority} onChange={(e) => setEditing({ ...editing, priority: e.target.value })} />
             <button disabled={busy}>保存</button>
             <button type="button" className="secondary" onClick={() => { setEditing(null); setModels([]) }}>取消</button>
@@ -200,11 +208,13 @@ export default function Channels() {
           </select>
           <input type="password" placeholder="API Key（只写，不回显）" value={form.api_key} onChange={(e) => setForm({ ...form, api_key: e.target.value })} required autoComplete="off" />
           <input placeholder="真实模型名（留空则同别名）" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} />
+          <button type="button" className="secondary" onClick={() => setForm((cur) => ({ ...cur, alias: cur.model }))} disabled={!form.model}>别名同真实模型</button>
           <input type="number" placeholder="优先级" value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })} />
           <button disabled={busy}>{busy ? '保存中…' : '添加通道'}</button>
         </form>
         <p className="muted">
-          按量计费的火山方舟填 <code>https://ark.cn-beijing.volces.com/api/v3</code>，创建后点「编辑 → 拉取模型」可带出真实模型名。
+          <strong>别名可以与厂商真实模型名完全相同</strong>（如 <code>deepseek-chat</code>、<code>ark-code-latest</code>），建议直接用官方名，用户端看到的就是可辨识的模型名。填好真实模型名后点「别名同真实模型」即可一键同步。
+          <br />按量计费的火山方舟填 <code>https://ark.cn-beijing.volces.com/api/v3</code>，创建后点「编辑 → 拉取模型」可带出真实模型名。
           <br />若用的是 <strong>Agent Plan / Coding Plan 订阅套餐</strong>，Base URL 填 <code>.../api/plan/v3</code> 或 <code>.../api/coding/v3</code>，协议用「标准」即可（系统自动识别 /v3，不再多拼 /v1）。这类套餐<strong>不支持自动拉取</strong>，直接在「真实模型」里手动填套餐内的模型名（如 <code>ark-code-latest</code>）即可。
         </p>
       </div>

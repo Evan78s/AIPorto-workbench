@@ -129,42 +129,23 @@ curl -N ${endpoint} \\
       {tab === 'clients' && (
         <>
           <div className="card">
-            <h2>OpenAI 官方 SDK（Python / Node.js）</h2>
-            <p className="muted">只需把 <code>base_url</code> 指向本网关、<code>api_key</code> 换成你的 Key，其余代码不用改。</p>
-            <CodeBlock title="Python" code={pythonCode} />
-            <CodeBlock title="Node.js" code={jsCode} />
-          </div>
-
-          <div className="card">
-            <h2>OpenClaw / Cursor / Cline 等 OpenAI 兼容工具</h2>
-            <p>这类工具支持自定义 OpenAI 兼容端点。在工具的模型配置里填写：</p>
+            <h2>和 DeepSeek 官方一样：OpenAI 兼容接入</h2>
+            <p>本网关对外就是 OpenAI 兼容 API。任何支持自定义 OpenAI 端点的 Agent 软件（Cursor、Cline、OpenClaw、Continue、Cherry Studio 等）和官方 SDK 都按这三项填：把 DeepSeek 官方地址换成网关地址、Key 换成 <code>sk-wb-...</code> 即可。</p>
             <table className="kv-table">
               <tbody>
                 <tr><th>API Base URL</th><td><code>{base}/v1</code></td></tr>
                 <tr><th>API Key</th><td><code>sk-wb-你的APIKey</code></td></tr>
-                <tr><th>模型名（Model）</th><td>填入你有权限的模型别名，例如运营方提供的别名</td></tr>
+                <tr><th>模型名（Model）</th><td>到 <Link to="/models">可用模型</Link> 复制；运营方若把别名设成 <code>deepseek-chat</code> 等官方名，填法与 DeepSeek 官方完全一致</td></tr>
               </tbody>
             </table>
-            <p className="muted" style={{ marginTop: 10 }}>如果工具只接受完整的对话地址，填 <code>{endpoint}</code>。</p>
+            <p className="muted" style={{ marginTop: 10 }}>如果工具只接受完整的对话地址，填 <code>{endpoint}</code>；程序也可调用 <code>GET /v1/models</code> 自动拉取模型名。</p>
+            <CodeBlock title="Python（OpenAI SDK）" code={pythonCode} />
+            <CodeBlock title="Node.js（OpenAI SDK）" code={jsCode} />
           </div>
 
           <div className="card">
-            <h2>Claude Code</h2>
-            <p>Claude Code 只走 Anthropic Messages 协议，<strong>不能用上面的 OpenAI 三项配置</strong>。它从 <code>~/.claude/settings.json</code> 的 <code>env</code> 块读取变量：</p>
-            <table className="kv-table">
-              <tbody>
-                <tr><th>ANTHROPIC_BASE_URL</th><td>Anthropic 兼容端点根地址（<strong>不带 <code>/v1</code></strong>）</td></tr>
-                <tr><th>ANTHROPIC_AUTH_TOKEN</th><td>API Key</td></tr>
-                <tr><th>ANTHROPIC_MODEL</th><td>模型名，必须是该端点认识的名字</td></tr>
-                <tr><th>ANTHROPIC_DEFAULT_HAIKU_MODEL</th><td>轻量任务模型（可选，建议配置）</td></tr>
-                <tr><th>ANTHROPIC_DEFAULT_SONNET_MODEL</th><td>日常任务模型（可选，建议配置）</td></tr>
-                <tr><th>ANTHROPIC_DEFAULT_OPUS_MODEL</th><td>复杂任务模型（可选，建议配置）</td></tr>
-                <tr><th>CLAUDE_CODE_SUBAGENT_MODEL</th><td>子 Agent 模型（可选，建议与主模型一致）</td></tr>
-                <tr><th>CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC</th><td><code>1</code>：关闭后台匿名遥测，避免静默消耗额度</td></tr>
-              </tbody>
-            </table>
-            <p style={{ marginTop: 10 }}>如果运营方已开启网关的 Anthropic 兼容端点，<code>ANTHROPIC_BASE_URL</code> 填运营方给的地址，<code>ANTHROPIC_AUTH_TOKEN</code> 填 <code>sk-wb-...</code>，模型填网关里的别名。</p>
-            <p className="muted">若你的账号还没有可用的 Anthropic 兼容端点，Claude Code 需先用厂商官方地址直连。例如火山方舟订阅套餐：Base URL <code>https://ark.cn-beijing.volces.com/api/plan</code>（Agent Plan）或 <code>.../api/coding</code>（Coding Plan），模型填 <code>ark-code-latest</code>。注意 <code>/api/v3</code> 是按量计费端点，不会消耗订阅额度。</p>
+            <h2>少数只走 Anthropic 协议的客户端</h2>
+            <p className="muted">Claude Code 等工具不读上面的 OpenAI 三项配置，而是读 <code>ANTHROPIC_BASE_URL</code> / <code>ANTHROPIC_AUTH_TOKEN</code> / <code>ANTHROPIC_MODEL</code> 等变量。本网关目前只有 OpenAI 兼容端点，暂不能作为 <code>ANTHROPIC_BASE_URL</code>；这类工具请先直连厂商官方 Anthropic 端点（如火山方舟 <code>/api/plan</code>、<code>/api/coding</code>，模型填 <code>ark-code-latest</code>，不要填 <code>claude-sonnet-5</code>）。</p>
           </div>
 
           <div className="card">

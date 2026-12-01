@@ -50,6 +50,8 @@
 
 订阅制方舟不支持 `GET /models`，请在后台「真实模型」里手动填 `ark-code-latest` 等套餐内模型名。厂商地址不要填 `/chat/completions`，网关自己会拼路径；改完路由缓存最多 5 秒后生效。
 
+**别名建议直接用厂商官方模型名**（如 `deepseek-chat`、`deepseek-reasoner`、`ark-code-latest`）：这样客户端的 `model` 字段与厂商官方教程完全一致，只需把 Base URL 和 Key 换成 Aiporto 的，所有支持 OpenAI 兼容端点的 Agent 软件都能直接对接。别名只是网关内部路由键，真实模型名仍填在「真实模型」字段。
+
 ### 后端接口清单
 
 运营后台（登录两步；除登录接口外全部需要双因素会话 Bearer 令牌）：
@@ -85,8 +87,8 @@
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| GET | `/v1/models` | 列出当前 Key 可调用的全部模型别名（OpenAI 标准格式，供 OpenAI SDK / Cursor / OpenClaw 等兼容客户端使用；Claude Code 不走此接口） |
-| POST | `/v1/chat/completions` | 对话补全，`model` 填上面的别名，支持 `stream: true` |
+| GET | `/v1/models` | 列出当前 Key 可调用的全部模型名（OpenAI 标准格式，供 OpenAI SDK / Cursor / OpenClaw 等兼容客户端自动发现；Claude Code 不走此接口） |
+| POST | `/v1/chat/completions` | 对话补全，`model` 填上面的模型名（网关内部叫别名），支持 `stream: true` |
 
 用户端公开接口（无需鉴权）：
 
