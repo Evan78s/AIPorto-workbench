@@ -20,6 +20,8 @@ export default function Channels() {
   const [msg, setMsg] = useState('')
   const [okMsg, setOkMsg] = useState('')
   const [busy, setBusy] = useState(false)
+  const [testResult, setTestResult] = useState(null)
+  const [testingId, setTestingId] = useState(null)
 
   function notify(err) { setOkMsg(''); setMsg(err.message || String(err)) }
   function success(text) {
@@ -82,6 +84,14 @@ export default function Channels() {
     } catch (err) { notify(err) } finally { setBusy(false) }
   }
 
+  async function testConnection(c) {
+    setTestingId(c.id); setTestResult(null); setMsg('')
+    try {
+      const res = await adminAPI.post(`/admin/channels/${c.id}/test`, {})
+      setTestResult({ ...res, channel: c.name })
+    } catch (err) { notify(err) } finally { setTestingId(null) }
+  }
+
   return (
     <>
       <h1>简易设置</h1>
@@ -92,6 +102,26 @@ export default function Channels() {
       </p>
       {msg && <div className="error" role="alert">{msg}</div>}
       {okMsg && <div className="badge active">{okMsg}</div>}
+
+      {testResult && (
+        <div className={`card ${testResult.ok ? 'ok-msg' : 'error'}`}>
+          <h2>{testResult.ok ? '✓ 连接成功' : '✗ 连接失败'} · {testResult.channel}</h2>
+          <p><strong>请求地址：</strong><code>{testResult.url}</code></p>
+          {testResult.ok ? (
+            <>
+              <p><strong>耗时：</strong>{testResult.elapsed_ms} ms　<strong>实际模型：</strong><code>{testResult.model}</code></p>
+              <p><strong>回复：</strong>{testResult.reply || '(空)'}</p>
+              <p>{testResult.message}</p>
+            </>
+          ) : (
+            <>
+              {testResult.status && <p><strong>HTTP 状态：</strong>{testResult.status}</p>}
+              <p><strong>上游返回：</strong>{testResult.error}</p>
+              {testResult.diagnose && <p><strong>诊断：</strong>{testResult.diagnose}</p>}
+            </>
+          )}
+        </div>
+      )}
 
       <div className="card table-wrap">
         <h2>通道列表</h2>
@@ -119,6 +149,9 @@ export default function Channels() {
                 <td>
                   {!c.enabled && <button className="secondary" onClick={() => activate(c)}>切换</button>}
                   {c.enabled && <button className="secondary" disabled>使用中</button>}{' '}
+                  <button onClick={() => testConnection(c)} disabled={testingId === c.id}>
+                    {testingId === c.id ? '测试中…' : '测试连接'}
+                  </button>{' '}
                   <button className="secondary" onClick={() => { setEditing({ ...c, api_key: '' }); fetchModels(c.id) }}>编辑</button>{' '}
                   <button className="secondary" onClick={() => remove(c)}>删除</button>
                 </td>

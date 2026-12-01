@@ -116,6 +116,26 @@ func TestSubscriptionModelsHint(t *testing.T) {
 	}
 }
 
+// 测试连接的诊断要把常见上游错误翻译成可操作提示。
+func TestDiagnoseUpstreamStatus(t *testing.T) {
+	cases := []struct {
+		status int
+		body   string
+		want   string
+	}{
+		{401, `{"error":"invalid api key"}`, "API Key 无效"},
+		{404, `{"error":"model not found"}`, "地址或模型名不对"},
+		{429, `{"error":"rate limit"}`, "限流"},
+		{503, `{"error":"busy"}`, "上游服务暂时不可用"},
+	}
+	for _, c := range cases {
+		got := diagnoseUpstreamStatus(c.status, c.body)
+		if !strings.Contains(got, c.want) {
+			t.Errorf("status=%d body=%s got %q, want contains %q", c.status, c.body, got, c.want)
+		}
+	}
+}
+
 // 路由查询必须同时匹配全局规则和租户专属规则——这是"租户单独指定模型"的实现基础。
 func TestRouteQuerySupportsTenantOverride(t *testing.T) {
 	// 与 internal/routing/routing.go 的实际 SQL 保持一致的关键子句。

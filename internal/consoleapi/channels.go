@@ -1,10 +1,14 @@
 package consoleapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"aiporto/internal/util"
 	"github.com/go-chi/chi/v5"
@@ -293,6 +297,124 @@ func (a *API) deleteChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]string{"status": "deleted"})
+}
+
+// testChannel 用通道当前配置（地址/协议/Key/真实模型）发一条最小对话请求，
+// 让运营方在后台一键确认「厂商是否真的接通」。这是判断连通性最可靠的方式——
+// 拉取模型列表对订阅制上游（Agent Plan / Coding Plan）本就不适用。
+func (a *API) testChannel(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var baseURL, protocol, model string
+	var encKey []byte
+	err := a.pg.QueryRow(r.Context(), `
+		SELECT p.base_url, p.protocol, rr.model,
+		       COALESCE((SELECT k.encrypted_key FROM upstream_keys k
+		                 WHERE k.provider_id=p.id AND k.status='active'
+		                 ORDER BY k.priority, k.id LIMIT 1), ''::bytea)
+		FROM routing_rules rr
+		JOIN upstream_providers p ON p.id=rr.provider_id AND p.status='active'
+		WHERE rr.id=$1`, id).Scan(&baseURL, &protocol, &model, &encKey)
+	if err != nil {
+		writeJSON(w, 404, map[string]string{"error": "通道不存在或厂商已停用"})
+		return
+	}
+	if len(encKey) == 0 {
+		writeJSON(w, 400, map[string]string{"error": "该通道没有可用的 API Key，请先在通道里填写 Key"})
+		return
+	}
+	plain, err := util.DecryptKey(a.masterKey, encKey)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "key decrypt failed"})
+		return
+	}
+	defer clear(plain)
+
+	// 与网关 proxy.upstreamPath 保持一致的 URL 拼接规则。
+	path := "/v1/chat/completions"
+	if protocol == "openai_compatible_no_v1" {
+		path = "/chat/completions"
+	}
+	url := strings.TrimRight(baseURL, "/") + path
+
+	payload, _ := json.Marshal(map[string]any{
+		"model":      model,
+		"messages":   []map[string]string{{"role": "user", "content": "hi"}},
+		"max_tokens": 1,
+		"stream":     false,
+	})
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": "请求地址无效: " + err.Error()})
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+string(plain))
+	req.Header.Set("Content-Type", "application/json")
+
+	start := time.Now()
+	client := &http.Client{Timeout: 25 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		writeJSON(w, 200, map[string]any{
+			"ok": false, "url": url,
+			"error":    "连接上游失败：" + err.Error() + "。请检查 Base URL 是否正确、服务器能否访问该地址。",
+			"diagnose": "服务器无法连到上游，通常是地址写错、DNS 解析失败或网络不通；订阅制套餐请确认用的是专属 Base URL。",
+		})
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	elapsed := time.Since(start).Milliseconds()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		writeJSON(w, 200, map[string]any{
+			"ok": false, "url": url, "status": resp.StatusCode,
+			"error":    "上游返回 " + resp.Status + "：" + string(body[:min(len(body), 500)]),
+			"diagnose": diagnoseUpstreamStatus(resp.StatusCode, string(body)),
+		})
+		return
+	}
+	// 2xx 也可能被某些网关用 JSON error 包装，解析出回复内容才算真正通。
+	var parsed struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil || len(parsed.Choices) == 0 {
+		writeJSON(w, 200, map[string]any{
+			"ok": false, "url": url, "status": resp.StatusCode,
+			"error":    "上游返回 200 但内容不是有效对话响应：" + string(body[:min(len(body), 500)]),
+			"diagnose": "可能模型名不对或上游返回的格式非 OpenAI 兼容。请确认「真实模型名」填写正确。",
+		})
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok": true, "url": url, "status": resp.StatusCode,
+		"model": parsed.Model, "elapsed_ms": elapsed,
+		"reply":   parsed.Choices[0].Message.Content,
+		"message": "连接成功，厂商已接通。用户端现在可以选用这个通道的模型别名。",
+	})
+}
+
+// diagnoseUpstreamStatus 把上游状态码翻译成可操作的中文诊断。
+func diagnoseUpstreamStatus(status int, body string) string {
+	lower := strings.ToLower(body)
+	switch {
+	case status == 401 || status == 403:
+		return "鉴权失败：API Key 无效、过期或不属于这个上游。请重新复制正确的 Key 粘贴到通道里（不要带 Bearer 前缀或空格）。订阅制套餐要用专属 Key，不能混用普通方舟 Key。"
+	case status == 404:
+		return "地址或模型名不对：检查 Base URL（订阅制方舟用 /api/plan/v3 或 /api/coding/v3，按量计费用 /api/v3），以及「真实模型名」是否为套餐支持的名称。"
+	case status == 429:
+		return "被上游限流：Key 可用，但请求太频繁或额度用尽。稍后重试，或检查套餐余量。"
+	case status >= 500:
+		return "上游服务暂时不可用，不是你的配置问题。稍后重试。"
+	case strings.Contains(lower, "model"):
+		return "很可能是「真实模型名」填错了。请用套餐文档里的模型名（如 ark-code-latest、doubao-seed-2.1-pro）。"
+	default:
+		return "请对照上游错误原文检查 Base URL、协议（是否拼 /v1）与真实模型名。"
+	}
 }
 
 func (a *API) channelModels(w http.ResponseWriter, r *http.Request) {

@@ -139,6 +139,7 @@ func (a *API) Mount(r chi.Router, extra ...func(chi.Router)) {
 			r.Put("/channels/{id}", a.updateChannel)
 			r.Post("/channels/{id}/activate", a.activateChannel)
 			r.Post("/channels/{id}/models", a.channelModels)
+			r.Post("/channels/{id}/test", a.testChannel)
 			r.Delete("/channels/{id}", a.deleteChannel)
 			for _, fn := range extra {
 				if fn != nil {
