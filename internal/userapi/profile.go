@@ -198,7 +198,8 @@ func (a *API) publicConfig(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// keyInfo 返回当前用户的 API Key 前缀（不返回明文/哈希），便于用户核对已开通的 Key。
+// keyInfo 返回当前用户的 API Key 列表（不返回明文/哈希），含每把 Key 本月用量。
+// 用量按 usage_logs.api_key_id 聚合，只统计本月，供「模型配置」页一屏展示。
 func (a *API) keyInfo(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var tenantID string
@@ -208,27 +209,109 @@ func (a *API) keyInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := a.pg.Query(ctx, `
-		SELECT key_prefix, status, created_at FROM api_keys
-		WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 20`, tenantID)
+		SELECT k.id::text, k.key_prefix, k.status, k.created_at::text,
+		       COALESCE(SUM(u.prompt_tokens + u.completion_tokens),0)::bigint AS month_tokens,
+		       COUNT(u.id)::bigint AS requests,
+		       MAX(u.created_at)::text AS last_used_at
+		FROM api_keys k
+		LEFT JOIN usage_logs u
+		       ON u.api_key_id = k.id
+		      AND u.created_at >= date_trunc('month', now())
+		WHERE k.tenant_id=$1
+		GROUP BY k.id, k.key_prefix, k.status, k.created_at
+		ORDER BY k.created_at DESC LIMIT 20`, tenantID)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
 	defer rows.Close()
 	type keyView struct {
-		Prefix    string `json:"key_prefix"`
-		Status    string `json:"status"`
-		CreatedAt string `json:"created_at"`
+		ID          string  `json:"id"`
+		Prefix      string  `json:"key_prefix"`
+		Status      string  `json:"status"`
+		CreatedAt   string  `json:"created_at"`
+		MonthTokens int64   `json:"month_tokens"`
+		Requests    int64   `json:"requests"`
+		LastUsedAt  *string `json:"last_used_at"`
 	}
 	keys := []keyView{}
 	for rows.Next() {
-		var prefix, status, created string
-		if err := rows.Scan(&prefix, &status, &created); err != nil {
+		var k keyView
+		var lastUsed *string
+		if err := rows.Scan(&k.ID, &k.Prefix, &k.Status, &k.CreatedAt,
+			&k.MonthTokens, &k.Requests, &lastUsed); err != nil {
 			continue
 		}
-		keys = append(keys, keyView{Prefix: prefix, Status: status, CreatedAt: created})
+		k.LastUsedAt = lastUsed
+		keys = append(keys, k)
 	}
 	writeJSON(w, 200, map[string]any{"keys": keys})
+}
+
+// createKey 让已购买套餐的用户自助创建额外 Key（多设备/多应用分开管理）。
+// 校验登录密码 + 生效订阅，限额从套餐读取，明文只返回一次。
+func (a *API) createKey(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Password string `json:"password"`
+		Name     string `json:"name"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, 400, map[string]string{"error": "invalid json"})
+		return
+	}
+	if req.Password == "" {
+		writeJSON(w, 400, map[string]string{"error": "请输入当前登录密码"})
+		return
+	}
+	ctx := r.Context()
+	uid := userIDFrom(r)
+	var pwHash string
+	if err := a.pg.QueryRow(ctx, `SELECT password_hash FROM users WHERE id=$1`, uid).Scan(&pwHash); err != nil {
+		writeJSON(w, 404, map[string]string{"error": "user not found"})
+		return
+	}
+	if !checkPassword(pwHash, req.Password) {
+		writeJSON(w, 400, map[string]string{"error": "当前密码不正确"})
+		return
+	}
+	var tenantID string
+	if err := a.pg.QueryRow(ctx, `SELECT id::text FROM tenants WHERE owner_user_id=$1`, uid).Scan(&tenantID); err != nil {
+		writeJSON(w, 404, map[string]string{"error": "tenant not found"})
+		return
+	}
+	// 限额从生效订阅的套餐读取；无生效套餐则不允许创建，避免绕过付费。
+	var rpm, conc int
+	var daily int64
+	if err := a.pg.QueryRow(ctx, `
+		SELECT p.rpm_limit, p.concurrency_limit, p.daily_token_limit
+		FROM subscriptions s JOIN plans p ON p.id=s.plan_id
+		WHERE s.tenant_id=$1 AND s.status='active'`, tenantID).
+		Scan(&rpm, &conc, &daily); err != nil {
+		writeJSON(w, 403, map[string]string{"error": "没有生效的套餐，请先购买后再创建 Key"})
+		return
+	}
+	var activeCount int
+	_ = a.pg.QueryRow(ctx, `SELECT COUNT(*)::int FROM api_keys WHERE tenant_id=$1 AND status='active'`, tenantID).Scan(&activeCount)
+	if activeCount >= 20 {
+		writeJSON(w, 400, map[string]string{"error": "单个账号最多保留 20 把有效 Key，请先轮换或联系运营方"})
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = "自助创建"
+	}
+	plain := "sk-wb-" + randomHex(16)
+	if _, err := a.pg.Exec(ctx, `
+		INSERT INTO api_keys(id, tenant_id, name, key_prefix, key_hash, rpm_limit, concurrency_limit, daily_token_limit)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+		util.NewID(), tenantID, name, plain[:12], util.HashKey(a.pepper, plain), rpm, conc, daily); err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 201, map[string]any{
+		"api_key_plaintext": plain,
+		"note":              "新 Key 已创建，明文只返回这一次，请立即保存",
+	})
 }
 
 // rotateKey 用户自助轮换 API Key：验证登录密码后停用当前所有 active key，

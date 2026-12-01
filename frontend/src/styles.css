@@ -99,6 +99,11 @@ tr:last-child td { border-bottom: none; }
 .badge.revoked, .badge.low { background: #feecec; color: var(--danger); }
 .muted { color: var(--muted); }
 .error { color: var(--danger); margin: 10px 0; }
+.model-chip-list { display: flex; flex-wrap: wrap; gap: 8px; max-height: 220px; overflow-y: auto; }
+.model-chip { padding: 5px 11px; border: 1px solid var(--border); border-radius: 999px; background: #fff;
+  color: var(--text); font-size: 12px; cursor: pointer; line-height: 1.4; }
+.model-chip:hover { border-color: var(--accent); color: var(--accent); }
+.model-chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 .ok-msg { color: var(--ok); background: #e7f7ef; border: 1px solid #b7e4cd; border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
 .notice { background: #fff8e6; border: 1px solid #f5dfa3; border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; }
 .secret { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; background: #f3f4f6; padding: 10px; border-radius: 8px; }

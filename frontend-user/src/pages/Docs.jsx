@@ -91,8 +91,8 @@ curl -N ${endpoint} \\
           <div className="card">
             <h2>① 准备 API Key</h2>
             <ol className="steps">
-              <li>注册并登录账号，<Link to="/plans">选择套餐</Link>并完成支付。</li>
-              <li>支付成功后，到 <Link to="/orders">我的订单</Link> → 订单详情领取 <strong>API Key</strong> 和 <strong>控制台令牌</strong>（明文只显示一次，请立即保存）。</li>
+              <li>注册并登录账号，默认进入 <Link to="/workbench">模型配置</Link>；在这里选模型、看 Key 和用量。还没有套餐时先到 <Link to="/plans">套餐</Link> 完成购买。</li>
+              <li>支付成功后到 <Link to="/workbench">模型配置</Link> 创建或轮换 Key，或到 <Link to="/orders">我的订单</Link> 详情领取一次性明文 <strong>API Key</strong> 与 <strong>控制台令牌</strong>（明文只显示一次，请立即保存）。</li>
               <li>API Key 形如 <code>sk-wb-xxxxxxxx</code>，请妥善保管，不要提交到代码仓库或公开渠道。</li>
             </ol>
           </div>
@@ -161,7 +161,7 @@ curl -N ${endpoint} \\
           <h2>常见问题</h2>
           <div className="faq">
             <h3>提示 401 / invalid session 怎么办？</h3>
-            <p>检查 Key 是否填写正确、是否带了 <code>Bearer </code> 前缀，以及套餐是否过期。Key 明文只显示一次，遗失需联系运营方重置。</p>
+            <p>检查 Key 是否填写正确、是否带了 <code>Bearer </code> 前缀，以及套餐是否过期。Key 明文只显示一次；遗失可到 <Link to="/workbench">模型配置</Link> 验证登录密码后自助创建或轮换，旧 Key 会立即停用。</p>
             <h3>提示 no route for model？</h3>
             <p>说明 <code>model</code> 填的别名未配置。用模型列表接口查看可用别名，或联系运营方添加路由。</p>
             <h3>提示额度不足 / 429？</h3>

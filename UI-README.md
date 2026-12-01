@@ -33,7 +33,7 @@
 | `/console/keys` | API key | 列表、停用、重建（明文只显示一次） |
 | `/console/billing` | 充值与账单 | 充值记录、用量 CSV / 账单 CSV 下载 |
 | `/console/snippets` | 调用示例 | curl / Python 示例，占位符不替换成真实 key |
-| （用户端独立站点 `frontend-user`） | 首页/注册/登录/套餐/订单 | 见 `USER-PORTAL.md`，独立域名 `user.aiporto.net`，端口 8082 |
+| （用户端独立站点 `frontend-user`） | 首页/注册/登录/模型配置/套餐/订单 | 登录后默认进入 `/workbench`（模型配置）；见 `USER-PORTAL.md`，独立域名 `user.aiporto.net`，端口 8082 |
 
 ### 厂商地址与协议（重要）
 
@@ -109,6 +109,8 @@
 | GET | `/api/user/orders/{order_no}` | 订单详情（含支付二维码/转账信息） |
 | POST | `/api/user/orders/{order_no}/cancel` | 取消待支付订单 |
 | POST | `/api/user/orders/{order_no}/credentials` | 领取一次性明文 API Key 与控制台令牌 |
+| GET | `/api/user/keys` | 当前用户 Key 列表（前缀/状态/本月用量/最近使用） |
+| POST | `/api/user/keys` | 验证密码后自助创建新 Key，明文只返回一次 |
 | POST | `/api/user/keys/rotate` | 验证密码后自助轮换 API Key，旧 Key 立即停用 |
 
 运营后台新增（复用双因素鉴权）：

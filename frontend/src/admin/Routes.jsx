@@ -4,6 +4,27 @@ import { useFetch } from '../components/useFetch'
 
 const emptyRoute = { model_alias: '', provider_id: '', model: '', tenant_id: '', priority: 100 }
 
+// 把拉取到的模型显示成可见、可点击的芯片；点一下就填入「真实模型名」。
+// 之前只用 <datalist>，那是浏览器原生隐藏下拉，页面上看不到拉取结果。
+function ModelPicker({ models, value, onPick, fetched }) {
+  if (!fetched) return <p className="muted" style={{ gridColumn: '1 / -1', margin: 0 }}>选好厂商后点「拉取模型」，这里会列出上游返回的模型。</p>
+  if (!models.length) return (
+    <p className="muted" style={{ gridColumn: '1 / -1', margin: 0 }}>
+      该厂商没有返回可拉取的模型（可能不支持 /models 接口，或密钥无效）。可直接在上方输入框手工填写真实模型名。
+    </p>
+  )
+  return (
+    <div style={{ gridColumn: '1 / -1' }}>
+      <p className="muted" style={{ margin: '4px 0 8px' }}>已拉取 {models.length} 个模型，点击填入：</p>
+      <div className="model-chip-list">
+        {models.map((m) => (
+          <button type="button" key={m} className={`model-chip ${value === m ? 'active' : ''}`} onClick={() => onPick(m)}>{m}</button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 export default function Routes() {
   const routes = useFetch(() => adminAPI.get('/admin/routes'), [])
   const providers = useFetch(() => adminAPI.get('/admin/providers'), [])
@@ -12,16 +33,17 @@ export default function Routes() {
   const [editing, setEditing] = useState(null)
   const [msg, setMsg] = useState('')
   const [okMsg, setOkMsg] = useState('')
-  const [modelsFor, setModelsFor] = useState('')   // 当前拉取模型的厂商 id
+  const [modelsFor, setModelsFor] = useState('')   // 新增表单当前拉取模型的厂商 id
   const [modelOptions, setModelOptions] = useState([])
+  const [editFetched, setEditFetched] = useState(false)
   const [editingModels, setEditingModels] = useState([])
 
   async function fetchModels(pid, target) {
-    if (!pid) return
+    if (!pid) { notify(new Error('请先选择厂商')); return }
     try {
       const res = await adminAPI.get(`/admin/providers/${pid}/models`)
       const list = res.models || []
-      if (target === 'edit') setEditingModels(list)
+      if (target === 'edit') { setEditingModels(list); setEditFetched(true) }
       else { setModelOptions(list); setModelsFor(pid) }
       success(`已从厂商拉取 ${list.length} 个模型`)
     } catch (err) { notify(err) }
@@ -118,7 +140,7 @@ export default function Routes() {
           <form onSubmit={saveEdit} className="grid cols-4">
             <select value={editing.provider_id} onChange={(e) => {
               setEditing({ ...editing, provider_id: e.target.value, model: '' })
-              setEditingModels([])
+              setEditingModels([]); setEditFetched(false)
             }} required>
               {(providers.data || []).map((p) => <option key={p.id} value={p.id}>{p.code}</option>)}
             </select>
@@ -127,6 +149,7 @@ export default function Routes() {
             <datalist id="edit-model-list">
               {editingModels.map((m) => <option key={m} value={m} />)}
             </datalist>
+            <ModelPicker models={editingModels} value={editing.model} onPick={(m) => setEditing({ ...editing, model: m })} fetched={editFetched} />
             <input type="number" placeholder="优先级" value={editing.priority} onChange={(e) => setEditing({ ...editing, priority: e.target.value })} />
             <select value={editing.enabled ? '1' : '0'} onChange={(e) => setEditing({ ...editing, enabled: e.target.value === '1' })}>
               <option value="1">启用</option><option value="0">停用</option>
@@ -153,6 +176,7 @@ export default function Routes() {
           <datalist id="new-model-list">
             {modelsFor === form.provider_id && modelOptions.map((m) => <option key={m} value={m} />)}
           </datalist>
+          <ModelPicker models={modelsFor === form.provider_id ? modelOptions : []} value={form.model} onPick={(m) => setForm({ ...form, model: m })} fetched={modelsFor === form.provider_id} />
           <select value={form.tenant_id} onChange={(e) => setForm({ ...form, tenant_id: e.target.value })}>
             <option value="">全局（所有租户）</option>
             {(tenants.data || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}

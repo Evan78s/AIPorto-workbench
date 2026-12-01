@@ -84,8 +84,8 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
 
 1. 打开 `https://user.aiporto.net`，点「免费注册」，填邮箱和密码。
 2. 收到验证码邮件，回填 6 位验证码 + 再次输入密码，注册成功。
-3. 浏览器保持登录态（令牌只存 sessionStorage，关闭标签页需重新登录）。
-4. 进入「套餐」选择，选支付宝 / 微信 / 对公转账，确认支付。
+3. 浏览器保持登录态（令牌只存 sessionStorage，关闭标签页需重新登录）。登录后默认进入「模型配置」页，可先查看已接入的可用模型。
+4. 如还没有套餐，从「模型配置」页点「去选择套餐」，选支付宝 / 微信 / 对公转账，确认支付。
 5. 支付完成后：
    - 支付宝：跳转回用户站点的订单页；
    - 微信：订单页显示二维码，扫码后点「刷新状态」；
@@ -94,12 +94,13 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
    - `sk-wb-...`（调用网关的 API Key）
    - `cw-...`（客户控制台令牌）
    
-   **明文只显示这一次**，请立即保存。服务端只存 Key 摘要，无法找回旧明文；如遗失，可在「我的套餐」验证登录密码后自助轮换新 Key，旧 Key 会立即失效。
+   **明文只显示这一次**，请立即保存。服务端只存 Key 摘要，无法找回旧明文；如遗失，可在「模型配置」验证登录密码后自助创建或轮换新 Key，旧 Key 会立即失效。
 
 ### 用户中心（本次新增）
 
 登录后的顶栏右上角显示用户头像与昵称，点击展开菜单：
 
+- **模型配置**（`/workbench`，登录后默认落地页）：一页完成接入——选模型别名、复制 base URL / curl / Agent 配置、查看每把 Key 的本月用量、创建或轮换 Key、查看套餐额度。旧「我的套餐」「可用模型」页仍保留，便于查看历史数据。
 - **个人资料**（`/profile`）：修改昵称、修改密码。改密码需校验旧密码，成功后所有会话失效，需重新登录。邮箱是登录标识，不可修改。
 - **我的套餐**（`/my-plan`）：查看套餐额度、本月已用/剩余 token、RPM/并发/日 token、已开通的 API Key 前缀；验证当前密码后可自助轮换 API Key（旧 Key 立即停用，新明文只显示一次）。
 - **可用模型**（`/models`）：列出运营方在后台接入、且当前账号可调用的全部模型。每个别名可一键复制，并显示对应的真实模型与厂商；同一别名挂多家厂商时网关会自动分配。这是「后台接入 → 用户可选」链条的关键页面。
@@ -114,18 +115,30 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
 
 两处使用**完全相同的过滤口径**：路由启用、厂商 active、至少一把活跃密钥、且路由为全局或该租户专属——保证用户「看得到的」一定「调得通」。对话请求里 `model` 填别名，网关改写成真实模型名转发；同一别名有多家厂商时按优先级/权重自动分配，并支持故障转移。
 
-### API Key 自助轮换
+### API Key 自助创建与轮换
 
-用户端「我的套餐」已提供轮换入口；对应接口：
+用户端「模型配置」页同时提供「创建 Key」和「轮换 Key」，两者都要验证当前登录密码：
+
+- **创建**：新增一把 Key，可给不同应用分开用（最多 20 把有效 Key），限额继承当前生效套餐。
+- **轮换**：停用同一租户下所有 active Key 后签发新 Key；未领取的旧凭据也会被清空，避免领到已失效的 Key。
+
+对应接口：
 
 ```bash
+# 创建新 Key（name 可选）
+curl -X POST -H "Authorization: Bearer <用户会话令牌>" \
+  -H "Content-Type: application/json" \
+  -d '{"password":"当前登录密码","name":"我的 Agent"}' \
+  https://user.aiporto.net/api/user/keys
+
+# 轮换：旧 Key 立即停用
 curl -X POST -H "Authorization: Bearer <用户会话令牌>" \
   -H "Content-Type: application/json" \
   -d '{"password":"当前登录密码"}' \
   https://user.aiporto.net/api/user/keys/rotate
 ```
 
-成功后返回新的 `api_key_plaintext`（只返回这一次），同时同一租户下所有 active Key 立即停用，未领取的旧凭据也会被清空。
+成功后返回新的 `api_key_plaintext`（只返回这一次），服务端只存 HMAC 摘要，无法找回旧明文。
 
 > 昵称字段在 `migrations/005_user_profile.sql`，需执行迁移后才能保存昵称。未迁移时页面自动降级（昵称显示邮箱前缀），不影响登录和主流程。
 

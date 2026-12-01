@@ -9,6 +9,7 @@ import OrderDetail from './pages/OrderDetail'
 import Profile from './pages/Profile'
 import MyPlan from './pages/MyPlan'
 import Models from './pages/Models'
+import Workbench from './pages/Workbench'
 import Docs from './pages/Docs'
 
 // 帆船 A：与网关落地页、后台使用同一套 SVG，保证品牌一致。
@@ -38,7 +39,7 @@ function PublicShell({ token }) {
         <nav>
           <NavLink to="/docs">接入指南</NavLink>
           {token ? (
-            <Link to="/plans" className="btn">进入控制台</Link>
+            <Link to="/workbench" className="btn">进入控制台</Link>
           ) : (
             <>
               <Link to="/login" className="btn secondary">登录</Link>
@@ -77,9 +78,10 @@ function Shell({ onLogout }) {
           <span>Aiporto <span>智港</span><em>万模入港，统一调度</em></span>
         </Link>
         <nav>
-          <NavLink to="/plans">套餐</NavLink>
+          <NavLink to="/workbench">模型配置</NavLink>
           <NavLink to="/models">可用模型</NavLink>
           <NavLink to="/docs">接入指南</NavLink>
+          <NavLink to="/plans">套餐</NavLink>
           <NavLink to="/my-plan">我的套餐</NavLink>
           <NavLink to="/orders">我的订单</NavLink>
           <div className="user-menu">
@@ -100,6 +102,7 @@ function Shell({ onLogout }) {
                       <div className="dropdown-plan">套餐：{me?.plan || '未购买'}</div>
                     </div>
                   </div>
+                  <Link to="/workbench" onClick={() => setMenuOpen(false)}>模型配置</Link>
                   <Link to="/profile" onClick={() => setMenuOpen(false)}>个人资料</Link>
                   <Link to="/my-plan" onClick={() => setMenuOpen(false)}>我的套餐</Link>
                   <Link to="/models" onClick={() => setMenuOpen(false)}>可用模型</Link>
@@ -160,9 +163,10 @@ export default function App() {
         <Route path="/" element={<Home />} />
         <Route path="/docs" element={<Docs />} />
       </Route>
-      <Route path="/register" element={token ? <Navigate to="/plans" replace /> : <Register onSuccess={setToken} />} />
-      <Route path="/login" element={token ? <Navigate to="/plans" replace /> : <Login onSuccess={setToken} />} />
+      <Route path="/register" element={token ? <Navigate to="/workbench" replace /> : <Register onSuccess={setToken} />} />
+      <Route path="/login" element={token ? <Navigate to="/workbench" replace /> : <Login onSuccess={setToken} />} />
       <Route element={token ? <Shell onLogout={logout} /> : <Navigate to="/login" replace />}>
+        <Route path="/workbench" element={<Workbench />} />
         <Route path="/plans" element={<Plans />} />
         <Route path="/models" element={<Models />} />
         <Route path="/my-plan" element={<MyPlan />} />

@@ -53,6 +53,7 @@ export const userAPI = {
   myPlan: () => call('/user/my-plan', { auth: true }),
   models: () => call('/user/models', { auth: true }),
   keys: () => call('/user/keys', { auth: true }),
+  createKey: (password, name) => call('/user/keys', { method: 'POST', auth: true, body: { password, name } }),
   rotateKey: (password) => call('/user/keys/rotate', { method: 'POST', auth: true, body: { password } }),
   config: () => call('/user/config'),
   plans: () => call('/user/plans'),

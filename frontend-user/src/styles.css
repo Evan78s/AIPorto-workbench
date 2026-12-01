@@ -159,7 +159,21 @@ td.empty { text-align: center; color: var(--muted); padding: 28px; }
 .model-meta span { display: inline-block; min-width: 56px; color: var(--muted); }
 .empty { color: var(--muted); padding: 16px 0; text-align: center; }
 
+/* 模型配置工作台 */
+.form-field { margin-bottom: 16px; }
+.form-field > label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+.model-select-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.model-select-row input { flex: 1; min-width: 160px; padding: 9px 12px; border: 1px solid var(--border);
+  border-radius: 8px; font-size: 14px; }
+.model-select-row select { min-width: 220px; padding: 9px 12px; border: 1px solid var(--border);
+  border-radius: 8px; font-size: 14px; background: #fff; }
+.copy-btn.active { color: var(--ok); font-weight: 600; }
+.workbench-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.workbench-actions .form { border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
+.kv-table-wrap { margin: 6px 0; }
+
 @media (max-width: 720px) {
+  .workbench-actions { grid-template-columns: 1fr; }
   .features { grid-template-columns: 1fr; }
   .topbar { padding: 12px 16px; }
   .hero h1 { font-size: 32px; }
