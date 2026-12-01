@@ -172,9 +172,9 @@ func subscriptionModelsHint(baseURL string) string {
 	lower := strings.ToLower(baseURL)
 	switch {
 	case strings.Contains(lower, "/api/plan"):
-		return "这是火山方舟 Agent Plan（订阅套餐），不支持自动拉取模型列表。请在「真实模型」里手动填写套餐内的模型名，例如 ark-code-latest、doubao-seed-evolving；完整可选模型见火山引擎控制台「Agent Plan → 支持模型」。Base URL 保持 https://ark.cn-beijing.volces.com/api/plan/v3 不变，协议选「无 /v1」。"
+		return "这是火山方舟 Agent Plan（订阅套餐），不支持自动拉取模型列表。请在「真实模型」里手动填写套餐内的模型名，例如 ark-code-latest、doubao-seed-evolving；完整可选模型见火山引擎控制台「Agent Plan → 支持模型」。Base URL 保持 https://ark.cn-beijing.volces.com/api/plan/v3 不变，协议用默认「标准」即可（系统会自动识别 /v3，不再多拼 /v1）。"
 	case strings.Contains(lower, "/api/coding"):
-		return "这是火山方舟 Coding Plan（订阅套餐），不支持自动拉取模型列表。请在「真实模型」里手动填写套餐内的模型名，例如 ark-code-latest、doubao-seed-2.1-pro；Base URL 保持 https://ark.cn-beijing.volces.com/api/coding/v3 不变，协议选「无 /v1」。"
+		return "这是火山方舟 Coding Plan（订阅套餐），不支持自动拉取模型列表。请在「真实模型」里手动填写套餐内的模型名，例如 ark-code-latest、doubao-seed-2.1-pro；Base URL 保持 https://ark.cn-beijing.volces.com/api/coding/v3 不变，协议用默认「标准」即可（系统会自动识别 /v3，不再多拼 /v1）。"
 	default:
 		return ""
 	}
@@ -189,7 +189,7 @@ func modelListURLs(baseURL, protocol string) []string {
 		return nil
 	}
 	primary, secondary := "/v1/models", "/models"
-	if protocol == "openai_compatible_no_v1" {
+	if protocol == "openai_compatible_no_v1" || util.HasVersionedBaseURL(baseURL) {
 		primary, secondary = "/models", "/v1/models"
 	}
 	out := []string{}

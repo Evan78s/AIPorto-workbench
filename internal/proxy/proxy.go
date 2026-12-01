@@ -22,14 +22,10 @@ import (
 var usageRe = regexp.MustCompile(`"usage"\s*:\s*(\{[^}]*\})`)
 
 // upstreamPath 把网关对外的 /v1/... 映射到厂商实际路径。
-// 大多数 OpenAI 兼容厂商（如 DeepSeek）接受 /v1/chat/completions；
-// 火山方舟的端点是 /api/v3/chat/completions（不带 /v1），
-// 这类厂商在后台把协议设为 openai_compatible_no_v1 即可去掉 /v1 前缀。
-func upstreamPath(protocol, incoming string) string {
-	if protocol == "openai_compatible_no_v1" {
-		return strings.TrimPrefix(incoming, "/v1")
-	}
-	return incoming
+// 具体规则见 util.UpstreamPath：版本化 Base URL（/v1 /v3 /v4）不再重复拼 /v1，
+// 这样火山方舟 Agent/Coding Plan、方舟按量版、智谱等都能用「标准」协议直接连上。
+func upstreamPath(protocol, baseURL, incoming string) string {
+	return util.UpstreamPath(protocol, baseURL, incoming)
 }
 
 type Handler struct {
@@ -155,7 +151,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		used = c
 
 		upReq, err := http.NewRequestWithContext(r.Context(), r.Method,
-			c.Provider.BaseURL+upstreamPath(c.Provider.Protocol, r.URL.Path), bytes.NewReader(upstreamBody))
+			strings.TrimRight(c.Provider.BaseURL, "/")+upstreamPath(c.Provider.Protocol, c.Provider.BaseURL, r.URL.Path), bytes.NewReader(upstreamBody))
 		if err != nil {
 			clear(c.PlainKey)
 			statusCode = 502

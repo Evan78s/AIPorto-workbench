@@ -8,8 +8,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"regexp"
+	"strings"
 	"unicode/utf8"
 )
+
+var versionedBaseURL = regexp.MustCompile(`/v\d+$`)
 
 // NewID 生成一个 UUID v4 形状的字符串，用作 request_id 及各实体 id。
 func NewID() string {
@@ -20,6 +24,23 @@ func NewID() string {
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// HasVersionedBaseURL 判断厂商 Base URL 是否已自带版本号（/v1、/v3、/v4 等）。
+// 火山方舟 /api/v3、Agent Plan /api/plan/v3、智谱 /api/paas/v4 都属于这一类。
+// /v1beta 之类的非纯数字版本段不匹配，避免误判。
+func HasVersionedBaseURL(baseURL string) bool {
+	return versionedBaseURL.MatchString(strings.TrimRight(strings.TrimSpace(baseURL), "/"))
+}
+
+// UpstreamPath 把网关对外的 /v1/... 映射到厂商实际路径。
+// 规则：显式 openai_compatible_no_v1 去掉 /v1；Base URL 已带 /v1 /v3 /v4 等版本号时也去掉
+// /v1（因为客户端约定是把 /chat/completions 直接拼在版本化 Base URL 后面）；其余保持原样。
+func UpstreamPath(protocol, baseURL, incoming string) string {
+	if protocol == "openai_compatible_no_v1" || HasVersionedBaseURL(baseURL) {
+		return strings.TrimPrefix(incoming, "/v1")
+	}
+	return incoming
 }
 
 // HashKey 用服务端 pepper 计算客户 key 的 HMAC-SHA256 十六进制摘要。

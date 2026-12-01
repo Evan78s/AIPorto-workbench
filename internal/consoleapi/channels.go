@@ -59,12 +59,8 @@ func normalizeChannelReq(req *channelReq) string {
 		return "名称、模型别名和 Base URL 都不能为空"
 	}
 	if req.Protocol == "" {
-		// 火山方舟 /api/v3 不需要再拼 /v1。
-		if strings.Contains(req.BaseURL, "/api/v3") {
-			req.Protocol = "openai_compatible_no_v1"
-		} else {
-			req.Protocol = "openai_compatible"
-		}
+		// 标准协议即可：util.UpstreamPath 会自动识别 Base URL 末尾的 /v1 /v3 /v4。
+		req.Protocol = "openai_compatible"
 	}
 	if req.Protocol != "openai_compatible" && req.Protocol != "openai_compatible_no_v1" {
 		return "协议只支持 openai_compatible 或 openai_compatible_no_v1"
@@ -334,11 +330,8 @@ func (a *API) testChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	defer clear(plain)
 
-	// 与网关 proxy.upstreamPath 保持一致的 URL 拼接规则。
-	path := "/v1/chat/completions"
-	if protocol == "openai_compatible_no_v1" {
-		path = "/chat/completions"
-	}
+	// 与网关 proxy.upstreamPath 保持一致的 URL 拼接规则（版本化 Base URL 不再多拼 /v1）。
+	path := util.UpstreamPath(protocol, baseURL, "/v1/chat/completions")
 	url := strings.TrimRight(baseURL, "/") + path
 
 	payload, _ := json.Marshal(map[string]any{
@@ -410,7 +403,7 @@ func diagnoseUpstreamStatus(status int, body string) string {
 	case status == 401 || status == 403:
 		return "鉴权失败：这把 API Key 对该厂商无效、过期或不属于它。请到该厂商官网重新生成一把 Key，粘贴时不要带 Bearer 前缀或空格。注意：不同厂商的 Key 不能通用——火山方舟的 Key 在 DeepSeek 一定报 401，订阅制套餐还要用专属 Key，不能混用普通方舟 Key。"
 	case status == 404:
-		return "地址或模型名不对：检查 Base URL（订阅制方舟用 /api/plan/v3 或 /api/coding/v3，按量计费用 /api/v3），以及「真实模型名」是否为套餐支持的名称。"
+		return "地址或模型名不对：检查 Base URL（订阅制方舟用 /api/plan/v3 或 /api/coding/v3，按量计费用 /api/v3），以及「真实模型名」是否为套餐支持的名称。当前版本会自动识别 /v1 /v3 /v4 结尾的地址，不再多拼 /v1；若仍失败，确认服务器已更新。"
 	case status == 429:
 		return "被上游限流：Key 可用，但请求太频繁或额度用尽。稍后重试，或检查套餐余量。"
 	case status >= 500:

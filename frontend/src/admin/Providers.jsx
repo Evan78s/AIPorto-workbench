@@ -148,8 +148,8 @@ export default function Providers() {
           <form onSubmit={saveEdit} className="grid cols-3">
             <input placeholder="API 根地址" value={editForm.base_url} onChange={(e) => setEditForm({ ...editForm, base_url: e.target.value })} required />
             <select value={editForm.protocol} onChange={(e) => setEditForm({ ...editForm, protocol: e.target.value })}>
-              <option value="openai_compatible">openai_compatible（含 /v1，如 DeepSeek）</option>
-              <option value="openai_compatible_no_v1">openai_compatible_no_v1（不含 /v1，如火山方舟）</option>
+              <option value="openai_compatible">openai_compatible（标准，自动识别 /v1 /v3 /v4）</option>
+              <option value="openai_compatible_no_v1">openai_compatible_no_v1（强制无 /v1）</option>
             </select>
             <button>保存</button>
             <button type="button" className="secondary" onClick={() => setEditing('')}>取消</button>
@@ -184,15 +184,15 @@ export default function Providers() {
           <input placeholder="厂商代号，如 deepseek" value={provider.code} onChange={(e) => setProvider({ ...provider, code: e.target.value })} required />
           <input placeholder="API 根地址，如 https://api.deepseek.com" value={provider.base_url} onChange={(e) => setProvider({ ...provider, base_url: e.target.value })} required />
           <select value={provider.protocol} onChange={(e) => setProvider({ ...provider, protocol: e.target.value })}>
-            <option value="openai_compatible">openai_compatible（含 /v1，如 DeepSeek、OpenAI）</option>
-            <option value="openai_compatible_no_v1">openai_compatible_no_v1（不含 /v1，如火山方舟）</option>
+            <option value="openai_compatible">openai_compatible（标准，自动识别 /v1 /v3 /v4）</option>
+            <option value="openai_compatible_no_v1">openai_compatible_no_v1（强制无 /v1）</option>
           </select>
           <button>添加厂商</button>
         </form>
         <p className="muted">
-          常见填法：DeepSeek 地址填 <code>https://api.deepseek.com</code>，协议选 openai_compatible；
-          火山方舟地址填 <code>https://ark.cn-beijing.volces.com/api/v3</code>，协议选 openai_compatible_no_v1。
-          网关会在厂商地址后拼接请求路径，选错协议会导致上游 404。
+          常见填法：DeepSeek 地址填 <code>https://api.deepseek.com</code>；方舟按量版填 <code>https://ark.cn-beijing.volces.com/api/v3</code>；
+          Agent / Coding Plan 填 <code>.../api/plan/v3</code> 或 <code>.../api/coding/v3</code>。协议用标准 openai_compatible 即可，
+          系统会自动识别地址末尾的 /v1 /v3 /v4，不再多拼 /v1。
         </p>
       </div>
 

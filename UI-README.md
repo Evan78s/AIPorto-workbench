@@ -37,15 +37,18 @@
 
 ### 厂商地址与协议（重要）
 
-网关对外的 API 路径是 `/v1/chat/completions`，转发时会把完整路径拼到厂商「API 地址」后面。不同厂商的 OpenAI 兼容端点并不统一，所以协议字段决定要不要去掉 `/v1`：
+网关对外的 API 路径是 `/v1/chat/completions`。转发时会自动识别厂商「API 地址」是否已带版本号（`/v1`、`/v3`、`/v4` 等）：已带版本号的直接拼 `/chat/completions`，裸域名才拼 `/v1/chat/completions`；显式选择「强制无 /v1」的通道也直接拼 `/chat/completions`。
 
 | 厂商 | API 地址（不要带尾部 `/`） | 协议 | 实际请求地址 |
 | --- | --- | --- | --- |
-| DeepSeek | `https://api.deepseek.com` | `openai_compatible` | `https://api.deepseek.com/v1/chat/completions` |
-| OpenAI | `https://api.openai.com/v1` | `openai_compatible` | `https://api.openai.com/v1/chat/completions` |
-| 火山方舟 | `https://ark.cn-beijing.volces.com/api/v3` | `openai_compatible_no_v1` | `https://ark.cn-beijing.volces.com/api/v3/chat/completions` |
+| DeepSeek | `https://api.deepseek.com` | 标准 | `https://api.deepseek.com/v1/chat/completions` |
+| OpenAI | `https://api.openai.com/v1` | 标准 | `https://api.openai.com/v1/chat/completions` |
+| 火山方舟（按量计费） | `https://ark.cn-beijing.volces.com/api/v3` | 标准 | `https://ark.cn-beijing.volces.com/api/v3/chat/completions` |
+| 火山方舟 Agent Plan | `https://ark.cn-beijing.volces.com/api/plan/v3` | 标准 | `https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions` |
+| 火山方舟 Coding Plan | `https://ark.cn-beijing.volces.com/api/coding/v3` | 标准 | `https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions` |
+| 智谱 GLM | `https://open.bigmodel.cn/api/paas/v4` | 标准 | `https://open.bigmodel.cn/api/paas/v4/chat/completions` |
 
-选错协议上游会返回 404；在厂商列表点「编辑」可直接改地址和协议，改完路由缓存最多 5 秒后生效。厂商地址不要填 `/chat/completions`，网关自己会拼路径。
+订阅制方舟不支持 `GET /models`，请在后台「真实模型」里手动填 `ark-code-latest` 等套餐内模型名。厂商地址不要填 `/chat/completions`，网关自己会拼路径；改完路由缓存最多 5 秒后生效。
 
 ### 后端接口清单
 
