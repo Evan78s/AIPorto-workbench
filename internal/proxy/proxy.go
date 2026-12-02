@@ -139,7 +139,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	}()
 
-	upstreamBody := rewriteModel(body, candidates[0].Model)
+	// 客户端发非流式 chat/completions 时，网关向上游改用流式，再把 SSE 聚合回
+	// 标准非流式 JSON。这样 reasoning 模型不会因迟迟不返回响应头而触发 502，
+	// 终端用户也无需关心 stream:true。详见 stream_bridge.go。
+	bridge := !stream && strings.HasSuffix(r.URL.Path, "/chat/completions")
 	var lastErr error
 	committed := false
 	attempts := len(candidates)
@@ -151,8 +154,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c := candidates[i]
 		used = c
 
+		// 每个候选都要用「自己的」真实模型名改写；故障转移时不能沿用第一个候选的模型。
+		upBody := rewriteModel(body, c.Model)
+		if bridge {
+			upBody = rewriteStreamForUpstream(upBody)
+		}
+
 		upReq, err := http.NewRequestWithContext(r.Context(), r.Method,
-			strings.TrimRight(c.Provider.BaseURL, "/")+upstreamPath(c.Provider.Protocol, c.Provider.BaseURL, r.URL.Path), bytes.NewReader(upstreamBody))
+			strings.TrimRight(c.Provider.BaseURL, "/")+upstreamPath(c.Provider.Protocol, c.Provider.BaseURL, r.URL.Path), bytes.NewReader(upBody))
 		if err != nil {
 			clear(c.PlainKey)
 			statusCode = 502
@@ -179,6 +188,36 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			clear(c.PlainKey)
 			statusCode = resp.StatusCode
 			continue
+		}
+
+		// 非流式桥接：上游已立刻返回 SSE 响应头，这里读完整条流并聚合为
+		// OpenAI 标准 chat.completion JSON，客户端完全感知不到内部用了流式。
+		if bridge && resp.StatusCode >= 200 && resp.StatusCode < 300 && isSSEResponse(resp) {
+			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+			resp.Body.Close()
+			clear(c.PlainKey)
+			if readErr == nil {
+				if out, ok := aggregateChatSSE(raw, model, inputTokens); ok {
+					bridgedCapture := newCapture(256 << 10)
+					_, _ = bridgedCapture.Write(out)
+					copyResponseHeaders(w.Header(), resp.Header)
+					w.Header().Set("Content-Type", "application/json; charset=utf-8")
+					w.Header().Del("Cache-Control")
+					w.Header().Del("Content-Length")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(out)
+					statusCode = http.StatusOK
+					committed = true
+					ttftMS = int(time.Since(started).Milliseconds())
+					promptTokens, completionTokens = tokensFromCapture(bridgedCapture.Bytes(), inputTokens, false)
+					return
+				}
+			}
+			// 聚合失败时不能把 SSE 硬塞给期待 JSON 的客户端，返回可诊断的错误。
+			statusCode = http.StatusBadGateway
+			committed = true
+			writeError(w, http.StatusBadGateway, "upstream unavailable: 上游流式响应无法聚合为非流式结果，请稍后重试或联系运营方核查该模型通道")
+			return
 		}
 
 		copyResponseHeaders(w.Header(), resp.Header)
@@ -215,7 +254,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if statusCode == 0 {
 			statusCode = 502
 		}
-		writeError(w, statusCode, upstreamUnavailableMessage(lastErr))
+		writeError(w, statusCode, h.upstreamUnavailable(lastErr))
 	}
 }
 
@@ -309,6 +348,9 @@ func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
 		c := candidates[i]
 		used = c
 		native := util.IsAnthropicProtocol(c.Provider.Protocol)
+		// 转换模式下客户端发非流式时，同样向上游改用流式再聚合，避免响应头超时。
+		// 原生 Anthropic 上游的事件格式不同，保持原样透传。
+		bridge := !stream && !native
 
 		// 上游本身说 Anthropic 协议时纯透传；否则转成 OpenAI chat/completions。
 		var upstreamBody []byte
@@ -322,6 +364,9 @@ func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			incomingPath = "/v1/chat/completions"
+			if bridge {
+				upstreamBody = rewriteStreamForUpstream(upstreamBody)
+			}
 		}
 
 		url := strings.TrimRight(c.Provider.BaseURL, "/") +
@@ -376,6 +421,32 @@ func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
 			clear(c.PlainKey)
 			writeAnthropicError(w, resp.StatusCode, raw)
 			promptTokens, completionTokens = tokensFromCapture(captured.Bytes(), inputTokens, stream)
+			return
+		}
+
+		// 非流式 + 转换模式：上游已立刻返回 SSE 响应头，聚合成 OpenAI 非流式 JSON
+		// 后再转成 Anthropic message，客户端无需 stream:true 也不会触发 502。
+		if bridge && resp.StatusCode >= 200 && resp.StatusCode < 300 && isSSEResponse(resp) {
+			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+			resp.Body.Close()
+			clear(c.PlainKey)
+			if readErr == nil {
+				if out, ok := aggregateChatSSE(raw, model, inputTokens); ok {
+					msg := openaiToAnthropicMessage(out, model)
+					if msg == nil {
+						msg = out
+					}
+					_, _ = captured.Write(msg)
+					w.Header().Set("Content-Type", "application/json; charset=utf-8")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(msg)
+					statusCode = http.StatusOK
+					ttftMS = int(time.Since(started).Milliseconds())
+					promptTokens, completionTokens = tokensFromCapture(captured.Bytes(), inputTokens, false)
+					return
+				}
+			}
+			writeAnthropicError(w, http.StatusBadGateway, anthropicErrBody("upstream unavailable: 上游流式响应无法聚合为非流式结果，请稍后重试或联系运营方核查该模型通道"))
 			return
 		}
 
@@ -444,7 +515,7 @@ func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
 		if statusCode == 0 {
 			statusCode = 502
 		}
-		writeAnthropicError(w, statusCode, anthropicErrBody(upstreamUnavailableMessage(lastErr)))
+		writeAnthropicError(w, statusCode, anthropicErrBody(h.upstreamUnavailable(lastErr)))
 	}
 }
 
@@ -667,12 +738,25 @@ func upstreamUnavailableMessage(lastErr error) string {
 	low := strings.ToLower(lastErr.Error())
 	if strings.Contains(low, "timeout") || strings.Contains(low, "awaiting headers") ||
 		strings.Contains(low, "deadline exceeded") {
-		return "upstream unavailable: 等待上游响应超时（常见于推理型模型 + 非流式请求）。请改用 stream:true，或由运营方把 UPSTREAM_HEADER_TIMEOUT 调到 120s 后 force-recreate 容器"
+		return "upstream unavailable: 等待上游响应超时。网关已自动改用上游流式（stream:true）并聚合，若仍超时说明上游通道不可达或长时间挂起；请运营方核查该模型通道的上游地址、密钥与配额，并确认 .env 的 UPSTREAM_HEADER_TIMEOUT 没有残留 15s 旧值（会覆盖代码默认 120s）"
 	}
 	if strings.Contains(low, "context canceled") {
 		return "upstream unavailable: 客户端已断开连接，上游请求被取消"
 	}
 	return "upstream unavailable: 网关未能连接上游，请联系运营方核查该模型通道的上游地址与密钥"
+}
+
+// upstreamUnavailable 在通用诊断后附上网关当前实际生效的响应头超时值。
+// 服务器 .env 里残留的 UPSTREAM_HEADER_TIMEOUT=15s 会覆盖代码默认 120s，
+// 把实际值写进报错能让运营方一眼看出问题，不必猜。
+func (h *Handler) upstreamUnavailable(lastErr error) string {
+	msg := upstreamUnavailableMessage(lastErr)
+	if h.client != nil {
+		if tr, ok := h.client.Transport.(*http.Transport); ok && tr.ResponseHeaderTimeout > 0 {
+			msg += fmt.Sprintf("（当前 UPSTREAM_HEADER_TIMEOUT=%s；修改 .env 后必须 docker compose up -d --force-recreate 才生效）", tr.ResponseHeaderTimeout)
+		}
+	}
+	return msg
 }
 
 func writeError(w http.ResponseWriter, code int, message string) {

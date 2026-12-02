@@ -114,17 +114,16 @@
 
 #### 排障：502 `upstream unavailable`
 
-这个错误只表示**网关没能拿到上游的有效响应**（连接失败、响应头超时、客户端提前断开），不是上游返回的 502，也不是客户 Key 无效。最常见场景：带 reasoning 的模型（如 `ark-code-latest`）在**非流式**请求下会先思考很久才返回响应头，超过 `UPSTREAM_HEADER_TIMEOUT` 就被 Go 的 `http.Transport` 判为超时。
+这个错误只表示**网关没能拿到上游的有效响应**（连接失败、响应头超时、客户端提前断开），不是上游返回的 502，也不是客户 Key 无效。
 
-判别方法：同一模型、同一把 Key，加 `"stream": true` 若立刻返回 200（流式上游马上给响应头），即可确认是这项超时。实测对比：`ark-code-latest` 非流式长文案 17.1s → 502，同样内容流式 1.5s 出首字 → 200。
+**本版本起网关内置「非流式自动桥接」**：客户端发 `stream:false` 时，网关会向上游改发 `stream:true`，再把 SSE 聚合回标准非流式 JSON。因此带 reasoning 的模型（如 `ark-code-latest`）不会再因「思考太久才返回响应头」而 502，客户端**无需**改 `stream:true`，和 DeepSeek 官网一样只需 Base URL + API Key + Model 三步。
 
-处理顺序：
+如果仍看到 502，按这个顺序查：
 
-1. **客户端改用流式请求**（推荐，首字延迟也更低）。
-2. 服务器 `.env` 设 `UPSTREAM_HEADER_TIMEOUT=120s`，再执行 `docker compose up -d --force-recreate`（`restart` 不重载环境变量）。本版本起默认值已从 `15s` 调整为 `120s`。
-3. 仍失败则用后台「测试连接」核查该通道的上游地址与密钥。
-
-网关现在会把超时类错误写成可自查的提示（明确提示「改用 stream:true」或「调大 UPSTREAM_HEADER_TIMEOUT」），不再只返回裸的 `upstream unavailable`。
+1. **服务器 `.env` 是否残留旧值**。线上实测非流式 `ark-code-latest` 16.8s 就 502，根因是 `.env` 里 `UPSTREAM_HEADER_TIMEOUT=15s` 覆盖了代码默认 `120s`。删除该行或改为 `120s`，执行 `docker compose up -d --force-recreate`（`restart` 不重载环境变量）。
+2. **是否已更新到含桥接的版本**：`git fetch origin && git reset --hard origin/main && ./scripts/update.sh`。
+3. **上游通道本身**：报错会附带当前实际生效的 `UPSTREAM_HEADER_TIMEOUT` 值。若为连接失败或上游长时间挂起，用后台「简易设置 → 测试连接」核查该通道的上游地址、密钥与配额。注意上游 Key 失效通常会**直接透传 401**（例如 `Authentication Fails`），不是 502，需要运营方到厂商控制台换新 Key。
+4. 换一个模型名再试，确认是不是单条通道的问题；`/v1/models` 会列出该 Key 可调用的全部别名。
 
 用户端公开接口（无需鉴权）：
 
