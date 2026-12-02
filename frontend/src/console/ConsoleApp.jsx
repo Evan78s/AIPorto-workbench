@@ -50,13 +50,26 @@ function TokenBar({ configured, onConfigured }) {
 function ConsoleGate({ invalid }) {
   return (
     <div className="card" style={{ marginTop: 24 }}>
-      <h1>{invalid ? '控制台令牌无效' : '请先填写控制台令牌'}</h1>
+      <h1>{invalid ? '控制台令牌无效' : '这里是运营侧遗留页面'}</h1>
       <p className="muted">
-        {invalid
-          ? '服务器拒绝了当前令牌，已自动清除。请重新粘贴完整的 cw- 令牌；令牌明文只显示一次，遗失时请联系运营方补发。'
-          : '在页面顶部粘贴运营方签发的 cw- 令牌并保存。该令牌只用于查看本控制台，调用模型请使用 sk-wb- 开头的 API Key。'}
+        本页 <code>/console</code> 挂在 <code>admin</code> 运营域，需要粘贴 <code>cw-</code> 令牌才能按租户查看数据，<strong>不是注册用户中心</strong>。
       </p>
-      <p className="muted">未验证前不展示用量、费用和账单，避免把占位数字误认为真实统计。</p>
+      <p className="muted">
+        注册用户请前往 <a href="https://www.aiporto.net">www.aiporto.net</a> 用邮箱登录，在「模型配置 / 用量账单」查看 API Key、用量与账单，无需任何令牌。
+      </p>
+      <p className="muted">
+        运营方请直接点下方按钮（或访问 <code>https://admin.aiporto.net/admin</code>）完成账号密码 + 验证器登录，进入管理后台。
+      </p>
+      <NavLink
+        to="/admin"
+        style={{ display: 'inline-block', marginTop: 4, padding: '10px 16px', background: '#0C447C', color: '#fff', borderRadius: 8, textDecoration: 'none' }}
+      >
+        前往运营后台登录 →
+      </NavLink>
+      {invalid && (
+        <p className="muted" style={{ marginTop: 14 }}>上一次令牌已被服务器拒绝并自动清除；若确实要使用本页，请重新粘贴完整的 cw- 令牌。</p>
+      )}
+      <p className="muted" style={{ marginTop: 14 }}>未验证前不展示用量、费用和账单，避免把占位数字误认为真实统计。</p>
     </div>
   )
 }
@@ -86,9 +99,11 @@ function Shell() {
           <NavLink to="/console/billing">充值与账单</NavLink>
           <NavLink to="/console/snippets">调用示例</NavLink>
         </nav>
-        {hasAdminSession && (
-          <div className="switch"><NavLink to="/admin">切换到运营后台 →</NavLink></div>
-        )}
+        {/* 本页挂在 admin 运营域，访问者不是注册客户，必须始终保留进后台的入口。
+            之前按「客户侧隐藏管理入口」加的登录态判断会把运营方自己锁在外面。 */}
+        <div className="switch">
+          <NavLink to="/admin">{hasAdminSession ? '返回运营后台 →' : '运营后台登录 →'}</NavLink>
+        </div>
       </aside>
       <main className="main">
         <TokenBar configured={configured} onConfigured={(value) => { setConfigured(value); setInvalid(false) }} />
