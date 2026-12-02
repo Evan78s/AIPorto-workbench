@@ -1,6 +1,10 @@
 package proxy
 
-import "testing"
+import (
+	"errors"
+	"strings"
+	"testing"
+)
 
 func TestUpstreamPath(t *testing.T) {
 	cases := []struct {
@@ -28,6 +32,29 @@ func TestUpstreamPath(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := upstreamPath(tc.protocol, tc.baseURL, tc.incoming); got != tc.want {
 				t.Fatalf("upstreamPath(%q, %q, %q) = %q, want %q", tc.protocol, tc.baseURL, tc.incoming, got, tc.want)
+			}
+		})
+	}
+}
+
+// 502 不能只回一句裸的 upstream unavailable，否则终端用户和运营方都无法自查。
+func TestUpstreamUnavailableMessage(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"nil", nil, "upstream unavailable"},
+		{"response header timeout", errors.New("net/http: timeout awaiting response headers"), "stream:true"},
+		{"deadline", errors.New("context deadline exceeded (Client.Timeout exceeded while awaiting headers)"), "UPSTREAM_HEADER_TIMEOUT"},
+		{"client canceled", errors.New("context canceled"), "断开"},
+		{"connection refused", errors.New("dial tcp: connection refused"), "核查"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := upstreamUnavailableMessage(tc.err)
+			if !strings.Contains(got, tc.want) {
+				t.Fatalf("upstreamUnavailableMessage(%v) = %q，期望包含 %q", tc.err, got, tc.want)
 			}
 		})
 	}

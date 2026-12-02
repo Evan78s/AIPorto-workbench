@@ -140,6 +140,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	upstreamBody := rewriteModel(body, candidates[0].Model)
+	var lastErr error
 	committed := false
 	attempts := len(candidates)
 	if attempts > 2 {
@@ -166,6 +167,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			metrics.UpstreamFailures.Add(1)
 			clear(c.PlainKey)
+			lastErr = err
 			statusCode = 502
 			continue
 		}
@@ -213,7 +215,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if statusCode == 0 {
 			statusCode = 502
 		}
-		writeError(w, statusCode, "upstream unavailable")
+		writeError(w, statusCode, upstreamUnavailableMessage(lastErr))
 	}
 }
 
@@ -296,6 +298,7 @@ func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
 		})
 	}()
 
+	var lastErr error
 	committed := false
 	attempts := len(candidates)
 	if attempts > 2 {
@@ -346,6 +349,7 @@ func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			metrics.UpstreamFailures.Add(1)
 			clear(c.PlainKey)
+			lastErr = err
 			statusCode = 502
 			continue
 		}
@@ -440,7 +444,7 @@ func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
 		if statusCode == 0 {
 			statusCode = 502
 		}
-		writeAnthropicError(w, statusCode, anthropicErrBody("upstream unavailable"))
+		writeAnthropicError(w, statusCode, anthropicErrBody(upstreamUnavailableMessage(lastErr)))
 	}
 }
 
@@ -650,6 +654,25 @@ func extractContent(raw string, stream bool) string {
 		}
 	}
 	return sb.String()
+}
+
+// upstreamUnavailableMessage 把「网关连不上上游」转成可自查的提示。
+// 最常见的原因是带 reasoning 的上游在非流式请求下迟迟不返回响应头，触发
+// http.Transport 的 ResponseHeaderTimeout；裸的 "upstream unavailable" 会让
+// 终端用户和运营方都不知道该查哪里。
+func upstreamUnavailableMessage(lastErr error) string {
+	if lastErr == nil {
+		return "upstream unavailable"
+	}
+	low := strings.ToLower(lastErr.Error())
+	if strings.Contains(low, "timeout") || strings.Contains(low, "awaiting headers") ||
+		strings.Contains(low, "deadline exceeded") {
+		return "upstream unavailable: 等待上游响应超时（常见于推理型模型 + 非流式请求）。请改用 stream:true，或由运营方把 UPSTREAM_HEADER_TIMEOUT 调到 120s 后 force-recreate 容器"
+	}
+	if strings.Contains(low, "context canceled") {
+		return "upstream unavailable: 客户端已断开连接，上游请求被取消"
+	}
+	return "upstream unavailable: 网关未能连接上游，请联系运营方核查该模型通道的上游地址与密钥"
 }
 
 func writeError(w http.ResponseWriter, code int, message string) {

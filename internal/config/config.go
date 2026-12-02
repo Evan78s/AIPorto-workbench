@@ -10,6 +10,12 @@ import (
 	"time"
 )
 
+// defaultUpstreamHeaderTimeout 是等待上游返回响应头的默认时长。
+// 15s 对普通对话够用，但带 reasoning 的模型（如方舟 ark-code-latest）在非流式请求下
+// 会先思考很久才返回响应头，15s 会被 http.Transport 判为超时并返回 502 upstream unavailable。
+// 流式请求上游会立刻返回响应头，不受此限制。可在 .env 用 UPSTREAM_HEADER_TIMEOUT 覆盖。
+const defaultUpstreamHeaderTimeout = 120 * time.Second
+
 type Config struct {
 	ListenAddr            string
 	DatabaseURL           string
@@ -44,12 +50,12 @@ type Config struct {
 	SMTPTLS  string
 
 	// 支付宝：私钥与支付宝公钥都是 base64(PEM) 形式，避免 .env 多行值。
-	AlipayEnabled      bool
-	AlipayAppID        string
-	AlipayPrivateKey   []byte
-	AlipayPublicKey    []byte
-	AlipayNotifyURL    string
-	AlipayReturnURL    string
+	AlipayEnabled    bool
+	AlipayAppID      string
+	AlipayPrivateKey []byte
+	AlipayPublicKey  []byte
+	AlipayNotifyURL  string
+	AlipayReturnURL  string
 
 	// 微信支付 v3：商户私钥为 base64(PEM)，APIv3Key 为 32 字节 base64。
 	WechatEnabled        bool
@@ -71,7 +77,7 @@ func Load() (Config, error) {
 		RedisPassword:         os.Getenv("REDIS_PASSWORD"),
 		RedisDB:               envInt("REDIS_DB", 0),
 		UpstreamTimeout:       envDuration("UPSTREAM_TIMEOUT", 10*time.Minute),
-		UpstreamHeaderTimeout: envDuration("UPSTREAM_HEADER_TIMEOUT", 15*time.Second),
+		UpstreamHeaderTimeout: envDuration("UPSTREAM_HEADER_TIMEOUT", defaultUpstreamHeaderTimeout),
 		MeteringBatchSize:     envInt("METERING_BATCH_SIZE", 200),
 		MeteringFlush:         envDuration("METERING_FLUSH_INTERVAL", time.Second),
 		AuthCacheTTL:          envDuration("AUTH_CACHE_TTL", 60*time.Second),
@@ -96,11 +102,11 @@ func Load() (Config, error) {
 		AlipayNotifyURL: os.Getenv("ALIPAY_NOTIFY_URL"),
 		AlipayReturnURL: os.Getenv("ALIPAY_RETURN_URL"),
 
-		WechatEnabled:        envBool("WECHAT_ENABLED", false),
-		WechatAppID:          os.Getenv("WECHAT_APP_ID"),
-		WechatMchID:          os.Getenv("WECHAT_MCH_ID"),
-		WechatCertSerialNo:   os.Getenv("WECHAT_CERT_SERIAL_NO"),
-		WechatNotifyURL:      os.Getenv("WECHAT_NOTIFY_URL"),
+		WechatEnabled:      envBool("WECHAT_ENABLED", false),
+		WechatAppID:        os.Getenv("WECHAT_APP_ID"),
+		WechatMchID:        os.Getenv("WECHAT_MCH_ID"),
+		WechatCertSerialNo: os.Getenv("WECHAT_CERT_SERIAL_NO"),
+		WechatNotifyURL:    os.Getenv("WECHAT_NOTIFY_URL"),
 	}
 
 	if c.DatabaseURL == "" {

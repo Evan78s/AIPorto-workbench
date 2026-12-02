@@ -130,7 +130,7 @@ curl -s http://127.0.0.1:8080/readyz
 | `API_KEY_PEPPER_B64` | **是** | 无 | 客户 key HMAC 用的 pepper，32 字节 base64。轮换会导致全部客户 key 失效 |
 | `UPSTREAM_MASTER_KEY_B64` | **是** | 无 | 上游 key AES-256-GCM 主密钥，32 字节 base64。轮换需重新写入全部上游 key |
 | `UPSTREAM_TIMEOUT` | 否 | `10m` | 预留项；当前代码不设整体超时以免切断 SSE，由响应头超时与 request context 控制 |
-| `UPSTREAM_HEADER_TIMEOUT` | 否 | `15s` | 等待上游响应头的超时 |
+| `UPSTREAM_HEADER_TIMEOUT` | 否 | `120s` | 等待上游响应头的超时。推理型模型做非流式长生成时会先思考再返回响应头，设太短会 502 `upstream unavailable`；流式请求不受影响。改 `.env` 后需 `up -d --force-recreate` |
 | `METERING_BATCH_SIZE` | 否 | `200` | 批量落库行数阈值 |
 | `METERING_FLUSH_INTERVAL` | 否 | `1s` | 批量落库最大等待时间 |
 | `AUTH_CACHE_TTL` | 否 | `60s` | 鉴权结果在 Redis 的缓存时间 |

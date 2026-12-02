@@ -20,7 +20,7 @@
 | `ADMIN_PASSWORD` | 你定 | 后台登录第一步密码 | 同上 |
 | `ADMIN_TOTP_SECRET` | 你生成 | 执行 `openssl rand -base64 20 \| tr -d '\n' \| base32 \| tr -d '='`；把输出填进来，同时录入验证器 App。留空则后台拒绝所有业务请求 | 后台无法完成第二步登录 |
 | `ALERT_LOW_BALANCE_THRESHOLD` | 你定 | 余额告警阈值，与充值金额同单位。不填默认 100 | 用默认值 |
-| `UPSTREAM_HEADER_TIMEOUT` | 一般不用改 | 等待上游响应头的时长，如 `15s` | 用默认值 |
+| `UPSTREAM_HEADER_TIMEOUT` | 一般不用改 | 等待上游响应头的时长，默认 `120s`。接入带 reasoning 的模型（如 `ark-code-latest`）做**非流式**长文案时必须 ≥ 60s | 用默认值；若用户报 502 `upstream unavailable` 但流式正常，检查此项并 `up -d --force-recreate` |
 | `METERING_BATCH_SIZE` / `METERING_FLUSH_INTERVAL` | 一般不用改 | 用量落库批量大小与最大等待 | 用默认值 |
 
 > `.env` 的值不要加引号，不要在行尾写 `#` 注释，否则程序会按原样读取。

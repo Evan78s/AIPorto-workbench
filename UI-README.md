@@ -112,6 +112,20 @@
 | POST | `/v1/messages` | Anthropic Messages 端点，供 Claude Code / CC Switch 直连；按通道协议决定纯透传或双向转换，支持 SSE 流式与工具调用 |
 | POST | `/v1/messages/count_tokens` | Anthropic token 计数（本地估算，不发上游），避免 Claude Code 长上下文时报错 |
 
+#### 排障：502 `upstream unavailable`
+
+这个错误只表示**网关没能拿到上游的有效响应**（连接失败、响应头超时、客户端提前断开），不是上游返回的 502，也不是客户 Key 无效。最常见场景：带 reasoning 的模型（如 `ark-code-latest`）在**非流式**请求下会先思考很久才返回响应头，超过 `UPSTREAM_HEADER_TIMEOUT` 就被 Go 的 `http.Transport` 判为超时。
+
+判别方法：同一模型、同一把 Key，加 `"stream": true` 若立刻返回 200（流式上游马上给响应头），即可确认是这项超时。实测对比：`ark-code-latest` 非流式长文案 17.1s → 502，同样内容流式 1.5s 出首字 → 200。
+
+处理顺序：
+
+1. **客户端改用流式请求**（推荐，首字延迟也更低）。
+2. 服务器 `.env` 设 `UPSTREAM_HEADER_TIMEOUT=120s`，再执行 `docker compose up -d --force-recreate`（`restart` 不重载环境变量）。本版本起默认值已从 `15s` 调整为 `120s`。
+3. 仍失败则用后台「测试连接」核查该通道的上游地址与密钥。
+
+网关现在会把超时类错误写成可自查的提示（明确提示「改用 stream:true」或「调大 UPSTREAM_HEADER_TIMEOUT」），不再只返回裸的 `upstream unavailable`。
+
 用户端公开接口（无需鉴权）：
 
 | 方法 | 路径 | 用途 |

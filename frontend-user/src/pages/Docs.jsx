@@ -174,6 +174,8 @@ curl -N ${endpoint} \\
             <p>本月 token 或 RPM/并发额度已用完。到 <Link to="/my-plan">我的套餐</Link> 查看用量，或升级套餐。</p>
             <h3>支持流式输出吗？</h3>
             <p>支持。请求体加 <code>"stream": true</code>，全链路 SSE 不缓冲，首字响应更快。</p>
+            <h3>提示 502 upstream unavailable？</h3>
+            <p>通常<strong>不是</strong>你的 Key 或模型名填错了，而是网关等待上游响应超时。带推理过程（reasoning）的模型在<strong>非流式</strong>请求下会先思考很久才返回响应头，容易被判超时。解决办法：请求体加 <code>"stream": true</code>（推荐，首字也更快），或换一个通用对话模型；若所有模型都这样，请联系运营方调大网关的响应头超时。</p>
             <h3>费用怎么计算？</h3>
             <p>按真实模型与输入/输出 token 计费，从套餐余额中扣减。具体单价由运营方在后台配置。</p>
           </div>
