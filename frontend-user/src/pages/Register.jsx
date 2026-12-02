@@ -72,7 +72,7 @@ export default function Register({ onSuccess }) {
         {step === 3 && credentials && (
           <div className="form">
             <div className="badge ok">注册成功</div>
-            <p>你的专属租户已创建。前往「套餐」购买后即可获得 API Key 与控制台令牌。</p>
+            <p>你的专属租户已创建。前往「套餐」购买后即可获得 API Key，并在用户中心查看用量与账单。</p>
             <Link to="/plans" className="btn">查看套餐</Link>
           </div>
         )}

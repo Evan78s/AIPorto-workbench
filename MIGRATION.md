@@ -97,11 +97,11 @@ bash scripts/migrate.sh aiporto-full-20261128_130000.tar.gz
 
 快照不包含这些，必须在宝塔/网关侧重做：
 
-1. 域名解析：`gw.aiporto.net`、`admin.aiporto.net`、`user.aiporto.net` 指向新服务器 IP；
+1. 域名解析：`gw.aiporto.net`、`admin.aiporto.net`、`www.aiporto.net` 指向新服务器 IP；
 2. 宝塔新建三个站点并配置反向代理：
    - `admin.aiporto.net` → `127.0.0.1:8081`
    - `gw.aiporto.net` → `127.0.0.1:8080`
-   - `user.aiporto.net` → `127.0.0.1:8082`
+   - `www.aiporto.net` → `127.0.0.1:8082`
    - 三个反代配置文件里都要有 `proxy_buffering off;`（SSE 流式必须）
 3. 每个站点申请 SSL 证书、强制 HTTPS；
 4. 安全组/防火墙只放行 `80/443`，不要暴露 `8080/8081/9090`；
@@ -119,7 +119,7 @@ bash scripts/diagnose-plans.sh
 
 - [ ] 管理后台能用原来的 TOTP 验证码登录（验证 `.env` 迁移成功）
 - [ ] 厂商管理页能看到原来的厂商和 key 提示（验证主密钥迁移成功）；新版「简易设置」页也会把它们显示为可切换的通道
-- [ ] 用户端 `user.aiporto.net` 能看到原来的套餐，且能登录
+- [ ] 用户端 `www.aiporto.net` 能看到原来的套餐，且能登录
 - [ ] 用一个已有客户 key 调 `/v1/chat/completions`，确认鉴权与计费正常
 - [ ] 支付回调地址能正常访问
 - [ ] 全部通过后，再把 DNS 切到新服务器；旧服务器先保持运行 1～2 天

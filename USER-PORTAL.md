@@ -9,10 +9,10 @@
 原系统只有运营后台和控制台，客户要靠运营方手动签发 key。用户端补上了自助闭环：
 
 ```
-用户注册 → 邮箱验证 → 登录 → 选套餐 → 支付 → 自动开通 API Key + 控制台令牌 → 用户调用网关
+用户注册 → 邮箱验证 → 登录 → 选套餐 → 支付 → 自动开通 API Key → 用户调用网关 / 在用户中心查看用量账单
 ```
 
-- 用户站点独立域名：`user.aiporto.net`（Docker 容器 `user-ui`，宿主机 8082 端口）
+- 用户站点独立域名：`www.aiporto.net`（Docker 容器 `user-ui`，宿主机 8082 端口）
 - 网关域名：`gw.aiporto.net`（继续用原来的反代，API 与支付回调都在这里）
 - 运营后台：`admin.aiporto.net`（不变）
 
@@ -43,7 +43,7 @@ bash scripts/migrate-user-portal.sh
 在 `.env` 至少补充（完整说明见 `.env.example`）：
 
 ```ini
-USER_PORTAL_URL=https://user.aiporto.net
+USER_PORTAL_URL=https://www.aiporto.net
 PUBLIC_BASE_URL=https://gw.aiporto.net
 
 # 邮件必填，否则注册接口返回 503
@@ -69,7 +69,7 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
 
 ### 4. 宝塔新增用户站点
 
-1. 宝塔 → 网站 → 添加站点，域名填 `user.aiporto.net`，目录随意（纯反代）。
+1. 宝塔 → 网站 → 添加站点，域名填 `www.aiporto.net`，目录随意（纯反代）。
 2. 站点设置 → 反向代理 → 添加反代：
    - 目标 URL：`http://127.0.0.1:8082`
    - 发送域名：`$host`
@@ -82,7 +82,7 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
 
 ## 三、用户完整流程（自助）
 
-1. 打开 `https://user.aiporto.net`，点「免费注册」，填邮箱和密码。
+1. 打开 `https://www.aiporto.net`，点「免费注册」，填邮箱和密码。
 2. 收到验证码邮件，回填 6 位验证码 + 再次输入密码，注册成功。
 3. 浏览器保持登录态（令牌只存 sessionStorage，关闭标签页需重新登录）。登录后默认进入「模型配置」页，可先查看已接入的可用模型。
 4. 如还没有套餐，从「模型配置」页点「去选择套餐」，选支付宝 / 微信 / 对公转账，确认支付。
@@ -90,17 +90,16 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
    - 支付宝：跳转回用户站点的订单页；
    - 微信：订单页显示二维码，扫码后点「刷新状态」；
    - 对公转账：页面显示收款信息，线下打款后等待运营方在后台确认。
-6. 订单状态变为「已支付」后，点「领取密钥」，一次性拿到：
-   - `sk-wb-...`（调用网关的 API Key）
-   - `cw-...`（客户控制台令牌）
+6. 订单状态变为「已支付」后，点「领取密钥」，一次性拿到 `sk-wb-...`（调用网关的 API Key）。
    
-   **明文只显示这一次**，请立即保存。服务端只存 Key 摘要，无法找回旧明文；如遗失，可在「模型配置」验证登录密码后自助创建或轮换新 Key，旧 Key 会立即失效。
+   **明文只显示这一次**，请立即保存。服务端只存 Key 摘要，无法找回旧明文；如遗失，可在「模型配置」验证登录密码后自助创建或轮换新 Key，旧 Key 会立即失效。用户中心的用量、费用与账单直接使用当前邮箱登录态，不再向用户签发或展示 `cw-` 控制台令牌。
 
 ### 用户中心（本次新增）
 
 登录后的顶栏右上角显示用户头像与昵称，点击展开菜单：
 
 - **模型配置**（`/workbench`，登录后默认落地页）：一页完成接入——选模型名、复制 base URL / curl / Agent 配置、查看每把 Key 的本月用量、创建或轮换 Key、查看套餐额度。旧「我的套餐」「可用模型」页仍保留，便于查看历史数据。
+- **用量账单**（`/usage`）：使用当前登录会话查看本月 token、费用、余额、剩余额度、近 7/30/90 天趋势、按模型统计、充值记录，并导出 CSV；无需 `cw-` 控制台令牌。
 - **个人资料**（`/profile`）：修改昵称、修改密码。改密码需校验旧密码，成功后所有会话失效，需重新登录。邮箱是登录标识，不可修改。
 - **我的套餐**（`/my-plan`）：查看套餐额度、本月已用/剩余 token、RPM/并发/日 token、已开通的 API Key 前缀；验证当前密码后可自助轮换 API Key（旧 Key 立即停用，新明文只显示一次）。
 - **可用模型**（`/models`）：列出运营方在后台接入、且当前账号可调用的全部模型。每个别名可一键复制，并显示对应的真实模型与厂商；同一别名挂多家厂商时网关会自动分配。这是「后台接入 → 用户可选」链条的关键页面。
@@ -166,13 +165,13 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
 curl -X POST -H "Authorization: Bearer <用户会话令牌>" \
   -H "Content-Type: application/json" \
   -d '{"password":"当前登录密码","name":"我的 Agent"}' \
-  https://user.aiporto.net/api/user/keys
+  https://www.aiporto.net/api/user/keys
 
 # 轮换：旧 Key 立即停用
 curl -X POST -H "Authorization: Bearer <用户会话令牌>" \
   -H "Content-Type: application/json" \
   -d '{"password":"当前登录密码"}' \
-  https://user.aiporto.net/api/user/keys/rotate
+  https://www.aiporto.net/api/user/keys/rotate
 ```
 
 成功后返回新的 `api_key_plaintext`（只返回这一次），服务端只存 HMAC 摘要，无法找回旧明文。
@@ -192,11 +191,11 @@ curl -X POST -H "Authorization: Bearer <管理员会话令牌>" \
   https://admin.aiporto.net/api/admin/user-orders/AP20260101123456-ABC12345/confirm
 ```
 
-确认后系统会自动开通套餐、API Key、控制台令牌，用户订单页状态自动更新。
+确认后系统会自动开通套餐与 API Key，用户订单页状态自动更新；用量与账单通过用户中心登录态查看。
 
 ## 五、安全说明
 
-- 密码用 bcrypt 存储；会话令牌、API Key、控制台令牌都只存 HMAC 摘要，明文只返回一次。
+- 密码用 bcrypt 存储；会话令牌、API Key 及运营侧控制台令牌都只存 HMAC 摘要，明文只返回一次。用户中心接口从登录会话推导 `tenant_id`，不接受前端传入租户参数。
 - 邮箱验证码只存 HMAC 摘要，5 分钟有效，最多 5 次尝试。
 - 支付回调验签 + 金额比对 + 订单号幂等，重复回调不会重复开通；原始回调留痕在 `payments.raw_notify`。
 - 领取密钥的接口用行锁，防止并发重复领取；领取后明文临时字段立即清空。

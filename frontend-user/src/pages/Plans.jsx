@@ -39,7 +39,7 @@ export default function Plans() {
   return (
     <div>
       <h1>选择套餐</h1>
-      <p className="muted">购买后立即开通专属 API Key 与客户控制台，额度按月计算。</p>
+      <p className="muted">购买后立即开通专属 API Key 与用户中心用量账单，额度按月计算。</p>
       {error && <p className="error" role="alert">{error}</p>}
       {result && result.bank_info && <div className="card notice"><pre>{result.bank_info}</pre></div>}
 

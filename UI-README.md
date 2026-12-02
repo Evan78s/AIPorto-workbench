@@ -7,7 +7,7 @@
 ```
 浏览器  ──(nginx 或 Vite 的 /api 代理)──>  Go 网关 :8080  ──>  PostgreSQL + Redis
    /admin          运营后台 API /api/admin/**     （必须双因素：密码 + TOTP）
-   /console        控制台 API   /api/console/**   （Bearer cw- 租户令牌）
+   /console        运营侧遗留控制台 /api/console/**（Bearer cw- 租户令牌，仅 admin 域内部使用）
    /v1/**          模型调用（原有网关逻辑）
 ```
 
@@ -35,7 +35,7 @@
 | `/console/keys` | API key | 列表、停用、重建（明文只显示一次） |
 | `/console/billing` | 充值与账单 | 充值记录、用量 CSV / 账单 CSV 下载 |
 | `/console/snippets` | 调用示例 | 按 `PUBLIC_BASE_URL` 生成公网 `/v1` 地址和当前租户可用模型名，展示三项配置、curl / Python 示例；占位符不替换成真实 key |
-| （用户端独立站点 `frontend-user`） | 首页/注册/登录/模型配置/套餐/订单 | 登录后默认进入 `/workbench`（模型配置）；见 `USER-PORTAL.md`，独立域名 `user.aiporto.net`，端口 8082 |
+| （用户端独立站点 `frontend-user`） | 首页/注册/登录/模型配置/用量账单/套餐/订单 | 登录后默认进入 `/workbench`（模型配置）；见 `USER-PORTAL.md`，公网域名 `www.aiporto.net`，容器端口 8082 |
 
 ### 厂商地址与协议（重要）
 
@@ -145,12 +145,14 @@
 | --- | --- | --- |
 | POST | `/api/user/logout` | 登出 |
 | GET | `/api/user/me` | 当前用户与套餐 |
+| GET | `/api/user/usage?days=` | 用户中心用量与账单：本月总览、按天、按模型、充值记录；从登录会话推导租户 |
+| GET | `/api/user/usage.csv?days=` | 用户中心按天用量 CSV 导出 |
 | GET | `/api/user/models` | 可调用的全部模型（别名/真实模型/厂商/优先级），与网关 `/v1/models` 同口径 |
 | POST | `/api/user/orders` | 下单（金额从套餐表读取，不接受前端传入） |
 | GET | `/api/user/orders` | 我的订单 |
 | GET | `/api/user/orders/{order_no}` | 订单详情（含支付二维码/转账信息） |
 | POST | `/api/user/orders/{order_no}/cancel` | 取消待支付订单 |
-| POST | `/api/user/orders/{order_no}/credentials` | 领取一次性明文 API Key 与控制台令牌 |
+| POST | `/api/user/orders/{order_no}/credentials` | 领取一次性明文 API Key；不再向用户返回 `cw-` 控制台令牌 |
 | GET | `/api/user/keys` | 当前用户 Key 列表（前缀/状态/本月用量/最近使用） |
 | POST | `/api/user/keys` | 验证密码后自助创建新 Key，明文只返回一次 |
 | POST | `/api/user/keys/rotate` | 验证密码后自助轮换 API Key，旧 Key 立即停用 |
@@ -162,7 +164,7 @@
 | GET | `/api/admin/user-orders` | 用户端订单列表 |
 | POST | `/api/admin/user-orders/{order_no}/confirm` | 对公转账收款确认并开通 |
 
-客户控制台（全部需要 `Authorization: Bearer cw-...`）：
+运营侧遗留客户控制台（挂在 `admin.aiporto.net`，全部需要 `Authorization: Bearer cw-...`，仅供运营方内部使用）：
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
@@ -179,7 +181,7 @@
 
 ## 3. 两条硬约束怎么保证
 
-**租户隔离**：控制台令牌在中间件里解析成 `tenant_id`，写进 request context；所有控制台 SQL 常量都以 `$1` 接收这个 id，并且带 `WHERE tenant_id = $1`。前端传来的 `tenant_id` 参数一律不参与控制台查询。单元测试 `TestConsoleQueriesHaveTenantFilter` 会逐条检查；漏写租户过滤时测试失败。
+**租户隔离**：运营侧控制台令牌在中间件里解析成 `tenant_id`；`www` 用户中心则由登录会话中的 `user_id` 查 `tenants.owner_user_id` 推导 `tenant_id`，两者都写进 request context。所有相关 SQL 常量都以 `$1` 接收这个 id，并带 `WHERE tenant_id = $1`；前端传来的 `tenant_id` 参数一律不参与查询。单元测试 `TestConsoleQueriesHaveTenantFilter` 与 `TestUserUsageQueriesHaveTenantFilter` 会逐条检查。
 
 **CSV 脱敏**：导出走白名单结构体 `UsageExportRow`，字段只有 request_id、时间、模型、路径、token 数、状态码、耗时、费用。代码里没有 prompt 正文字段，因此不可能把 prompt 写进 CSV；`TestCSVExportAllowlist` 校验表头与禁用字段。
 
@@ -210,8 +212,8 @@
    ```
    看到 `Local: http://127.0.0.1:5173/` 即成功。
 6. 浏览器打开 `http://127.0.0.1:5173/admin`，在页面顶部输入 `ADMIN_USER` + `ADMIN_PASSWORD`，点「下一步」，再输入验证器里的 6 位动态码，点「登录」。会话只存在 sessionStorage，关闭标签页需重新登录。
-7. 在「套餐与价格」录入套餐和模型价格；在「租户与 key」创建租户，**立刻复制显示的 API key 和控制台令牌**。
-8. 浏览器打开 `http://127.0.0.1:5173/console`，填入刚复制的 `cw-` 令牌，即可只看到该租户的数据。
+7. 在「套餐与价格」录入套餐和模型价格；在「租户与 key」创建租户，**立刻复制显示的 API key**。控制台令牌仅供运营侧遗留 `/console` 使用，不发给注册用户。
+8. 如需内部核对单租户数据，浏览器打开 `http://127.0.0.1:5173/console`，填入刚复制的 `cw-` 令牌。真实客户请从 `www.aiporto.net` 登录，在「用量账单」页查看自己的数据。
 
 > 如果只想看界面不启后端，可以 `npm run build` 生成静态文件，但页面会报「请求失败」，因为没有 API。本项目不提供假数据模式，避免误把演示数据当成真实账目。
 

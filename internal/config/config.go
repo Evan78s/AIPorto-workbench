@@ -36,7 +36,7 @@ type Config struct {
 	AlertLowBalance       float64
 
 	// B 方案：用户端。
-	// UserPortalURL 是用户站点的公网地址（如 https://user.aiporto.net），用于生成回跳链接。
+	// UserPortalURL 是用户站点的公网地址（如 https://www.aiporto.net），用于生成回跳链接。
 	// PublicBaseURL 是网关对外的公网地址（如 https://gw.aiporto.net），用于拼支付回调地址。
 	UserPortalURL string
 	PublicBaseURL string

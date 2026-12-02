@@ -34,7 +34,7 @@ ALIPAY_PRIVATE_KEY_B64=上一步应用私钥的base64
 ALIPAY_PUBLIC_KEY_B64=上一步支付宝公钥的base64
 # 回调地址必须与开放平台「网关地址/回调地址」里填的一致
 ALIPAY_NOTIFY_URL=https://gw.aiporto.net/api/user/pay/alipay/notify
-ALIPAY_RETURN_URL=https://user.aiporto.net/orders
+ALIPAY_RETURN_URL=https://www.aiporto.net/orders
 ```
 
 ### 3. 生效与验证

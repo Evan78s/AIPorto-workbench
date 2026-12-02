@@ -146,7 +146,7 @@ curl -fsS http://127.0.0.1:8080/readyz
 >
 > 验证：浏览器打开 `https://admin.你的域名/.env`，必须返回 **403**。返回文件内容就说明配置出了问题，立刻停掉站点来排查。
 
-### 6.1 管理后台 + 客户控制台
+### 6.1 管理后台 + 运营侧遗留客户控制台
 
 1. 宝塔左侧「网站」→「添加站点」
 2. 域名填：`admin.你的域名.com`
@@ -185,7 +185,7 @@ proxy_read_timeout 600s;
 
 1. **写入厂商 key**：在宝塔「终端」执行 `SERVER-INSTALL.md` 第 6.1 节的 `seed` 命令，把真实厂商 key 用环境变量传进去。屏幕打印的 `CUSTOMER_KEY_PLAINTEXT=sk-wb-...` 只出现一次，立刻复制。
 2. **建套餐和租户**：浏览器打开 `https://admin.你的域名.com/admin`，用第 4 步的账号密码登录，第二步填验证器里的 6 位码。进去后先建套餐和模型价格，再建租户（会签发客户 key 和 `cw-` 控制台令牌）。
-3. **客户控制台**：`https://admin.你的域名.com/console`，填 `cw-` 令牌。
+3. **运营侧遗留客户控制台**：`https://admin.你的域名.com/console`，填 `cw-` 令牌，仅供运营方内部核对；注册用户请从 `www` 用户中心登录。
 4. **验证转发**：`SERVER-INSTALL.md` 第 6.4 节的 curl 命令，把地址换成 `https://gw.你的域名.com/v1/chat/completions`。
 
 ---

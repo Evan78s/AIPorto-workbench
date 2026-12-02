@@ -42,6 +42,30 @@ async function call(path, { method = 'GET', body, auth = false } = {}) {
   return data
 }
 
+async function downloadAuthorizedCSV(path, filename) {
+  const token = loadSession()
+  if (!token) throw new Error('请先登录')
+  const res = await fetch('/api' + path, { headers: { Authorization: 'Bearer ' + token } })
+  if (!res.ok) {
+    if (res.status === 401) {
+      clearSession()
+      window.dispatchEvent(new Event('user-session-expired'))
+    }
+    let message = `下载失败（${res.status}）`
+    try { const data = await res.json(); if (data.error) message = data.error } catch { /* 空响应体 */ }
+    throw new Error(message)
+  }
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
 export const userAPI = {
   register: (email, password) => call('/user/register', { method: 'POST', body: { email, password } }),
   verify: (email, code, password) => call('/user/verify', { method: 'POST', body: { email, code, password } }),
@@ -51,6 +75,8 @@ export const userAPI = {
   updateProfile: (nickname) => call('/user/profile', { method: 'PATCH', auth: true, body: { nickname } }),
   changePassword: (oldPassword, newPassword) => call('/user/password', { method: 'POST', auth: true, body: { old_password: oldPassword, new_password: newPassword } }),
   myPlan: () => call('/user/my-plan', { auth: true }),
+  usage: (days = 30) => call('/user/usage?days=' + encodeURIComponent(days), { auth: true }),
+  downloadUsageCSV: (days = 30) => downloadAuthorizedCSV('/user/usage.csv?days=' + encodeURIComponent(days), 'aiporto-usage.csv'),
   models: () => call('/user/models', { auth: true }),
   keys: () => call('/user/keys', { auth: true }),
   createKey: (password, name) => call('/user/keys', { method: 'POST', auth: true, body: { password, name } }),

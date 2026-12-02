@@ -39,7 +39,7 @@ cd /www/docker/aiporto
 docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-ui
 ```
 
-然后打开 `https://user.aiporto.net/register` 注册一个测试邮箱，检查是否收到验证码。
+然后打开 `https://www.aiporto.net/register` 注册一个测试邮箱，检查是否收到验证码。
 
 ## 四、常见问题
 

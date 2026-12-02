@@ -10,6 +10,7 @@ import Profile from './pages/Profile'
 import MyPlan from './pages/MyPlan'
 import Models from './pages/Models'
 import Workbench from './pages/Workbench'
+import UsageBilling from './pages/UsageBilling'
 import Docs from './pages/Docs'
 
 // 帆船 A：与网关落地页、后台使用同一套 SVG，保证品牌一致。
@@ -82,6 +83,7 @@ function Shell({ onLogout }) {
           <NavLink to="/models">可用模型</NavLink>
           <NavLink to="/docs">接入指南</NavLink>
           <NavLink to="/plans">套餐</NavLink>
+          <NavLink to="/usage">用量账单</NavLink>
           <NavLink to="/my-plan">我的套餐</NavLink>
           <NavLink to="/orders">我的订单</NavLink>
           <div className="user-menu">
@@ -104,6 +106,7 @@ function Shell({ onLogout }) {
                   </div>
                   <Link to="/workbench" onClick={() => setMenuOpen(false)}>模型配置</Link>
                   <Link to="/profile" onClick={() => setMenuOpen(false)}>个人资料</Link>
+                  <Link to="/usage" onClick={() => setMenuOpen(false)}>用量账单</Link>
                   <Link to="/my-plan" onClick={() => setMenuOpen(false)}>我的套餐</Link>
                   <Link to="/models" onClick={() => setMenuOpen(false)}>可用模型</Link>
                   <Link to="/docs" onClick={() => setMenuOpen(false)}>接入指南</Link>
@@ -169,6 +172,7 @@ export default function App() {
         <Route path="/workbench" element={<Workbench />} />
         <Route path="/plans" element={<Plans />} />
         <Route path="/models" element={<Models />} />
+        <Route path="/usage" element={<UsageBilling />} />
         <Route path="/my-plan" element={<MyPlan />} />
         <Route path="/profile" element={<Profile />} />
         <Route path="/orders" element={<Orders />} />

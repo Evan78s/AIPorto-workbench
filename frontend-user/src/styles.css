@@ -25,7 +25,7 @@ code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; backgroun
 .topbar .brand span { font-weight: 400; color: var(--muted); }
 .topbar .brand em { display: block; font-size: 11px; font-style: normal; font-weight: 400;
   color: #9ca3af; letter-spacing: 2px; }
-.topbar nav { display: flex; gap: 20px; align-items: center; }
+.topbar nav { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; }
 .topbar nav a.active { color: var(--accent); font-weight: 600; }
 .link-btn { border: none; background: none; color: var(--muted); cursor: pointer; font-size: 14px; }
 .link-btn:hover { color: var(--danger); }
@@ -50,7 +50,8 @@ button.danger:hover { background: #fef2f2; }
 
 .form { display: flex; flex-direction: column; gap: 10px; }
 .form label { color: var(--muted); font-size: 12px; margin-top: 6px; }
-.form input { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; }
+.form input, select { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; }
+select { background: #fff; color: var(--text); }
 .auth-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
 .auth-card { width: 100%; max-width: 420px; }
 
