@@ -446,6 +446,7 @@ func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+			statusCode = http.StatusBadGateway
 			writeAnthropicError(w, http.StatusBadGateway, anthropicErrBody("upstream unavailable: 上游流式响应无法聚合为非流式结果，请稍后重试或联系运营方核查该模型通道"))
 			return
 		}
