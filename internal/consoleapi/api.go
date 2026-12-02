@@ -62,6 +62,16 @@ const (
 		SUM(prompt_tokens)::bigint, SUM(completion_tokens)::bigint, SUM(cost)::float8
 		FROM v_usage_cost WHERE tenant_id = $1 AND created_at >= $2 AND created_at < $3
 		GROUP BY 1, 2 ORDER BY 1, 2`
+
+	consoleSnippetModelsSQL = `SELECT rr.model_alias
+		FROM routing_rules rr
+		JOIN upstream_providers p ON p.id = rr.provider_id AND p.status = 'active'
+		WHERE rr.enabled = true
+		  AND (rr.tenant_id IS NULL OR rr.tenant_id = $1)
+		  AND EXISTS (SELECT 1 FROM upstream_keys k
+		              WHERE k.provider_id = p.id AND k.status = 'active')
+		GROUP BY rr.model_alias
+		ORDER BY MIN(rr.priority), rr.model_alias`
 )
 
 type ctxKey string
@@ -1014,14 +1024,73 @@ func (a *API) exportBill(w http.ResponseWriter, r *http.Request) {
 	writeCSV(w, "bill.csv", b.Bytes())
 }
 
+func snippetAPIBase(publicBaseURL string, r *http.Request) string {
+	base := strings.TrimRight(strings.TrimSpace(publicBaseURL), "/")
+	if base == "" {
+		scheme := "https"
+		if r.TLS == nil && !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			scheme = "http"
+		}
+		base = scheme + "://" + r.Host
+	}
+	if !util.HasVersionedBaseURL(base) {
+		base += "/v1"
+	}
+	return base
+}
+
 func (a *API) snippets(w http.ResponseWriter, r *http.Request) {
+	apiBase := snippetAPIBase(a.cfg.PublicBaseURL, r)
+	chatURL := apiBase + "/chat/completions"
+
+	models := []string{}
+	rows, err := a.pg.Query(r.Context(), consoleSnippetModelsSQL, tenantIDFrom(r))
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var alias string
+			if rows.Scan(&alias) == nil && strings.TrimSpace(alias) != "" {
+				models = append(models, alias)
+			}
+		}
+	}
+	model := "<模型名>"
+	if len(models) > 0 {
+		model = models[0]
+	}
+
+	payload, _ := json.Marshal(map[string]any{
+		"model":    model,
+		"messages": []map[string]string{{"role": "user", "content": "你好"}},
+	})
+	curl := fmt.Sprintf("curl -X POST %q \\\n"+
+		"  -H %q \\\n"+
+		"  -H %q \\\n"+
+		"  -d %q",
+		chatURL,
+		"Authorization: Bearer <YOUR_API_KEY>",
+		"Content-Type: application/json",
+		string(payload))
+	python := fmt.Sprintf("import os, requests\n\n"+
+		"r = requests.post(\n"+
+		"    %q,\n"+
+		"    headers={\"Authorization\": \"Bearer \" + os.environ[\"WB_API_KEY\"]},\n"+
+		"    json=%s,\n"+
+		"    timeout=180,\n"+
+		")\n"+
+		"r.raise_for_status()\n"+
+		"print(r.json()[\"choices\"][0][\"message\"][\"content\"])",
+		chatURL, string(payload))
+
+	note := "三项配置：API Base URL 填 " + apiBase + "，API Key 填 sk-wb- 开头的客户 Key，Model 填下方可用模型名。" +
+		"cw- 令牌只用于登录本控制台，不要填给 Agent。模型名可在用户端「可用模型」页复制；网关会自动处理流式桥接，示例无需写 stream:true。"
 	writeJSON(w, 200, map[string]any{
-		"curl": "curl -N -X POST http://127.0.0.1:8080/v1/chat/completions \\\n" +
-			"  -H \"Authorization: Bearer <YOUR_API_KEY>\" \\\n" +
-			"  -H \"Content-Type: application/json\" \\\n" +
-			"  -d '{\"model\":\"<YOUR_MODEL_ALIAS>\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"你好\"}]}'",
-		"python": "import os, requests\n\nr = requests.post(\n    'http://127.0.0.1:8080/v1/chat/completions',\n    headers={'Authorization': 'Bearer ' + os.environ['WB_API_KEY']},\n    json={'model': '<YOUR_MODEL_ALIAS>', 'stream': True,\n          'messages': [{'role': 'user', 'content': '你好'}]},\n    stream=True,\n)\nfor line in r.iter_lines():\n    if line:\n        print(line.decode())",
-		"note":   "<YOUR_API_KEY> 与 <YOUR_MODEL_ALIAS> 请替换为你自己的值；不要把真实 key 提交到代码仓库。",
+		"api_base_url": apiBase,
+		"model":        model,
+		"models":       models,
+		"curl":         curl,
+		"python":       python,
+		"note":         note,
 	})
 }
 

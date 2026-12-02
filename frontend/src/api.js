@@ -38,6 +38,9 @@ export function saveConsoleToken(token) {
 export function loadConsoleToken() {
   return localStorage.getItem(CONSOLE_KEY) || ''
 }
+export function clearConsoleToken() {
+  localStorage.removeItem(CONSOLE_KEY)
+}
 
 async function call(path, { admin = false, method = 'GET', body, download = false } = {}) {
   const headers = { 'Content-Type': 'application/json' }
@@ -61,11 +64,19 @@ async function call(path, { admin = false, method = 'GET', body, download = fals
       clearAdminSession()
       window.dispatchEvent(new Event('admin-session-expired'))
     }
+    // 客户控制台令牌无效时自动清除，避免「已配置」徽标与 401 同时出现。
+    if (!admin && res.status === 401) {
+      clearConsoleToken()
+      window.dispatchEvent(new Event('console-session-expired'))
+    }
     let message = `请求失败 (${res.status})`
     try {
       const data = await res.json()
       if (data.error) message = data.error
     } catch (_) { /* 保留默认错误信息 */ }
+    if (!admin && message === 'invalid console token') {
+      message = '控制台令牌无效或已停用，请重新粘贴完整的 cw- 令牌'
+    }
     throw new Error(message)
   }
   if (download) return res

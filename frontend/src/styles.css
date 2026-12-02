@@ -107,6 +107,8 @@ tr:last-child td { border-bottom: none; }
 .ok-msg { color: var(--ok); background: #e7f7ef; border: 1px solid #b7e4cd; border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
 .notice { background: #fff8e6; border: 1px solid #f5dfa3; border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; }
 .secret { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; background: #f3f4f6; padding: 10px; border-radius: 8px; }
+.kv { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 10px; align-items: center; margin: 8px 0; }
+.kv code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; background: #f3f4f6; padding: 7px 9px; border-radius: 6px; }
 pre { background: #0f172a; color: #e2e8f0; padding: 14px; border-radius: 8px; overflow-x: auto; font-size: 12px; }
 .chart { width: 100%; height: 190px; }
 .empty { color: var(--muted); padding: 20px 0; text-align: center; }

@@ -13,13 +13,14 @@ import (
 // 客户控制台的每一条查询都必须带租户过滤；新增 SQL 常量时本测试会自动覆盖。
 func TestConsoleQueriesHaveTenantFilter(t *testing.T) {
 	queries := map[string]string{
-		"overview":     consoleOverviewSQL,
-		"by_model":     consoleByModelSQL,
-		"daily":        consoleDailySQL,
-		"keys":         consoleKeysSQL,
-		"recharges":    consoleRechargesSQL,
-		"usage_export": consoleUsageExportSQL,
-		"bill_export":  consoleBillExportSQL,
+		"overview":       consoleOverviewSQL,
+		"by_model":       consoleByModelSQL,
+		"daily":          consoleDailySQL,
+		"keys":           consoleKeysSQL,
+		"recharges":      consoleRechargesSQL,
+		"usage_export":   consoleUsageExportSQL,
+		"bill_export":    consoleBillExportSQL,
+		"snippet_models": consoleSnippetModelsSQL,
 	}
 	for name, q := range queries {
 		if !strings.Contains(q, "tenant_id = $1") {
@@ -116,5 +117,30 @@ func TestChannelAliasMayEqualModelName(t *testing.T) {
 	}
 	if blankModel.Model != blankModel.Alias {
 		t.Fatalf("expected model=%q, got %q", blankModel.Alias, blankModel.Model)
+	}
+}
+
+// 客户控制台的调用示例必须使用公网 /v1 地址，不能写死 127.0.0.1。
+func TestSnippetAPIBase(t *testing.T) {
+	cases := []struct {
+		public string
+		target string
+		want   string
+	}{
+		{"https://gw.aiporto.net", "https://www.aiporto.net/console", "https://gw.aiporto.net/v1"},
+		{"https://gw.aiporto.net/v1/", "https://www.aiporto.net/console", "https://gw.aiporto.net/v1"},
+		{"http://127.0.0.1:8080", "http://127.0.0.1:8081/console", "http://127.0.0.1:8080/v1"},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest("GET", tc.target, nil)
+		if got := snippetAPIBase(tc.public, req); got != tc.want {
+			t.Errorf("snippetAPIBase(%q) = %q, want %q", tc.public, got, tc.want)
+		}
+	}
+
+	req := httptest.NewRequest("GET", "http://www.aiporto.net/console", nil)
+	req.Header.Set("X-Forwarded-Proto", "https")
+	if got := snippetAPIBase("", req); got != "https://www.aiporto.net/v1" {
+		t.Fatalf("expected HTTPS request host fallback, got %q", got)
 	}
 }

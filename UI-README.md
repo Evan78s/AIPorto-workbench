@@ -13,6 +13,8 @@
 
 没有引入任何新的付费云服务。前端依赖只有 React / Vite / react-router，后端是 Go + PostgreSQL + Redis，全部跑在你自己的服务器上。
 
+客户控制台令牌无效时，前端会自动清除本地 `cw-` 令牌并显示中文提示；徽标只表示「已填写（待验证）」，不再误报为「已配置」，也不会继续渲染假的 `0` 用量。只有已登录运营后台的浏览器才会在客户控制台侧栏看到「切换到运营后台」。
+
 ## 2. 路由设计
 
 ### 前端页面路由
@@ -32,7 +34,7 @@
 | `/console/usage` | 用量曲线 | 按天曲线 + 按模型表格 |
 | `/console/keys` | API key | 列表、停用、重建（明文只显示一次） |
 | `/console/billing` | 充值与账单 | 充值记录、用量 CSV / 账单 CSV 下载 |
-| `/console/snippets` | 调用示例 | curl / Python 示例，占位符不替换成真实 key |
+| `/console/snippets` | 调用示例 | 按 `PUBLIC_BASE_URL` 生成公网 `/v1` 地址和当前租户可用模型名，展示三项配置、curl / Python 示例；占位符不替换成真实 key |
 | （用户端独立站点 `frontend-user`） | 首页/注册/登录/模型配置/套餐/订单 | 登录后默认进入 `/workbench`（模型配置）；见 `USER-PORTAL.md`，独立域名 `user.aiporto.net`，端口 8082 |
 
 ### 厂商地址与协议（重要）
@@ -173,7 +175,7 @@
 | GET | `/api/console/recharges` | 本租户充值记录 |
 | GET | `/api/console/export/usage.csv?days=` | 用量 CSV（脱敏） |
 | GET | `/api/console/export/bill.csv?days=` | 账单 CSV（脱敏） |
-| GET | `/api/console/snippets` | 调用示例代码 |
+| GET | `/api/console/snippets` | 返回 `api_base_url`、当前租户可用模型列表、curl / Python 示例；不再写死 `127.0.0.1:8080` |
 
 ## 3. 两条硬约束怎么保证
 
