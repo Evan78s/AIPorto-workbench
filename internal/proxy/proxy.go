@@ -99,7 +99,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	requestID := util.NewID()
 	estimate := inputTokens + outputPreEstimate(body)
-	decision, err := h.limiter.Acquire(r.Context(), identity, requestID, estimate)
+	decision, err := h.limiter.Acquire(r.Context(), identity, requestID, estimate, candidates[0].Multiplier)
 	if err != nil {
 		metrics.QuotaErrors.Add(1)
 		writeError(w, http.StatusServiceUnavailable, "quota service unavailable")
@@ -119,7 +119,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		metrics.Observe(time.Since(started))
 		bg := context.Background()
-		h.limiter.Settle(bg, identity, requestID, estimate, promptTokens+completionTokens)
+		actualTokens := promptTokens + completionTokens
+		h.limiter.Settle(bg, identity, requestID, estimate, actualTokens, used.Multiplier)
+		var inPrice, outPrice *float64
+		if used.InputPrice != 0 || used.OutputPrice != 0 {
+			in, out := used.InputPrice, used.OutputPrice
+			inPrice, outPrice = &in, &out
+		}
 		h.reporter.Enqueue(metering.Record{
 			RequestID:        requestID,
 			TenantID:         identity.TenantID,
@@ -136,6 +142,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			LatencyMS:        int(time.Since(started).Milliseconds()),
 			TTFTMS:           ttftMS,
 			CreatedAt:        time.Now().UTC(),
+			Credits:          float64(quota.EstimateCredits(actualTokens, used.Multiplier)),
+			Multiplier:       used.Multiplier,
+			InputPrice:       inPrice,
+			OutputPrice:      outPrice,
 		})
 	}()
 
@@ -299,7 +309,7 @@ func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
 
 	requestID := util.NewID()
 	estimate := inputTokens + outputPreEstimate(body)
-	decision, err := h.limiter.Acquire(r.Context(), identity, requestID, estimate)
+	decision, err := h.limiter.Acquire(r.Context(), identity, requestID, estimate, candidates[0].Multiplier)
 	if err != nil {
 		metrics.QuotaErrors.Add(1)
 		writeAnthropicError(w, http.StatusServiceUnavailable, anthropicErrBody("quota service unavailable"))
@@ -317,7 +327,13 @@ func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		metrics.Observe(time.Since(started))
 		bg := context.Background()
-		h.limiter.Settle(bg, identity, requestID, estimate, promptTokens+completionTokens)
+		actualTokens := promptTokens + completionTokens
+		h.limiter.Settle(bg, identity, requestID, estimate, actualTokens, used.Multiplier)
+		var inPrice, outPrice *float64
+		if used.InputPrice != 0 || used.OutputPrice != 0 {
+			in, out := used.InputPrice, used.OutputPrice
+			inPrice, outPrice = &in, &out
+		}
 		h.reporter.Enqueue(metering.Record{
 			RequestID:        requestID,
 			TenantID:         identity.TenantID,
@@ -334,6 +350,10 @@ func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
 			LatencyMS:        int(time.Since(started).Milliseconds()),
 			TTFTMS:           ttftMS,
 			CreatedAt:        time.Now().UTC(),
+			Credits:          float64(quota.EstimateCredits(actualTokens, used.Multiplier)),
+			Multiplier:       used.Multiplier,
+			InputPrice:       inPrice,
+			OutputPrice:      outPrice,
 		})
 	}()
 

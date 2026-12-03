@@ -28,13 +28,13 @@
 | `/admin/channels` | 简易设置（新增） | CC Switch 风格单页：名称/别名/Base URL/API Key/真实模型；同一别名点「切换」一键生效，支持拉取模型。已有的厂商/密钥/路由会自动显示为通道 |
 | `/admin/providers` | 厂商管理 | 新增/停用厂商、加密写入厂商 key（只显示掩码）、查看该厂商 key 列表。协议见下方「厂商地址与协议」（高级设置，保留） |
 | `/admin/routes` | 模型路由 | 新增/编辑/启停/删除路由；全局路由与租户专属路由，别名→真实模型（高级设置，保留） |
-| `/admin/usage` | 用量看板 | 按天/按租户/按模型聚合，含 token 与费用，按天有曲线 |
+| `/admin/usage` | 用量看板 | 按天/按租户/按模型聚合，含 token、点数与费用，按天有曲线 |
 | `/admin/ledger` | 账本流水 | 手动充值、流水列表 |
 | `/admin/alerts` | 异常告警 | 余额低、单日用量 3 倍突增、上游 429 激增 |
-| `/admin/plans` | 套餐与价格 | 新增可售套餐（带字段说明）、套餐列表、模型价格录入 |
+| `/admin/plans` | 套餐与价格 | 新增可售套餐（点数额度，带字段说明）、套餐列表、模型价格 + 点数倍率录入与「一键采用建议倍率」 |
 | `/admin/system` | 系统更新 | 查看当前版本、复制一键升级命令、手动回滚说明（不执行系统操作） |
-| `/console/overview` | 本月总览 | 本月 token、剩余额度、费用、余额、30 天曲线 |
-| `/console/usage` | 用量曲线 | 按天曲线 + 按模型表格 |
+| `/console/overview` | 本月总览 | 本月点数、剩余点数、费用、余额、30 天点数/token 双曲线 |
+| `/console/usage` | 用量曲线 | 按天点数曲线 + 原始 token 曲线 + 按模型表格（含点数） |
 | `/console/keys` | API key | 列表、停用、重建（明文只显示一次） |
 | `/console/billing` | 充值与账单 | 充值记录、用量 CSV / 账单 CSV 下载 |
 | `/console/snippets` | 调用示例 | 按 `PUBLIC_BASE_URL` 生成公网 `/v1` 地址和当前租户可用模型名，展示三项配置、curl / Python 示例；占位符不替换成真实 key |
@@ -90,13 +90,14 @@
 | POST | `/api/admin/tenants/{id}/keys` | 为租户签发额外 API key |
 | GET | `/api/admin/tenants/{id}/keys` | 租户的 key 列表（无哈希、无明文） |
 | PUT | `/api/admin/tenants/{id}/quota` | 设置套餐与限流额度 |
-| GET / POST | `/api/admin/plans` | 套餐列表 / 新建或更新套餐 |
+| GET / POST | `/api/admin/plans` | 套餐列表 / 新建或更新套餐（`monthly_token_limit` 字段语义为月度点数额度，同时返回 `monthly_credit_limit`） |
 | GET | `/api/admin/system/version` | 当前构建版本（git commit）与升级命令，只读 |
-| GET | `/api/admin/usage?group=day\|tenant\|model&tenant_id=&days=` | 用量与费用聚合 |
+| GET | `/api/admin/usage?group=day\|tenant\|model&tenant_id=&days=` | 用量与费用聚合（含 `credits`） |
 | GET | `/api/admin/ledger?tenant_id=` | 账本流水 |
 | POST | `/api/admin/recharge` | 手动充值（reference_id 幂等） |
 | GET | `/api/admin/alerts` | 三类异常告警 |
-| PUT | `/api/admin/pricing` | 录入/更新模型价格 |
+| PUT | `/api/admin/pricing` | 录入/更新模型价格与 `credit_multiplier` 点数倍率 |
+| GET | `/api/admin/pricing` | 价格列表（含 `credit_multiplier` 与按价格表算出的 `suggested_multiplier`） |
 | GET / POST | `/api/admin/providers` | 厂商列表（含活跃 key 数）/ 新增厂商 |
 | PUT / DELETE | `/api/admin/providers/{id}` | 修改厂商（地址/协议/启停）/ 归档厂商并停用其 key 与路由 |
 | GET / POST | `/api/admin/providers/{id}/keys` | 厂商 key 列表（仅掩码）/ 加密写入新 key（明文只收一次） |
@@ -137,7 +138,7 @@
 | POST | `/api/user/register` | 发邮箱验证码（密码 bcrypt 哈希，验证码只存摘要） |
 | POST | `/api/user/verify` | 核对验证码，创建用户+租户+会话，返回一次性会话令牌 |
 | POST | `/api/user/login` | 邮箱密码登录 |
-| GET | `/api/user/plans` | 可售套餐列表 |
+| GET | `/api/user/plans` | 可售套餐列表（含 `monthly_credit_limit`） |
 | GET | `/api/user/pay/channels` | 当前启用的支付渠道 |
 | POST | `/api/user/pay/alipay/notify` | 支付宝异步回调（RSA2 验签 + 金额比对 + 幂等） |
 | POST | `/api/user/pay/wechat/notify` | 微信 v3 回调（平台公钥验签 + AES-GCM 解密） |
@@ -148,8 +149,9 @@
 | --- | --- | --- |
 | POST | `/api/user/logout` | 登出 |
 | GET | `/api/user/me` | 当前用户与套餐 |
-| GET | `/api/user/usage?days=` | 用户中心用量与账单：本月总览、按天、按模型、充值记录；从登录会话推导租户 |
-| GET | `/api/user/usage.csv?days=` | 用户中心按天用量 CSV 导出 |
+| GET | `/api/user/my-plan` | 套餐点数额度、本月点数/token、剩余点数 |
+| GET | `/api/user/usage?days=` | 用户中心用量与账单：本月总览（含点数）、按天、按模型、充值记录；从登录会话推导租户 |
+| GET | `/api/user/usage.csv?days=` | 用户中心按天用量 CSV 导出（含 `credits` 列） |
 | GET | `/api/user/models` | 可调用的全部模型（别名/真实模型/厂商/优先级），与网关 `/v1/models` 同口径 |
 | POST | `/api/user/orders` | 下单（金额从套餐表读取，不接受前端传入） |
 | GET | `/api/user/orders` | 我的订单 |
@@ -171,9 +173,9 @@
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| GET | `/api/console/overview` | 本月用量、剩余额度、余额 |
-| GET | `/api/console/usage/by-model?days=` | 按模型用量 |
-| GET | `/api/console/usage/daily?days=` | 按天用量 |
+| GET | `/api/console/overview` | 本月点数/token、剩余点数、余额 |
+| GET | `/api/console/usage/by-model?days=` | 按模型用量（含点数） |
+| GET | `/api/console/usage/daily?days=` | 按天用量（含点数） |
 | GET | `/api/console/keys` | 本租户 key 列表 |
 | POST | `/api/console/keys/{id}/disable` | 停用本租户 key |
 | POST | `/api/console/keys/rotate` | 停用全部旧 key 并签发新 key |
@@ -181,6 +183,27 @@
 | GET | `/api/console/export/usage.csv?days=` | 用量 CSV（脱敏） |
 | GET | `/api/console/export/bill.csv?days=` | 账单 CSV（脱敏） |
 | GET | `/api/console/snippets` | 返回 `api_base_url`、当前租户可用模型列表、curl / Python 示例；不再写死 `127.0.0.1:8080` |
+
+### 2.1 计费：点数制
+
+**套餐额度的单位是「点数」，不是原始 token。** 每次调用：
+
+```
+扣点 = (输入 token + 输出 token) × 该真实模型的点数倍率
+```
+
+| 环节 | 位置 | 行为 |
+| --- | --- | --- |
+| 倍率配置 | 后台「套餐与价格」下半页 | 按真实模型名填 `credit_multiplier`；基准（最便宜）模型 = 1，贵模型按「自身混合单价 ÷ 基准混合单价」填。列表给出 `suggested_multiplier`，可「一键采用全部建议倍率」 |
+| 倍率生效 | `routing.routesFor` | 路由缓存 SQL `LEFT JOIN model_pricing`，倍率随候选通道一起返回；非法值兜底为 1 |
+| 月度硬闸 | `quota` Redis Lua `gw:cr:month:<tenant>:<YYYYMM>` | 请求前原子预扣点数，用尽返回 `429 quota exceeded: monthly_credits`，次月 1 号 `EXPIREAT` 自动重置；请求结束按真实用量校正 |
+| 每日硬闸 | `gw:cr:day:<key>:<YYYYMMDD>` | 同上，按 key + 日期，零点重置 |
+| 价格快照 | `usage_logs` | 写入 `credits`、`credit_multiplier_snapshot`、`input_price_snapshot`、`output_price_snapshot`；`v_usage_cost` 优先用快照算 cost，**改价/改倍率不重算历史账单** |
+| 余额 | `v_tenant_balance` | 充值/退款/调整 − 已计量费用，只用于展示与告警，不拦调用 |
+
+列名兼容：`plans.monthly_token_limit` / `api_keys.daily_token_limit` 沿用旧名不改（避免动支付回调、租户创建与鉴权缓存），语义已是点数；`auth.Identity` 通过 JOIN `subscriptions + plans` 实时读取月额度，缓存键换成 `gw:auth:v2:*` 让升级前的旧缓存失效。升级迁移还会调用 `scripts/sync-credit-counters.sh`，把当前周期已计量点数以 `SET ... NX` 补齐到 Redis，只初始化缺失键，避免月中升级后额度重新放开。
+
+参考取值（DeepSeek 官价 +10%，高峰 + 缓存未命中基准）：`deepseek-flash` 输入 2.20 / 输出 8.80 / 倍率 **1.0000**，`deepseek-v4-pro` 输入 9.90 / 输出 29.70 / 倍率 **3.8571**；基准混合价 3.85 元/百万点。三档套餐 500 万 / 3000 万 / 1 亿点对应 ¥19.9 / ¥119 / ¥399，客户全用 pro 时按 3.86 倍速消耗额度，用完即 429，不再倒挂。详见 `README.md`。
 
 ## 3. 两条硬约束怎么保证
 
@@ -215,14 +238,16 @@
    ```
    看到 `Local: http://127.0.0.1:5173/` 即成功。
 6. 浏览器打开 `http://127.0.0.1:5173/admin`，在页面顶部输入 `ADMIN_USER` + `ADMIN_PASSWORD`，点「下一步」，再输入验证器里的 6 位动态码，点「登录」。会话只存在 sessionStorage，关闭标签页需重新登录。
-7. 在「套餐与价格」录入套餐和模型价格；在「租户与 key」创建租户，**立刻复制显示的 API key**。控制台令牌仅供运营侧遗留 `/console` 使用，不发给注册用户。
+7. 在「套餐与价格」录入套餐（额度填**点数**）和每个真实模型的价格 + 点数倍率；在「租户与 key」创建租户，**立刻复制显示的 API key**。控制台令牌仅供运营侧遗留 `/console` 使用，不发给注册用户。
 8. 如需内部核对单租户数据，浏览器打开 `http://127.0.0.1:5173/console`，填入刚复制的 `cw-` 令牌。真实客户请从 `www.aiporto.net` 登录，在「用量账单」页查看自己的数据。
 
 > 如果只想看界面不启后端，可以 `npm run build` 生成静态文件，但页面会报「请求失败」，因为没有 API。本项目不提供假数据模式，避免误把演示数据当成真实账目。
 
 ## 5. 费用为什么可能是 0
 
-`usage_logs.cost_amount` 在 MVP 阶段恒为 0。本轮通过视图 `v_usage_cost` 用 `model_pricing` 表实时计算费用：**模型名必须与 `usage_logs.model_resolved` 一致**。价格表为空时费用显示 0，不影响 token 统计和限流。
+`usage_logs.cost_amount` 在 MVP 阶段恒为 0。现在由视图 `v_usage_cost` 计算费用：**模型名必须与 `usage_logs.model_resolved` 一致**，且优先使用调用时写入的 `input_price_snapshot` / `output_price_snapshot`（价格快照）；只有升级前的旧记录（快照为 NULL）才回退到当前 `model_pricing` 表。价格表为空时费用显示 0，不影响 token 统计、点数扣减和限流。
+
+同理，点数取 `usage_logs.credits`（调用时按倍率固化），升级前的历史记录回填为原始 token 数（按 1 倍计），并按当时价格表补齐快照，避免升级后改价重算历史。
 
 ## 6. 自测结果（2026-11-23，本轮实际执行）
 

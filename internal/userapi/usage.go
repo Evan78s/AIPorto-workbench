@@ -10,12 +10,17 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const userUsageCostExpr = `(u.prompt_tokens::numeric / 1000000.0 * COALESCE(mp.input_price_per_1m, 0)
-	+ u.completion_tokens::numeric / 1000000.0 * COALESCE(mp.output_price_per_1m, 0))`
+// 价格快照优先：改价不会重算历史账单；只有升级前的旧记录（快照为 NULL）才回退到当前价格表。
+const userUsageCostExpr = `(u.prompt_tokens::numeric / 1000000.0 * COALESCE(u.input_price_snapshot, mp.input_price_per_1m, 0)
+	+ u.completion_tokens::numeric / 1000000.0 * COALESCE(u.output_price_snapshot, mp.output_price_per_1m, 0))`
+
+// 点数快照：调用时已按模型倍率固化；旧记录回退为原始 token 数（升级前按 1 倍计）。
+const userUsageCreditsExpr = `COALESCE(u.credits, (u.prompt_tokens + u.completion_tokens)::numeric)`
 
 const userUsageOverviewSQL = `WITH costs AS (
 	SELECT u.created_at,
 	       (u.prompt_tokens + u.completion_tokens)::bigint AS tokens,
+	       ` + userUsageCreditsExpr + ` AS credits,
 	       ` + userUsageCostExpr + ` AS cost
 	FROM usage_logs u
 	LEFT JOIN model_pricing mp ON mp.model = u.model_resolved
@@ -29,10 +34,12 @@ SELECT
 	COALESCE((SELECT SUM(tokens) FROM costs WHERE created_at >= date_trunc('month', now())), 0)::bigint,
 	COALESCE((SELECT SUM(cost) FROM costs WHERE created_at >= date_trunc('month', now())), 0)::float8,
 	COALESCE((SELECT SUM(tokens) FROM costs WHERE created_at >= date_trunc('day', now())), 0)::bigint,
-	(SELECT total FROM ledger) - COALESCE((SELECT SUM(cost) FROM costs), 0)::float8`
+	(SELECT total FROM ledger) - COALESCE((SELECT SUM(cost) FROM costs), 0)::float8,
+	COALESCE((SELECT SUM(credits) FROM costs WHERE created_at >= date_trunc('month', now())), 0)::float8`
 
 const userUsageDailySQL = `SELECT to_char(u.created_at, 'YYYY-MM-DD') AS day,
 	SUM(u.prompt_tokens + u.completion_tokens)::bigint AS tokens,
+	SUM(` + userUsageCreditsExpr + `)::float8 AS credits,
 	SUM(` + userUsageCostExpr + `)::float8 AS cost,
 	COUNT(*)::bigint AS requests
 	FROM usage_logs u
@@ -42,6 +49,7 @@ const userUsageDailySQL = `SELECT to_char(u.created_at, 'YYYY-MM-DD') AS day,
 
 const userUsageByModelSQL = `SELECT u.model_resolved AS model,
 	SUM(u.prompt_tokens + u.completion_tokens)::bigint AS tokens,
+	SUM(` + userUsageCreditsExpr + `)::float8 AS credits,
 	SUM(` + userUsageCostExpr + `)::float8 AS cost,
 	COUNT(*)::bigint AS requests
 	FROM usage_logs u
@@ -57,6 +65,7 @@ const userRechargesSQL = `SELECT reference_id, amount::float8, currency, descrip
 type userUsagePoint struct {
 	Label    string  `json:"label"`
 	Tokens   int64   `json:"tokens"`
+	Credits  float64 `json:"credits"`
 	Cost     float64 `json:"cost"`
 	Requests int64   `json:"requests"`
 }
@@ -101,6 +110,7 @@ func (a *API) userUsage(w http.ResponseWriter, r *http.Request) {
 			"overview": map[string]any{
 				"plan": "未购买", "month_tokens": 0, "today_tokens": 0,
 				"month_cost": 0, "balance": 0, "monthly_token_limit": 0, "remaining_tokens": 0,
+				"monthly_credit_limit": 0, "month_credits": 0, "remaining_credits": 0,
 			},
 			"daily": []userUsagePoint{}, "by_model": []userUsagePoint{}, "recharges": []userRechargeRow{},
 			"note": "购买套餐并支付成功后即可查看用量与账单",
@@ -109,9 +119,9 @@ func (a *API) userUsage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var monthTokens, todayTokens int64
-	var monthCost, balance float64
+	var monthCost, balance, monthCredits float64
 	if err := a.pg.QueryRow(ctx, userUsageOverviewSQL, tenantID).Scan(
-		&monthTokens, &monthCost, &todayTokens, &balance,
+		&monthTokens, &monthCost, &todayTokens, &balance, &monthCredits,
 	); err != nil && err != pgx.ErrNoRows {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
@@ -129,6 +139,11 @@ func (a *API) userUsage(w http.ResponseWriter, r *http.Request) {
 	remaining := monthlyLimit - monthTokens
 	if remaining < 0 {
 		remaining = 0
+	}
+	// 点数额度是网关真正会拦截的硬闸，按倍率折算后与 Redis 月度计数同口径。
+	remainingCredits := float64(monthlyLimit) - monthCredits
+	if remainingCredits < 0 {
+		remainingCredits = 0
 	}
 
 	points, err := a.queryUserUsagePoints(ctx, userUsageDailySQL, tenantID, days)
@@ -153,11 +168,13 @@ func (a *API) userUsage(w http.ResponseWriter, r *http.Request) {
 			"plan": planName, "month_tokens": monthTokens, "today_tokens": todayTokens,
 			"month_cost": monthCost, "balance": balance,
 			"monthly_token_limit": monthlyLimit, "remaining_tokens": remaining,
+			"monthly_credit_limit": monthlyLimit, "month_credits": monthCredits,
+			"remaining_credits": remainingCredits,
 		},
 		"daily":     points,
 		"by_model":  byModel,
 		"recharges": recharges,
-		"note":      "费用按模型价格表估算；余额为充值/退款/调整减去已计量费用。",
+		"note":      "费用按调用时固化的价格快照计算，改价不影响历史账单；点数按模型倍率扣减，是套餐真正的调用上限。",
 	})
 }
 
@@ -170,7 +187,7 @@ func (a *API) queryUserUsagePoints(ctx context.Context, sql, tenantID string, da
 	out := []userUsagePoint{}
 	for rows.Next() {
 		var p userUsagePoint
-		if err := rows.Scan(&p.Label, &p.Tokens, &p.Cost, &p.Requests); err != nil {
+		if err := rows.Scan(&p.Label, &p.Tokens, &p.Credits, &p.Cost, &p.Requests); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -212,10 +229,11 @@ func (a *API) userUsageCSV(w http.ResponseWriter, r *http.Request) {
 	}
 	buf := &strings.Builder{}
 	cw := csv.NewWriter(buf)
-	_ = cw.Write([]string{"day", "tokens", "cost", "requests"})
+	_ = cw.Write([]string{"day", "tokens", "credits", "cost", "requests"})
 	for _, p := range points {
 		_ = cw.Write([]string{
 			p.Label, strconv.FormatInt(p.Tokens, 10),
+			strconv.FormatFloat(p.Credits, 'f', 4, 64),
 			strconv.FormatFloat(p.Cost, 'f', 8, 64), strconv.FormatInt(p.Requests, 10),
 		})
 	}

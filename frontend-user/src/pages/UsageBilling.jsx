@@ -6,22 +6,22 @@ const num = (n) => Number(n || 0).toLocaleString('zh-CN')
 const money = (n) => '¥' + Number(n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 })
 
 function DailyChart({ points }) {
-  const max = Math.max(1, ...points.map((p) => Number(p.tokens || 0)))
+  const max = Math.max(1, ...points.map((p) => Number(p.credits || 0)))
   const width = 800
   const height = 170
   const padding = 24
   const barWidth = points.length > 0 ? Math.max(2, (width - padding * 2) / points.length - 3) : 0
 
   return (
-    <svg viewBox={`0 0 ${width} ${height}`} width="100%" height="170" role="img" aria-label="近 30 天 token 用量柱状图">
+    <svg viewBox={`0 0 ${width} ${height}`} width="100%" height="170" role="img" aria-label="近 30 天点数用量柱状图">
       <line x1={padding} y1={height - 28} x2={width - padding} y2={height - 28} stroke="#e5e7eb" strokeWidth="1" />
       {points.map((p, i) => {
-        const value = Number(p.tokens || 0)
+        const value = Number(p.credits || 0)
         const barHeight = Math.max(2, Math.round(value / max * (height - 55)))
         const x = padding + i * ((width - padding * 2) / Math.max(points.length, 1))
         const y = height - 28 - barHeight
         return <rect key={p.label + i} x={x} y={y} width={barWidth} height={barHeight} rx="2" fill="#2563eb" opacity="0.82">
-          <title>{p.label}：{num(value)} tokens</title>
+          <title>{p.label}：{num(value)} 点（{num(p.tokens)} tokens）</title>
         </rect>
       })}
       <text x={padding} y={height - 8} fontSize="11" fill="#6b7280">{points[0]?.label || ''}</text>
@@ -60,8 +60,8 @@ export default function UsageBilling() {
   const daily = data.daily || []
   const byModel = data.by_model || []
   const recharges = data.recharges || []
-  const limit = Number(o.monthly_token_limit || 0)
-  const used = Number(o.month_tokens || 0)
+  const limit = Number(o.monthly_credit_limit ?? o.monthly_token_limit ?? 0)
+  const used = Number(o.month_credits ?? o.month_tokens ?? 0)
   const pct = limit > 0 ? Math.min(100, Math.round(used / limit * 100)) : 0
 
   return (
@@ -90,46 +90,48 @@ export default function UsageBilling() {
       <div className="card">
         <h2>本月总览</h2>
         <div className="stat-grid">
-          <div className="stat"><div className="stat-label">本月 token</div><div className="stat-value">{num(o.month_tokens)}</div></div>
-          <div className="stat"><div className="stat-label">剩余额度 token</div><div className="stat-value">{num(o.remaining_tokens)}</div></div>
+          <div className="stat"><div className="stat-label">本月点数</div><div className="stat-value">{num(used)}</div></div>
+          <div className="stat"><div className="stat-label">剩余点数</div><div className="stat-value">{num(o.remaining_credits ?? o.remaining_tokens)}</div></div>
           <div className="stat"><div className="stat-label">本月费用</div><div className="stat-value">{money(o.month_cost)}</div></div>
           <div className="stat"><div className="stat-label">账户余额</div><div className="stat-value">{money(o.balance)}</div></div>
         </div>
         <div className="usage-block">
           <div className="usage-row">
             <span>套餐：{o.plan || '未设置'}</span>
-            <strong>{num(used)} / {num(limit)} tokens</strong>
+            <strong>{num(used)} / {num(limit)} 点</strong>
           </div>
           <div className="progress"><div className="progress-fill" style={{ width: pct + '%' }} /></div>
           <div className="usage-row muted">
             <span>已用 {pct}%</span>
-            <span>今日已用 {num(o.today_tokens)} tokens</span>
+            <span>本月实际 {num(o.month_tokens)} tokens · 今日 {num(o.today_tokens)} tokens</span>
           </div>
         </div>
         <p className="muted">{data.note}</p>
       </div>
 
       <div className="card">
-        <h2>近 {data.days} 天 token</h2>
+        <h2>近 {data.days} 天点数</h2>
         {daily.length === 0 ? <p className="muted">暂无数据</p> : <DailyChart points={daily} />}
       </div>
 
       <div className="card table-wrap">
         <h2>按模型统计</h2>
         <table className="key-table">
-          <thead><tr><th>模型</th><th>请求数</th><th>token</th><th>费用</th></tr></thead>
+          <thead><tr><th>模型</th><th>请求数</th><th>token</th><th>点数</th><th>费用</th></tr></thead>
           <tbody>
             {byModel.map((m) => (
               <tr key={m.label}>
                 <td><code>{m.label}</code></td>
                 <td>{num(m.requests)}</td>
                 <td>{num(m.tokens)}</td>
+                <td><strong>{num(m.credits)}</strong></td>
                 <td>{money(m.cost)}</td>
               </tr>
             ))}
-            {byModel.length === 0 && <tr><td className="empty" colSpan="4">暂无数据</td></tr>}
+            {byModel.length === 0 && <tr><td className="empty" colSpan="5">暂无数据</td></tr>}
           </tbody>
         </table>
+        <p className="muted" style={{ marginTop: 10 }}>点数已按各模型倍率折算，因此同一 token 数在不同模型上扣点不同。</p>
       </div>
 
       <div className="card table-wrap">

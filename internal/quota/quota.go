@@ -3,28 +3,64 @@ package quota
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"aiporto/internal/auth"
+	"github.com/redis/go-redis/v9"
 )
 
-// Acquire 在一个 Lua 脚本内原子完成：RPM 计数、并发占位、当日 token 预扣。
-// 任何一项超限都会回滚已经做的变更，避免"部分扣减"。
-var acquireScript = redis.NewScript(`
-local rpmKey   = KEYS[1]
-local concKey  = KEYS[2]
-local tokKey   = KEYS[3]
-local rpmLimit = tonumber(ARGV[1])
-local concLimit = tonumber(ARGV[2])
-local dailyLimit = tonumber(ARGV[3])
-local reqID    = ARGV[4]
-local now      = tonumber(ARGV[5])
-local estimate = tonumber(ARGV[6])
-local midnight = tonumber(ARGV[7])
+// EstimateCredits 把 token 估算量按模型倍率折算成点数。
+// 倍率 <= 0 或非法值一律按基准 1 处理（不配价格的模型不放大额度）；
+// 结果向上取整，保证预扣只多不少，Settle 时再按真实用量校正回来。
+func EstimateCredits(tokens int, multiplier float64) int {
+	if tokens <= 0 {
+		return 0
+	}
+	if multiplier <= 0 || math.IsNaN(multiplier) || math.IsInf(multiplier, 0) {
+		multiplier = 1
+	}
+	credits := math.Ceil(float64(tokens) * multiplier)
+	maxInt := int(^uint(0) >> 1)
+	// 极大倍率不能溢出成负数，否则会绕过额度判断；封顶后 Lua 会以额度不足
+	// 或安全错误拒绝请求，而不是放行。
+	if credits >= float64(maxInt) || math.IsInf(credits, 0) {
+		return maxInt
+	}
+	return int(credits)
+}
+
+// acquireScript 在一个 Lua 脚本内原子完成：RPM 计数、并发占位、
+// 每日点数预扣、每月点数预扣。任何一项超限都回滚已做的变更。
+//
+// 重要：KEYS[3]/KEYS[4] 存的是「点数」而非原始 token，且换成新的 gw:cr:* 键名，
+// 避免升级瞬间旧 gw:tok:* 里的 token 计数与新点数计数混在一起。
+// 点数键前缀与旧版 gw:tok:*（token 计数）刻意不同，升级瞬间不会把两种口径混在一起。
+const (
+	creditDayKeyPrefix   = "gw:cr:day:"
+	creditMonthKeyPrefix = "gw:cr:month:"
+)
+
+const acquireLua = `
+local rpmKey     = KEYS[1]
+local concKey    = KEYS[2]
+local dayKey     = KEYS[3]
+local monthKey   = KEYS[4]
+local rpmLimit   = tonumber(ARGV[1])
+local concLimit  = tonumber(ARGV[2])
+local dayLimit   = tonumber(ARGV[3])
+local reqID      = ARGV[4]
+local now        = tonumber(ARGV[5])
+local estCredits = tonumber(ARGV[6])
+local midnight   = tonumber(ARGV[7])
+local monthLimit = tonumber(ARGV[8])
+local monthReset = tonumber(ARGV[9])
 
 local function rollbackRPM()
   redis.call('DECR', rpmKey)
+end
+local function rollbackConc()
+  redis.call('ZREM', concKey, reqID)
 end
 
 local rpm = redis.call('INCR', rpmKey)
@@ -45,41 +81,72 @@ end
 redis.call('ZADD', concKey, now, reqID)
 redis.call('PEXPIRE', concKey, 3600000)
 
-if dailyLimit > 0 and estimate > 0 then
-  local used = tonumber(redis.call('GET', tokKey) or '0')
-  if used + estimate > dailyLimit then
-    rollbackRPM()
-    redis.call('ZREM', concKey, reqID)
-    local ttl = redis.call('TTL', tokKey)
-    if ttl < 0 then ttl = midnight - math.floor(now / 1000) end
-    if ttl < 1 then ttl = 1 end
-    return {0, 'tokens', math.floor(ttl)}
+-- 每日点数：超限则回滚 RPM 与并发占位
+if estCredits > 0 then
+  if dayLimit > 0 then
+    local used = tonumber(redis.call('GET', dayKey) or '0')
+    if used + estCredits > dayLimit then
+      rollbackRPM()
+      rollbackConc()
+      local ttl = redis.call('TTL', dayKey)
+      if ttl < 0 then ttl = midnight - math.floor(now / 1000) end
+      if ttl < 1 then ttl = 1 end
+      return {0, 'daily_credits', math.floor(ttl)}
+    end
   end
-  redis.call('INCRBY', tokKey, estimate)
-  if redis.call('TTL', tokKey) < 0 then
-    redis.call('EXPIREAT', tokKey, midnight)
+  redis.call('INCRBY', dayKey, estCredits)
+  if redis.call('TTL', dayKey) < 0 then redis.call('EXPIREAT', dayKey, midnight) end
+end
+
+-- 每月点数：真正的额度硬闸，超额直接 429，不再只展示不拦
+if estCredits > 0 then
+  if monthLimit > 0 then
+    local used = tonumber(redis.call('GET', monthKey) or '0')
+    if used + estCredits > monthLimit then
+      rollbackRPM()
+      rollbackConc()
+      redis.call('DECRBY', dayKey, estCredits)
+      local ttl = redis.call('TTL', monthKey)
+      if ttl < 0 then ttl = monthReset - math.floor(now / 1000) end
+      if ttl < 1 then ttl = 1 end
+      return {0, 'monthly_credits', math.floor(ttl)}
+    end
   end
+  redis.call('INCRBY', monthKey, estCredits)
+  if redis.call('TTL', monthKey) < 0 then redis.call('EXPIREAT', monthKey, monthReset) end
 end
 return {1, 'ok', 0}
-`)
+`
 
-// Settle 在请求结束后释放并发占位，并把预扣量校正为真实用量。
-var settleScript = redis.NewScript(`
-local tokKey   = KEYS[1]
-local concKey  = KEYS[2]
-local reqID    = ARGV[1]
-local estimate = tonumber(ARGV[2])
-local actual   = tonumber(ARGV[3])
-local midnight = tonumber(ARGV[4])
+var acquireScript = redis.NewScript(acquireLua)
+
+// settleScript 释放并发占位，并把日/月点数预扣量一起校正为真实用量。
+const settleLua = `
+local dayKey     = KEYS[1]
+local concKey    = KEYS[2]
+local monthKey   = KEYS[3]
+local reqID      = ARGV[1]
+local estCredits = tonumber(ARGV[2])
+local actCredits = tonumber(ARGV[3])
+local midnight   = tonumber(ARGV[4])
+local monthReset = tonumber(ARGV[5])
 
 redis.call('ZREM', concKey, reqID)
-local delta = actual - estimate
-if delta ~= 0 then redis.call('INCRBY', tokKey, delta) end
-if redis.call('TTL', tokKey) < 0 then redis.call('EXPIREAT', tokKey, midnight) end
-local v = tonumber(redis.call('GET', tokKey) or '0')
-if v < 0 then redis.call('SET', tokKey, 0, 'KEEPTTL') end
+local delta = actCredits - estCredits
+if delta ~= 0 then
+  redis.call('INCRBY', dayKey, delta)
+  redis.call('INCRBY', monthKey, delta)
+end
+if redis.call('TTL', dayKey) < 0 then redis.call('EXPIREAT', dayKey, midnight) end
+if redis.call('TTL', monthKey) < 0 then redis.call('EXPIREAT', monthKey, monthReset) end
+local v = tonumber(redis.call('GET', dayKey) or '0')
+if v < 0 then redis.call('SET', dayKey, 0, 'KEEPTTL') end
+v = tonumber(redis.call('GET', monthKey) or '0')
+if v < 0 then redis.call('SET', monthKey, 0, 'KEEPTTL') end
 return v
-`)
+`
+
+var settleScript = redis.NewScript(settleLua)
 
 type Decision struct {
 	Allowed    bool
@@ -95,15 +162,20 @@ func New(rdb redis.UniversalClient) *Limiter {
 	return &Limiter{rdb: rdb}
 }
 
-func (l *Limiter) Acquire(ctx context.Context, id auth.Identity, reqID string, estimate int) (Decision, error) {
+// Acquire 的 estimate 是 token 估算量，multiplier 是本次解析到的真实模型倍率。
+func (l *Limiter) Acquire(ctx context.Context, id auth.Identity, reqID string, estimate int, multiplier float64) (Decision, error) {
 	now := time.Now()
 	midnight := nextMidnight(now)
+	monthReset := nextMonthStart(now)
+	estCredits := EstimateCredits(estimate, multiplier)
 	keys := []string{
 		"gw:rpm:" + id.KeyID,
 		"gw:conc:" + id.KeyID,
-		fmt.Sprintf("gw:tok:%s:%s", id.KeyID, now.Format("20060102")),
+		fmt.Sprintf(creditDayKeyPrefix+"%s:%s", id.KeyID, now.Format("20060102")),
+		fmt.Sprintf(creditMonthKeyPrefix+"%s:%s", id.TenantID, now.Format("200601")),
 	}
-	args := []any{id.RpmLimit, id.ConcurrencyLimit, id.DailyTokenLimit, reqID, now.UnixMilli(), estimate, midnight}
+	args := []any{id.RpmLimit, id.ConcurrencyLimit, id.DailyTokenLimit, reqID,
+		now.UnixMilli(), estCredits, midnight, id.MonthlyCreditLimit, monthReset}
 
 	vals, err := acquireScript.Run(ctx, l.rdb, keys, args...).Slice()
 	if err != nil {
@@ -119,17 +191,24 @@ func (l *Limiter) Acquire(ctx context.Context, id auth.Identity, reqID string, e
 }
 
 // Settle 使用 context.Background()，因为客户端断开后 request context 可能已取消。
-func (l *Limiter) Settle(ctx context.Context, id auth.Identity, reqID string, estimate, actual int) {
+func (l *Limiter) Settle(ctx context.Context, id auth.Identity, reqID string, estimate, actual int, multiplier float64) {
 	now := time.Now()
 	midnight := nextMidnight(now)
+	monthReset := nextMonthStart(now)
 	keys := []string{
-		fmt.Sprintf("gw:tok:%s:%s", id.KeyID, now.Format("20060102")),
+		fmt.Sprintf(creditDayKeyPrefix+"%s:%s", id.KeyID, now.Format("20060102")),
 		"gw:conc:" + id.KeyID,
+		fmt.Sprintf(creditMonthKeyPrefix+"%s:%s", id.TenantID, now.Format("200601")),
 	}
-	args := []any{reqID, estimate, actual, midnight}
+	args := []any{reqID, EstimateCredits(estimate, multiplier), EstimateCredits(actual, multiplier),
+		midnight, monthReset}
 	_, _ = settleScript.Run(ctx, l.rdb, keys, args...).Result()
 }
 
 func nextMidnight(t time.Time) int64 {
 	return time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, t.Location()).Unix()
+}
+
+func nextMonthStart(t time.Time) int64 {
+	return time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, t.Location()).Unix()
 }

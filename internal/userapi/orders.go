@@ -38,7 +38,7 @@ func (a *API) listPlans(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, map[string]any{
 			"id": id, "code": code, "name": name,
-			"monthly_token_limit": monthly, "rpm_limit": rpm,
+			"monthly_token_limit": monthly, "monthly_credit_limit": monthly, "rpm_limit": rpm,
 			"concurrency_limit": conc, "daily_token_limit": daily,
 			"price_per_month": price, "currency": currency,
 		})
@@ -112,15 +112,15 @@ func nullableString(s string) any {
 }
 
 type orderView struct {
-	OrderNo   string  `json:"order_no"`
-	Plan      string  `json:"plan"`
-	Amount    float64 `json:"amount"`
-	Currency  string  `json:"currency"`
-	Status    string  `json:"status"`
-	Channel   string  `json:"channel"`
-	CreatedAt string  `json:"created_at"`
-	PaidAt    string  `json:"paid_at"`
-	PayPayload string `json:"pay_payload,omitempty"`
+	OrderNo    string  `json:"order_no"`
+	Plan       string  `json:"plan"`
+	Amount     float64 `json:"amount"`
+	Currency   string  `json:"currency"`
+	Status     string  `json:"status"`
+	Channel    string  `json:"channel"`
+	CreatedAt  string  `json:"created_at"`
+	PaidAt     string  `json:"paid_at"`
+	PayPayload string  `json:"pay_payload,omitempty"`
 	// credentials_status: available=可领取 / taken=已领取 / missing=未生成，需运营方补发 / pending=未支付
 	CredentialsStatus string `json:"credentials_status"`
 }

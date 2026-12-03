@@ -61,3 +61,7 @@ for file in "${MIGRATIONS[@]}"; do
 done
 
 echo "[migrate] 全部迁移已应用（共 ${#MIGRATIONS[@]} 个文件）"
+
+# 点数制使用新的 Redis 键空间。首次升级时按已计量用量补齐当前周期计数，
+# 避免月中升级后当月额度被重新放开。脚本只初始化缺失键，不覆盖现有计数。
+bash "${DIR}/scripts/sync-credit-counters.sh"

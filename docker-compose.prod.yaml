@@ -17,12 +17,15 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_INITDB_ARGS: "--data-checksums"
+      TZ: UTC
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./migrations/001_mvp.sql:/docker-entrypoint-initdb.d/001_mvp.sql:ro
       - ./migrations/002_console.sql:/docker-entrypoint-initdb.d/002_console.sql:ro
       - ./migrations/003_audit_2fa.sql:/docker-entrypoint-initdb.d/003_audit_2fa.sql:ro
       - ./migrations/004_user_portal.sql:/docker-entrypoint-initdb.d/004_user_portal.sql:ro
+      - ./migrations/005_user_profile.sql:/docker-entrypoint-initdb.d/005_user_profile.sql:ro
+      - ./migrations/006_credits.sql:/docker-entrypoint-initdb.d/006_credits.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 10s
@@ -55,6 +58,7 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
       REDIS_ADDR: redis:6379
       GATEWAY_LISTEN_ADDR: :8080
+      TZ: UTC
     ports:
       - "8080:8080"
     depends_on:

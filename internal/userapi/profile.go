@@ -116,24 +116,35 @@ func (a *API) myPlan(w http.ResponseWriter, r *http.Request) {
 		// 没有订阅记录也要给用户一个可用响应，而不是报错。
 		writeJSON(w, 200, map[string]any{
 			"plan": "未购买", "status": "none", "monthly_token_limit": 0,
-			"month_tokens": 0, "remaining_tokens": 0, "key_count": 0,
+			"monthly_credit_limit": 0, "month_tokens": 0, "remaining_tokens": 0,
+			"month_credits": 0, "remaining_credits": 0, "key_count": 0,
 		})
 		return
 	}
 	var monthTokens int64
+	var monthCredits float64
 	_ = a.pg.QueryRow(ctx, `
-		SELECT COALESCE(SUM(prompt_tokens + completion_tokens),0)::bigint
-		FROM usage_logs WHERE tenant_id=$1 AND created_at >= date_trunc('month', now())`, tenantID).Scan(&monthTokens)
+		SELECT COALESCE(SUM(prompt_tokens + completion_tokens),0)::bigint,
+		       COALESCE(SUM(credits),0)::float8
+		FROM usage_logs WHERE tenant_id=$1 AND created_at >= date_trunc('month', now())`, tenantID).
+		Scan(&monthTokens, &monthCredits)
 	var keyCount int
 	_ = a.pg.QueryRow(ctx, `SELECT COUNT(*)::int FROM api_keys WHERE tenant_id=$1 AND status='active'`, tenantID).Scan(&keyCount)
 	remaining := monthlyLimit - monthTokens
 	if remaining < 0 {
 		remaining = 0
 	}
+	// 点数额度才是真正拦截调用的硬闸；remaining_credits 与 Redis 月度计数同口径。
+	remainingCredits := float64(monthlyLimit) - monthCredits
+	if remainingCredits < 0 {
+		remainingCredits = 0
+	}
 	writeJSON(w, 200, map[string]any{
 		"tenant_id": tenantID, "plan": planName, "plan_code": planCode, "status": status,
 		"monthly_token_limit": monthlyLimit, "month_tokens": monthTokens, "remaining_tokens": remaining,
-		"rpm_limit": rpmLimit, "concurrency_limit": concLimit, "daily_token_limit": dailyLimit,
+		"monthly_credit_limit": monthlyLimit, "month_credits": monthCredits,
+		"remaining_credits": remainingCredits,
+		"rpm_limit":         rpmLimit, "concurrency_limit": concLimit, "daily_token_limit": dailyLimit,
 		"price_per_month": price, "currency": currency, "key_count": keyCount,
 	})
 }

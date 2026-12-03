@@ -17,11 +17,12 @@ var ErrUnauthorized = errors.New("unauthorized")
 const keyPrefix = "sk-wb-"
 
 type Identity struct {
-	KeyID            string `json:"key_id"`
-	TenantID         string `json:"tenant_id"`
-	RpmLimit         int    `json:"rpm"`
-	ConcurrencyLimit int    `json:"conc"`
-	DailyTokenLimit  int64  `json:"daily"`
+	KeyID              string `json:"key_id"`
+	TenantID           string `json:"tenant_id"`
+	RpmLimit           int    `json:"rpm"`
+	ConcurrencyLimit   int    `json:"conc"`
+	DailyTokenLimit    int64  `json:"daily"`   // 语义：每日点数额度
+	MonthlyCreditLimit int64  `json:"monthly"` // 语义：月度点数额度，0 = 不限制
 }
 
 type Authenticator struct {
@@ -42,7 +43,9 @@ func (a *Authenticator) Authenticate(ctx context.Context, header string) (Identi
 	}
 
 	hash := util.HashKey(a.pepper, token)
-	cacheKey := "gw:auth:" + hash
+	// v2：Identity 新增月度点数额度，换前缀让升级前的旧缓存自然失效，
+	// 否则旧缓存反序列化出 monthly=0，月闸会在缓存 TTL 内形同虚设。
+	cacheKey := "gw:auth:v2:" + hash
 	if raw, err := a.store.RDB.Get(ctx, cacheKey).Bytes(); err == nil {
 		var cached Identity
 		if json.Unmarshal(raw, &cached) == nil && cached.KeyID != "" {
@@ -52,11 +55,18 @@ func (a *Authenticator) Authenticate(ctx context.Context, header string) (Identi
 
 	var id Identity
 	var expiresAt *time.Time
+	// 月度点数额度直接来自当前订阅的套餐，实时 JOIN 读取：
+	// 不用改 api_keys 表、不用改支付开通流程，后台调整套餐额度后立即生效（随鉴权缓存 TTL）。
+	// 列名沿用 monthly_token_limit 是历史兼容，语义已是「点数」。
 	err := a.store.PG.QueryRow(ctx, `
-		SELECT id::text, tenant_id::text, rpm_limit, concurrency_limit, daily_token_limit, expires_at
-		FROM api_keys
-		WHERE key_hash = $1 AND status = 'active'
-	`, hash).Scan(&id.KeyID, &id.TenantID, &id.RpmLimit, &id.ConcurrencyLimit, &id.DailyTokenLimit, &expiresAt)
+		SELECT k.id::text, k.tenant_id::text, k.rpm_limit, k.concurrency_limit,
+		       k.daily_token_limit, COALESCE(p.monthly_token_limit, 0)::bigint, k.expires_at
+		FROM api_keys k
+		LEFT JOIN subscriptions s ON s.tenant_id = k.tenant_id AND s.status = 'active'
+		LEFT JOIN plans p ON p.id = s.plan_id
+		WHERE k.key_hash = $1 AND k.status = 'active'
+	`, hash).Scan(&id.KeyID, &id.TenantID, &id.RpmLimit, &id.ConcurrencyLimit,
+		&id.DailyTokenLimit, &id.MonthlyCreditLimit, &expiresAt)
 	if err != nil {
 		// 包括 pgx.ErrNoRows 在内，一律按未授权处理，不泄露 key 是否存在。
 		return Identity{}, fmt.Errorf("%w: %v", ErrUnauthorized, err)

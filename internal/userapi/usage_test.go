@@ -40,3 +40,23 @@ func TestUserUsageQueriesHaveTenantFilter(t *testing.T) {
 		}
 	}
 }
+
+// 费用必须优先用调用时固化的价格快照，且统计里必须有点数，
+// 否则改价会重算历史账单、用户中心也会退回旧的 token 口径。
+func TestUserUsageQueriesUseSnapshotAndCredits(t *testing.T) {
+	for name, q := range map[string]string{
+		"overview": userUsageOverviewSQL,
+		"daily":    userUsageDailySQL,
+		"by_model": userUsageByModelSQL,
+	} {
+		if !strings.Contains(q, "input_price_snapshot") || !strings.Contains(q, "mp.input_price_per_1m") {
+			t.Errorf("%s query must prefer price snapshots with a live-price fallback", name)
+		}
+		if !strings.Contains(q, "u.credits") {
+			t.Errorf("%s query must aggregate credits", name)
+		}
+	}
+	if !strings.Contains(userUsageOverviewSQL, "SUM(credits)") {
+		t.Error("overview must return month_credits for the hard quota display")
+	}
+}

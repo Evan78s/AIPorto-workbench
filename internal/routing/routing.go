@@ -3,6 +3,7 @@ package routing
 import (
 	"context"
 	"errors"
+	"math"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,12 @@ type Candidate struct {
 	KeyID    string
 	PlainKey []byte
 	KeyHint  string
+
+	// 计费三件套随路由缓存一起加载，避免每次请求再查库：
+	// Multiplier 是该真实模型的点数倍率，InputPrice/OutputPrice 是写用量日志时的价格快照。
+	Multiplier  float64
+	InputPrice  float64
+	OutputPrice float64
 }
 
 type upstreamKey struct {
@@ -37,9 +44,12 @@ type upstreamKey struct {
 }
 
 type route struct {
-	provider Provider
-	model    string
-	keys     []upstreamKey
+	provider    Provider
+	model       string
+	keys        []upstreamKey
+	multiplier  float64
+	inputPrice  float64
+	outputPrice float64
 }
 
 type cacheEntry struct {
@@ -94,11 +104,14 @@ func (r *Router) Resolve(ctx context.Context, tenantID, model string) ([]Candida
 				continue
 			}
 			out = append(out, Candidate{
-				Provider: rt.provider,
-				Model:    rt.model,
-				KeyID:    k.id,
-				PlainKey: plain,
-				KeyHint:  k.hint,
+				Provider:    rt.provider,
+				Model:       rt.model,
+				KeyID:       k.id,
+				PlainKey:    plain,
+				KeyHint:     k.hint,
+				Multiplier:  rt.multiplier,
+				InputPrice:  rt.inputPrice,
+				OutputPrice: rt.outputPrice,
 			})
 		}
 	}
@@ -133,6 +146,14 @@ func (r *Router) AvailableModels(ctx context.Context, tenantID string) ([]string
 	return out, nil
 }
 
+// normalizeMultiplier 把非法倍率收敛到基准 1，防止额度被放大或被负数抵扣。
+func normalizeMultiplier(m float64) float64 {
+	if m <= 0 || math.IsNaN(m) || math.IsInf(m, 0) {
+		return 1
+	}
+	return m
+}
+
 func pickByWeight(keys []upstreamKey, tick uint64) int {
 	total := 0
 	for _, k := range keys {
@@ -151,6 +172,24 @@ func pickByWeight(keys []upstreamKey, tick uint64) int {
 	return 0
 }
 
+// routesSQL 同时加载路由与计费三件套（点数倍率 + 输入/输出单价），
+// 随路由缓存刷新，避免每次请求再查库。倍率按真实模型名 r.model 关联；
+// LEFT JOIN 保证没配价格的模型仍可路由，只是倍率按 1、费用按 0。
+const routesSQL = `
+		SELECT r.model_alias, r.priority,
+		       p.id::text, p.code, p.base_url, p.protocol, r.model,
+		       k.id::text, k.encrypted_key, k.key_hint, k.weight,
+		       COALESCE(mp.credit_multiplier, 1)::float8,
+		       COALESCE(mp.input_price_per_1m, 0)::float8,
+		       COALESCE(mp.output_price_per_1m, 0)::float8
+		FROM routing_rules r
+		JOIN upstream_providers p ON p.id = r.provider_id AND p.status = 'active'
+		JOIN upstream_keys k ON k.provider_id = p.id AND k.status = 'active'
+		LEFT JOIN model_pricing mp ON mp.model = r.model
+		WHERE r.enabled = true AND (r.tenant_id IS NULL OR r.tenant_id = $1)
+		ORDER BY (r.tenant_id IS NULL) ASC, r.priority ASC, r.model_alias ASC, k.priority ASC
+	`
+
 func (r *Router) routesFor(ctx context.Context, tenantID string) (map[string][]route, error) {
 	if e, ok := r.cache[tenantID]; ok && time.Since(e.at) < r.ttl {
 		return e.routes, nil
@@ -162,16 +201,7 @@ func (r *Router) routesFor(ctx context.Context, tenantID string) (map[string][]r
 		return e.routes, nil
 	}
 
-	rows, err := r.pg.Query(ctx, `
-		SELECT r.model_alias, r.priority,
-		       p.id::text, p.code, p.base_url, p.protocol, r.model,
-		       k.id::text, k.encrypted_key, k.key_hint, k.weight
-		FROM routing_rules r
-		JOIN upstream_providers p ON p.id = r.provider_id AND p.status = 'active'
-		JOIN upstream_keys k ON k.provider_id = p.id AND k.status = 'active'
-		WHERE r.enabled = true AND (r.tenant_id IS NULL OR r.tenant_id = $1)
-		ORDER BY (r.tenant_id IS NULL) ASC, r.priority ASC, r.model_alias ASC, k.priority ASC
-	`, tenantID)
+	rows, err := r.pg.Query(ctx, routesSQL, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -181,10 +211,14 @@ func (r *Router) routesFor(ctx context.Context, tenantID string) (map[string][]r
 	for rows.Next() {
 		var alias, providerID, code, baseURL, protocol, model, keyID, hint string
 		var priority, weight int
+		var multiplier, inputPrice, outputPrice float64
 		var enc []byte
-		if err := rows.Scan(&alias, &priority, &providerID, &code, &baseURL, &protocol, &model, &keyID, &enc, &hint, &weight); err != nil {
+		if err := rows.Scan(&alias, &priority, &providerID, &code, &baseURL, &protocol, &model,
+			&keyID, &enc, &hint, &weight, &multiplier, &inputPrice, &outputPrice); err != nil {
 			return nil, err
 		}
+		// 倍率异常值兜底：不配价格 / 填 0 或负数时按基准 1 处理，绝不让额度被放大或负数抵扣。
+		multiplier = normalizeMultiplier(multiplier)
 		idx := -1
 		for i := range result[alias] {
 			if result[alias][i].provider.ID == providerID {
@@ -194,8 +228,11 @@ func (r *Router) routesFor(ctx context.Context, tenantID string) (map[string][]r
 		}
 		if idx < 0 {
 			result[alias] = append(result[alias], route{
-				provider: Provider{ID: providerID, Code: code, BaseURL: baseURL, Protocol: protocol},
-				model:    model,
+				provider:    Provider{ID: providerID, Code: code, BaseURL: baseURL, Protocol: protocol},
+				model:       model,
+				multiplier:  multiplier,
+				inputPrice:  inputPrice,
+				outputPrice: outputPrice,
 			})
 			idx = len(result[alias]) - 1
 		}

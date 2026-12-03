@@ -108,8 +108,8 @@ Model:         ${modelAlias}`
     } catch (err) { setActionMsg(err.message) } finally { setBusy('') }
   }
 
-  const limit = Number(plan?.monthly_token_limit || 0)
-  const used = Number(plan?.month_tokens || 0)
+  const limit = Number(plan?.monthly_credit_limit ?? plan?.monthly_token_limit ?? 0)
+  const used = Number(plan?.month_credits ?? plan?.month_tokens ?? 0)
   const pct = limit > 0 ? Math.min(100, Math.round(used / limit * 100)) : 0
   const activeKeys = keys.filter((k) => k.status === 'active')
 
@@ -245,18 +245,18 @@ Model:         ${modelAlias}`
         ) : (
           <>
             <div className="plan-head"><h3>{plan.plan}</h3><span className={`badge ${plan.status === 'active' ? 'ok' : ''}`}>{plan.status === 'active' ? '生效中' : plan.status}</span></div>
-            <div className="usage-row"><span>本月用量</span><strong>{num(used)} / {num(limit)} tokens</strong></div>
+            <div className="usage-row"><span>本月点数</span><strong>{num(used)} / {num(limit)} 点</strong></div>
             <div className="progress"><div className="progress-fill" style={{ width: pct + '%' }} /></div>
-            <div className="usage-row muted"><span>已用 {pct}%</span><span>剩余 {num(plan.remaining_tokens)} tokens</span></div>
+            <div className="usage-row muted"><span>已用 {pct}%</span><span>剩余 {num(plan.remaining_credits ?? plan.remaining_tokens)} 点</span></div>
             <div className="stat-grid">
               <div className="stat"><div className="stat-label">每分钟请求（RPM）</div><div className="stat-value">{num(plan.rpm_limit)}</div></div>
               <div className="stat"><div className="stat-label">并发数</div><div className="stat-value">{num(plan.concurrency_limit)}</div></div>
-              <div className="stat"><div className="stat-label">单日 Token 上限</div><div className="stat-value">{num(plan.daily_token_limit)}</div></div>
+              <div className="stat"><div className="stat-label">单日点数上限</div><div className="stat-value">{num(plan.daily_token_limit)}</div></div>
               <div className="stat"><div className="stat-label">套餐月费</div><div className="stat-value">{plan.currency} {Number(plan.price_per_month || 0).toFixed(2)}</div></div>
             </div>
           </>
         )}
-        <p className="muted" style={{ marginTop: 12 }}>需要更多额度？<Link to="/plans">查看套餐 →</Link></p>
+        <p className="muted" style={{ marginTop: 12 }}>点数 = token × 模型倍率；不同模型单价不同，扣点速度也不同。点数用完后调用会返回 429，次月 1 号重置。需要更多额度？<Link to="/plans">查看套餐 →</Link></p>
       </div>
     </div>
   )

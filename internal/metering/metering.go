@@ -27,6 +27,12 @@ type Record struct {
 	LatencyMS        int
 	TTFTMS           int
 	CreatedAt        time.Time
+
+	// 点数与价格快照：写库时固化，之后调整倍率或价格都不会重算历史账单。
+	Credits     float64
+	Multiplier  float64
+	InputPrice  *float64
+	OutputPrice *float64
 }
 
 type Reporter struct {
@@ -119,14 +125,23 @@ func (r *Reporter) flush(ctx context.Context, rows []Record) {
 		"model_alias", "model_resolved", "endpoint", "stream",
 		"prompt_tokens", "completion_tokens", "status_code",
 		"latency_ms", "ttft_ms", "created_at",
+		"credits", "credit_multiplier_snapshot", "input_price_snapshot", "output_price_snapshot",
 	}
 	_, err := r.pg.CopyFrom(ctx, pgx.Identifier{"usage_logs"}, cols, pgx.CopyFromSlice(len(rows), func(i int) ([]any, error) {
 		x := rows[i]
+		var inPrice, outPrice any
+		if x.InputPrice != nil {
+			inPrice = *x.InputPrice
+		}
+		if x.OutputPrice != nil {
+			outPrice = *x.OutputPrice
+		}
 		return []any{
 			x.RequestID, x.TenantID, x.KeyID, x.ProviderID, x.UpstreamKeyID,
 			x.ModelAlias, x.ModelResolved, x.Endpoint, x.Stream,
 			x.PromptTokens, x.CompletionTokens, x.StatusCode,
 			x.LatencyMS, x.TTFTMS, x.CreatedAt,
+			x.Credits, x.Multiplier, inPrice, outPrice,
 		}, nil
 	}))
 	if err != nil {

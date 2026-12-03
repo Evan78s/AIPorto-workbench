@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -35,15 +36,20 @@ const (
 
 	consoleByModelSQL = `SELECT model_resolved AS label,
 		SUM(prompt_tokens + completion_tokens)::bigint AS tokens,
+		SUM(credits)::float8 AS credits,
 		SUM(cost)::float8 AS cost, COUNT(*)::bigint AS requests
 		FROM v_usage_cost WHERE tenant_id = $1 AND created_at >= $2
 		GROUP BY model_resolved ORDER BY tokens DESC`
 
 	consoleDailySQL = `SELECT to_char(created_at, 'YYYY-MM-DD') AS label,
 		SUM(prompt_tokens + completion_tokens)::bigint AS tokens,
+		SUM(credits)::float8 AS credits,
 		SUM(cost)::float8 AS cost, COUNT(*)::bigint AS requests
 		FROM v_usage_cost WHERE tenant_id = $1 AND created_at >= $2
 		GROUP BY 1 ORDER BY 1`
+
+	consoleMonthCreditsSQL = `SELECT COALESCE(SUM(credits), 0)::float8 FROM v_usage_cost
+		WHERE tenant_id = $1 AND created_at >= date_trunc('month', now())`
 
 	consoleKeysSQL = `SELECT id::text, name, key_prefix, status, rpm_limit, concurrency_limit,
 		daily_token_limit, COALESCE(last_used_at::text, ''), created_at::text
@@ -455,7 +461,8 @@ func (a *API) listPlans(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out = append(out, map[string]any{"id": id, "code": code, "name": name,
-			"monthly_token_limit": monthly, "rpm_limit": rpm, "concurrency_limit": conc,
+			"monthly_token_limit": monthly, "monthly_credit_limit": monthly,
+			"rpm_limit": rpm, "concurrency_limit": conc,
 			"daily_token_limit": daily, "price_per_month": price, "currency": currency})
 	}
 	writeJSON(w, 200, out)
@@ -549,6 +556,7 @@ func (a *API) deletePlan(w http.ResponseWriter, r *http.Request) {
 type aggRow struct {
 	Label    string  `json:"label"`
 	Tokens   int64   `json:"tokens"`
+	Credits  float64 `json:"credits"`
 	Cost     float64 `json:"cost"`
 	Requests int64   `json:"requests"`
 }
@@ -564,7 +572,7 @@ func (a *API) adminUsage(w http.ResponseWriter, r *http.Request) {
 		dimension = "model_resolved"
 	}
 	sql := fmt.Sprintf(`SELECT %s AS label, SUM(prompt_tokens+completion_tokens)::bigint,
-		SUM(cost)::float8, COUNT(*)::bigint FROM v_usage_cost
+		SUM(credits)::float8, SUM(cost)::float8, COUNT(*)::bigint FROM v_usage_cost
 		WHERE created_at >= $1 AND created_at < $2`, dimension)
 	args := []any{from, to}
 	if tid := r.URL.Query().Get("tenant_id"); tid != "" {
@@ -712,25 +720,37 @@ func (a *API) alerts(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) upsertPricing(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Model    string  `json:"model"`
-		Input1M  float64 `json:"input_price_per_1m"`
-		Output1M float64 `json:"output_price_per_1m"`
-		Currency string  `json:"currency"`
+		Model            string  `json:"model"`
+		Input1M          float64 `json:"input_price_per_1m"`
+		Output1M         float64 `json:"output_price_per_1m"`
+		CreditMultiplier float64 `json:"credit_multiplier"`
+		Currency         string  `json:"currency"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.Model == "" {
 		writeJSON(w, 400, map[string]string{"error": "model required"})
+		return
+	}
+	if req.Input1M < 0 || req.Output1M < 0 || math.IsNaN(req.Input1M) || math.IsNaN(req.Output1M) ||
+		math.IsInf(req.Input1M, 0) || math.IsInf(req.Output1M, 0) {
+		writeJSON(w, 400, map[string]string{"error": "prices must be finite non-negative numbers"})
 		return
 	}
 	currency := req.Currency
 	if currency == "" {
 		currency = "CNY"
 	}
+	// 倍率必须为正：0 / 负数 / 未填一律按基准 1，避免额度被放大或被负数抵扣。
+	mult := req.CreditMultiplier
+	if mult <= 0 || math.IsNaN(mult) || math.IsInf(mult, 0) {
+		mult = 1
+	}
 	_, err := a.pg.Exec(r.Context(), `
-		INSERT INTO model_pricing(id, model, input_price_per_1m, output_price_per_1m, currency)
-		VALUES($1,$2,$3,$4,$5)
+		INSERT INTO model_pricing(id, model, input_price_per_1m, output_price_per_1m, credit_multiplier, currency)
+		VALUES($1,$2,$3,$4,$5,$6)
 		ON CONFLICT (model) DO UPDATE SET input_price_per_1m=EXCLUDED.input_price_per_1m,
-		output_price_per_1m=EXCLUDED.output_price_per_1m, currency=EXCLUDED.currency, updated_at=now()
-	`, util.NewID(), req.Model, req.Input1M, req.Output1M, currency)
+		output_price_per_1m=EXCLUDED.output_price_per_1m, credit_multiplier=EXCLUDED.credit_multiplier,
+		currency=EXCLUDED.currency, updated_at=now()
+	`, util.NewID(), req.Model, req.Input1M, req.Output1M, mult, currency)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
@@ -738,26 +758,62 @@ func (a *API) upsertPricing(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"status": "saved"})
 }
 
-// listPricing 列出已配置的模型价格，供后台查看/编辑/删除。
+// blendPrice 是估算用混合单价（输入:输出 = 3:1），只用于折算点数倍率，不参与实际扣费。
+func blendPrice(in, out float64) float64 { return 0.75*in + 0.25*out }
+
+// suggestedMultiplier 以最便宜模型的混合单价为基准 1，折算某模型的建议点数倍率。
+// 任何非正或空的输入都返回 1，保证基准模型永远是 1 且不会出现 0 / 负倍率。
+func suggestedMultiplier(in, out, baseMix float64) float64 {
+	// 负单价、空价格、无基准都退回 1：绝不能算出 <1 的倍率把额度白送出去。
+	if in < 0 || out < 0 || baseMix <= 0 {
+		return 1
+	}
+	mix := blendPrice(in, out)
+	if mix <= 0 {
+		return 1
+	}
+	return math.Round(mix/baseMix*10000) / 10000
+}
+
+// listPricing 列出已配置的模型价格与点数倍率，并给出「建议倍率」：
+// 以当前所有模型里最便宜的混合单价（输入:输出 = 3:1）为基准 1，
+// 其余模型按 自身混合价 / 基准混合价 折算，供运营方一键采用。
 func (a *API) listPricing(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.pg.Query(r.Context(), `
-		SELECT id::text, model, input_price_per_1m::float8, output_price_per_1m::float8, currency
+		SELECT id::text, model, input_price_per_1m::float8, output_price_per_1m::float8,
+		       credit_multiplier::float8, currency
 		FROM model_pricing ORDER BY model`)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
 	defer rows.Close()
-	out := []map[string]any{}
+	type pricingRow struct {
+		id, model, currency string
+		in, out, mult       float64
+	}
+	list := []pricingRow{}
 	for rows.Next() {
-		var id, model, currency string
-		var in, out1m float64
-		if err := rows.Scan(&id, &model, &in, &out1m, &currency); err != nil {
+		var p pricingRow
+		if err := rows.Scan(&p.id, &p.model, &p.in, &p.out, &p.mult, &p.currency); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
-		out = append(out, map[string]any{"id": id, "model": model,
-			"input_price_per_1m": in, "output_price_per_1m": out1m, "currency": currency})
+		list = append(list, p)
+	}
+	baseMix := 0.0
+	for _, p := range list {
+		mix := blendPrice(p.in, p.out)
+		if mix > 0 && (baseMix == 0 || mix < baseMix) {
+			baseMix = mix
+		}
+	}
+	out := []map[string]any{}
+	for _, p := range list {
+		suggested := suggestedMultiplier(p.in, p.out, baseMix)
+		out = append(out, map[string]any{"id": p.id, "model": p.model,
+			"input_price_per_1m": p.in, "output_price_per_1m": p.out,
+			"credit_multiplier": p.mult, "suggested_multiplier": suggested, "currency": p.currency})
 	}
 	writeJSON(w, 200, out)
 }
@@ -849,10 +905,22 @@ func (a *API) consoleOverview(w http.ResponseWriter, r *http.Request) {
 	if remaining < 0 {
 		remaining = 0
 	}
+	// 月度点数直接聚合 v_usage_cost.credits（视图列数与 002 保持一致，不新增视图列）。
+	var monthCredits float64
+	if err := a.pg.QueryRow(r.Context(), consoleMonthCreditsSQL, tid).Scan(&monthCredits); err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	remainingCredits := float64(monthlyLimit) - monthCredits
+	if remainingCredits < 0 {
+		remainingCredits = 0
+	}
 	writeJSON(w, 200, map[string]any{
 		"tenant_id": tid, "plan": planName, "month_tokens": monthTokens,
 		"month_cost": monthCost, "today_tokens": todayTokens, "balance": balance,
 		"monthly_token_limit": monthlyLimit, "remaining_tokens": remaining,
+		"monthly_credit_limit": monthlyLimit, "month_credits": monthCredits,
+		"remaining_credits": remainingCredits,
 	})
 }
 
@@ -1124,7 +1192,7 @@ func (a *API) writeAgg(w http.ResponseWriter, r *http.Request, sql string, args 
 	out := []aggRow{}
 	for rows.Next() {
 		var x aggRow
-		if err := rows.Scan(&x.Label, &x.Tokens, &x.Cost, &x.Requests); err != nil {
+		if err := rows.Scan(&x.Label, &x.Tokens, &x.Credits, &x.Cost, &x.Requests); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}

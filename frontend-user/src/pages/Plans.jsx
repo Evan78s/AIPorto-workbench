@@ -39,7 +39,7 @@ export default function Plans() {
   return (
     <div>
       <h1>选择套餐</h1>
-      <p className="muted">购买后立即开通专属 API Key 与用户中心用量账单，额度按月计算。</p>
+      <p className="muted">购买后立即开通专属 API Key 与用户中心用量账单。额度按「点数」计：基准模型 1 token = 1 点，更贵的模型按倍率扣更多点，用满即止。</p>
       {error && <p className="error" role="alert">{error}</p>}
       {result && result.bank_info && <div className="card notice"><pre>{result.bank_info}</pre></div>}
 
@@ -49,9 +49,9 @@ export default function Plans() {
             <h2>{p.name}</h2>
             <div className="price">¥{Number(p.price_per_month).toFixed(2)}<small>/月</small></div>
             <ul>
-              <li>每月 {Number(p.monthly_token_limit).toLocaleString()} tokens</li>
+              <li>每月 {Number(p.monthly_credit_limit ?? p.monthly_token_limit).toLocaleString()} 点</li>
               <li>{p.rpm_limit} 次/分钟（RPM）</li>
-              <li>并发 {p.concurrency_limit} · 单日 {Number(p.daily_token_limit).toLocaleString()} tokens</li>
+              <li>并发 {p.concurrency_limit} · 单日 {Number(p.daily_token_limit).toLocaleString()} 点</li>
             </ul>
           </div>
         ))}
