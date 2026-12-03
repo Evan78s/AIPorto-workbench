@@ -1,0 +1,416 @@
+# Aiporto 智港｜套餐与模型价格配置手册
+
+> **版本**：v1　**日期**：2026-12-03　**适用代码**：`2bcc047` 及之后
+> **价格核对日期**：2026-12-03
+> **配套文件**：`PRICING-CONFIG.csv`（72 行配置清单）、`PRICING-STRATEGY.md`（完整定价推导与风险分析）
+
+这是一份**照着填就能用**的执行手册，不再重复价格推导。先建套餐，再配模型价格，最后核对路由并验收。
+
+---
+
+## 0. 一页结论
+
+### 三档套餐
+
+| 建议 code | 名称 | 月点数 | 日点数 | RPM | 并发 | 月费 |
+|---|---|---:|---:|---:|---:|---:|
+| `starter` | 入门版 | 5,000,000 | 200,000 | 30 | 2 | **¥50** |
+| `standard` | 标准版 | 30,000,000 | 1,000,000 | 60 | 4 | **¥300** |
+| `pro` | 专业版 | 100,000,000 | 3,500,000 | 120 | 8 | **¥1,000** |
+
+### 模型价格
+
+- 价格表填**上游成本原价**，单位**元 / 百万 token**；利润加在套餐售价里。
+- 倍率公式：`max(1.25 × 输入单价, 输出单价) ÷ 8`。
+- 价格表按**真实模型名**匹配，不是客户看到的 alias。
+- 未配价格的模型不会免费：自动按 `max(20, 全表最大倍率)` 扣点，并按 `倍率 × 8 元/百万 token` 记成本。
+
+---
+
+## 1. 配置前检查
+
+1. 服务器已升级到 `2bcc047` 或之后，并执行过 `migrations/006_credits.sql`。
+2. 后台地址：`https://admin.aiporto.net/admin/plans`。
+3. 上游 Base URL 固定为**中国内地 / 华北 2（北京）**，不要用国际或美国节点。
+4. 网关 `.env` 建议显式写入以下两项（不写也会使用相同默认值）：
+
+   ```dotenv
+   PRICING_FALLBACK_MULTIPLIER=20
+   PRICING_BASE_COST_PER_1M=8
+   ```
+
+   改 `.env` 后需重启网关；`scripts/update.sh` 重建容器时会自动读取。
+
+5. 整理好准备上架的路由：一个真实模型名尽量只绑定一个上游，避免同名跨厂商价差。
+
+---
+
+## 2. 套餐配置
+
+### 2.1 后台操作
+
+1. 登录运营后台，进入 **套餐与价格**。
+2. 在 **新增可售套餐** 表单中，按上面的三档表逐项填写。
+3. 每填一档点一次 **新增套餐**。
+4. 已存在的套餐用列表里的 **编辑** 修改，不要重复新建同一个 code。
+
+### 2.2 字段对照
+
+| 后台字段 | 数据库字段 | 填写说明 |
+|---|---|---|
+| 套餐 code | `code` | 唯一编号，建议 `starter` / `standard` / `pro`；只能用英文小写、数字和连字符 |
+| 套餐名称 | `name` | 用户在购买页看到的名称 |
+| 每月点数额度 | `monthly_token_limit` | 列名保留 `token`，语义已是**点数**；必须 > 0 |
+| RPM | `rpm_limit` | 每分钟请求数上限 |
+| 并发数 | `concurrency_limit` | 同时进行的请求上限，流式请求也占用 |
+| 每日点数额度 | `daily_token_limit` | 必须 > 0；防止一天耗尽月额度 |
+| 月费（元） | `price_per_month` | 必须 > 0 才会显示在购买页；币种默认 CNY |
+
+### 2.3 注意事项
+
+- **额度填 0 等于不限制**，这是 Lua 的设计，不是“额度为 0”。新套餐务必填正数。
+- 日点数用尽：次日 0 点恢复；月点数用尽：次月 1 号恢复。项目按 **UTC** 计算周期。
+- 用尽后网关返回 `429`，不会放行，也不会额外扣钱。
+- 套餐 `code` 是订阅关联键，**已有人在用的套餐不要改 code**。
+- 如果已经有存量订阅，涨价建议新建套餐 code，老用户到期后再迁移，不要原地改价。
+
+---
+
+## 3. 模型价格配置
+
+### 3.1 六条填写规则
+
+1. **填成本原价，不要先加价**：溢价体现在套餐售价；价格表加价会让成本账单失真。
+2. **单位是元 / 百万 token**：不是每千 token。
+3. **取最坏情况**：阶梯计价取网关允许的最高档；峰谷取忙时 / 高峰；缓存取未命中价；思考模式取含思维链的输出贵列。
+4. **模型名填真实模型名**：必须与 `routing_rules.model`（`usage_logs.model_resolved`）完全一致。例：alias 是 `gpt-4o`、真实模型是 `qwen3.8-max`，价格表要填 `qwen3.8-max`。
+5. **倍率按公式填**：`max(1.25 × 输入单价, 输出单价) ÷ 8`，保留 4～6 位小数。`1.25` 用于覆盖显式缓存创建按输入价 125% 计费的情况。
+6. **方舟 Medium 行仅作测算**：不要导入生产，详见 §3.3。
+
+### 3.2 生产优先核心模型表
+
+以下是建议优先上架的 19 个模型。价格单位：元 / 百万 token。
+
+| 真实模型名 | 输入价 | 输出价 | 点数倍率 | 取价依据 |
+|---|---:|---:|---:|---|
+| `deepseek-flash` | 2.00 | 8.00 | **1.0000** | 官方高峰/缓存未命中 |
+| `deepseek-v4-pro` | 12.00 | 27.00 | **3.3750** | 官方高峰 9/27 与百炼 12/24 就高 |
+| `qwen4-max` | 10.00 | 30.00 | **3.7500** | 0<Token≤1M 原价 |
+| `qwen3.8-max` | 12.00 | 36.00 | **4.5000** | 0<Token≤1M 原价 |
+| `qwen3.7-plus` | 6.00 | 24.00 | **3.0000** | 256K<Token≤1M 最高档/原价 |
+| `qwen3.6-plus` | 8.00 | 48.00 | **6.0000** | 256K<Token≤1M 最高档 |
+| `qwen-plus` | 4.80 | 64.00 | **8.0000** | 256K<Token≤1M 最高档/思考模式输出 |
+| `qwen3.8-flash` | 0.80 | 2.70 | **0.3375** | 0<Token≤1M 原价 |
+| `qwen3.7-flash` | 1.20 | 4.80 | **0.6000** | 256K<Token≤1M 最高档 |
+| `qwen-flash` | 1.20 | 12.00 | **1.5000** | 256K<Token≤1M 最高档 |
+| `qwen-long` | 0.50 | 2.00 | **0.2500** | 无阶梯 |
+| `qwen3-coder-flash` | 5.00 | 25.00 | **3.1250** | 256K<Token≤1M 最高档 |
+| `deepseek-v4.1-flash` | 2.00 | 8.00 | **1.0000** | 百炼忙时；与方舟同名，取百炼价 |
+| `deepseek-v4-pro-0813` | 9.00 | 27.00 | **3.3750** | 百炼忙时 |
+| `kimi-k3.1-pro` | 13.00 | 68.00 | **8.5000** | 百炼；与方舟同名，取百炼价 |
+| `kimi-k2.7-code` | 6.50 | 27.00 | **3.3750** | 百炼 |
+| `glm-5.3` | 8.00 | 28.00 | **3.5000** | 百炼；与方舟同名，取百炼价 |
+| `glm-5.2` | 8.00 | 28.00 | **3.5000** | 百炼 |
+| `MiniMax-M2.5` | 2.10 | 8.40 | **1.0500** | 百炼 |
+
+### 3.3 方舟 Medium 仅测算行（不要导入生产）
+
+方舟 Agent Plan 官方明确文本生成模型不可用于 API 调用，且有共享限流。以下 8 行只用于内部测算，**不是生产配置**：
+
+| 真实模型名 | 输入价 | 输出价 | 点数倍率 |
+|---|---:|---:|---:|
+| `doubao-seed-2.0-mini` | 0.05 | 0.05 | 0.0078 |
+| `doubao-seed-2.1-lite` | 0.10 | 0.10 | 0.0156 |
+| `deepseek-v4-flash` | 0.10 | 0.10 | 0.0156 |
+| `deepseek-v4.1-flash-economy` | 0.20 | 0.20 | 0.0312 |
+| `doubao-seed-2.1-pro` | 0.50 | 0.50 | 0.0781 |
+| `doubao-seed-evolving` | 0.50 | 0.50 | 0.0781 |
+| `glm-5.4` | 0.72 | 0.72 | 0.1125 |
+| `kimi-k2.8-preview` | 0.96 | 0.96 | 0.1500 |
+
+### 3.4 全量 CSV 与排除项
+
+`PRICING-CONFIG.csv` 共 **72 行**，列含义：
+
+| 列 | 用途 |
+|---|---|
+| `model` | 后台「真实模型名」 |
+| `input_price_per_1m` | 输入单价 |
+| `output_price_per_1m` | 输出单价 |
+| `credit_multiplier` | **本方案采用的点数倍率** |
+| `credit_multiplier_plan_a` | 备选方案 A，不使用 |
+| `currency` | 币种，CNY |
+| `group` | 来源分组；含「仅测算」的行默认跳过 |
+| `price_basis` | 取价依据，便于复核 |
+
+默认批量导入会跳过：
+
+- 8 行方舟 Medium 仅测算模型；
+- `qwen-deep-research`（54 / 163，倍率 20.375，单价过高，建议不上架）。
+
+因此默认导入 **63 行生产价格**。价格行只用于计费，**不会自动创建路由**；没在路由里放行的模型，客户仍然调不通。
+
+### 3.5 同名模型冲突（必须按就高值）
+
+| 模型名 | 方舟 Medium | 百炼 / 官方 | 本方案采用 |
+|---|---|---|---|
+| `deepseek-v4.1-flash` | 0.15 / 0.15 | 百炼 2 / 8 | **2 / 8** |
+| `kimi-k3.1-pro` | 0.70 / 0.70 | 百炼 13 / 68 | **13 / 68** |
+| `glm-5.3` | 0.90 / 0.90 | 百炼 8 / 28 | **8 / 28** |
+| `deepseek-v4-pro` | 1.10 / 1.10 | 官方 9 / 27、百炼 12 / 24 | **12 / 27** |
+
+原则：**一个真实模型名只绑一个上游**；如果必须多上游，按最贵上游的输入、输出分别取最大值。
+
+---
+
+## 4. 三种配置方式
+
+### 方式一：后台手工填写（适合少量模型）
+
+1. 进入 **套餐与价格 → 模型价格与点数倍率**。
+2. 填真实模型名、输入价、输出价、点数倍率、币种 `CNY`。
+3. 点 **保存价格**。
+4. 倍率可以留空，后端会自动按兜底倍率保存；但建议按公式填，避免误用 20 倍。
+
+### 方式二：先填价格，再一键采用建议倍率（推荐）
+
+1. 先录入所有模型的**输入价和输出价**，倍率可先留空。
+2. 点 **一键采用全部建议倍率**。
+3. 系统按 `max(1.25 × 输入价, 输出价) ÷ 8` 重算，结果与 CSV 的 `credit_multiplier` 列一致。
+
+> v3 起已修复旧算法，可以安全一键采用。旧版「按全表最便宜 3:1 混合价折算」的算法已移除。
+
+### 方式三：CSV 批量导入（适合一次初始化）
+
+把下面脚本保存为 `import_pricing.py`，与 `PRICING-CONFIG.csv` 放在同一目录。
+
+```python
+#!/usr/bin/env python3
+import csv
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+BASE = os.environ.get("ADMIN_BASE", "https://admin.aiporto.net").rstrip("/")
+COOKIE = os.environ.get("ADMIN_COOKIE", "")
+CSV_PATH = os.environ.get("PRICING_CSV", "PRICING-CONFIG.csv")
+DRY_RUN = os.environ.get("DRY_RUN") == "1"
+INCLUDE_ARK = os.environ.get("INCLUDE_ARK_MEDIUM") == "1"
+SKIP = {
+    x.strip()
+    for x in os.environ.get("SKIP_MODELS", "qwen-deep-research").split(",")
+    if x.strip()
+}
+
+if not COOKIE and not DRY_RUN:
+    sys.exit("请先设置 ADMIN_COOKIE（登录后台后的会话 Cookie）")
+
+ok = skipped = failed = 0
+with open(CSV_PATH, encoding="utf-8-sig", newline="") as f:
+    for row in csv.DictReader(f):
+        model = row["model"].strip()
+        if not model:
+            continue
+        if model in SKIP:
+            print(f"SKIP {model} (SKIP_MODELS)")
+            skipped += 1
+            continue
+        if not INCLUDE_ARK and "仅测算" in row.get("group", ""):
+            print(f"SKIP {model} (方舟 Medium 仅测算)")
+            skipped += 1
+            continue
+
+        body = json.dumps({
+            "model": model,
+            "input_price_per_1m": float(row["input_price_per_1m"]),
+            "output_price_per_1m": float(row["output_price_per_1m"]),
+            "credit_multiplier": float(row["credit_multiplier"]),
+            "currency": row.get("currency") or "CNY",
+        }).encode("utf-8")
+
+        if DRY_RUN:
+            print(f"DRY  {model}  in={row['input_price_per_1m']} "
+                  f"out={row['output_price_per_1m']} m={row['credit_multiplier']}")
+            ok += 1
+            continue
+
+        req = urllib.request.Request(
+            BASE + "/api/admin/pricing",
+            data=body,
+            method="PUT",
+            headers={"Content-Type": "application/json", "Cookie": COOKIE},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                print(f"OK   {model}  HTTP {resp.status}")
+                ok += 1
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", "ignore")[:200]
+            print(f"FAIL {model}  HTTP {e.code} {detail}")
+            if e.code in (401, 403):
+                sys.exit("会话失效或无权限，请重新登录并更新 ADMIN_COOKIE")
+            failed += 1
+        except Exception as e:
+            print(f"FAIL {model}  {e}")
+            failed += 1
+
+print(f"\n完成：成功 {ok}，跳过 {skipped}，失败 {failed}")
+sys.exit(1 if failed else 0)
+```
+
+运行：
+
+```bash
+cd /www/docker/aiporto
+
+# 1. 预演：只打印将导入哪些行，不写后台
+DRY_RUN=1 python3 import_pricing.py
+
+# 2. 正式导入：先设置管理员会话 Cookie
+export ADMIN_COOKIE='这里粘贴会话Cookie'
+python3 import_pricing.py
+```
+
+Cookie 获取：登录后台后打开浏览器开发者工具 → **Application → Cookies → admin.aiporto.net**，复制会话 Cookie 的 `名称=值`；也可在 Network 面板任意 `/api/admin/...` 请求的 Request Headers 中复制整段 `Cookie`。
+
+如确需临时导入方舟测算行，可显式设置 `INCLUDE_ARK_MEDIUM=1`；**生产环境不建议**。
+
+---
+
+## 5. 路由核对与自检 SQL
+
+### 5.1 匹配原则
+
+- 价格表按 `routing_rules.model`（真实模型名）关联，不是 alias。
+- 客户请求 alias → 路由解析出真实模型 → 用真实模型匹配价格与倍率。
+- 未在路由里放行的模型返回 404，客户乱填模型名调不通。
+- 路由已放行但价格表漏配：走兜底倍率，不免费，但扣点很贵。
+
+### 5.2 事前自检
+
+**① 列出未配价格的启用路由（应尽量为空）**
+
+```sql
+SELECT r.model_alias, r.model AS real_model, p.code AS provider,
+       CASE WHEN mp.model IS NULL THEN '未配价格（走兜底）' ELSE 'OK' END AS status
+FROM routing_rules r
+JOIN upstream_providers p ON p.id = r.provider_id
+LEFT JOIN model_pricing mp ON mp.model = r.model
+WHERE r.enabled = true
+ORDER BY (mp.model IS NULL) DESC, r.model_alias;
+```
+
+**② 检查非法价格 / 倍率（应为空）**
+
+```sql
+SELECT model, input_price_per_1m, output_price_per_1m, credit_multiplier
+FROM model_pricing
+WHERE credit_multiplier <= 0
+   OR input_price_per_1m < 0
+   OR output_price_per_1m < 0
+ORDER BY model;
+```
+
+**③ 检查套餐额度（月/日点数必须 > 0）**
+
+```sql
+SELECT code, name, monthly_token_limit, daily_token_limit, price_per_month
+FROM plans
+WHERE monthly_token_limit <= 0 OR daily_token_limit <= 0
+ORDER BY code;
+```
+
+**④ 查看默认口径的兜底值（以后台实际显示为准）**
+
+```sql
+SELECT GREATEST(20, COALESCE(MAX(credit_multiplier), 0)) AS effective_fallback_multiplier,
+       GREATEST(20, COALESCE(MAX(credit_multiplier), 0)) * 8 AS fallback_price_per_1m
+FROM model_pricing;
+```
+
+### 5.3 生效时间
+
+- 模型价格 / 倍率：路由缓存 `ROUTE_CACHE_TTL`，默认 **5 秒**。
+- 套餐额度：鉴权缓存 `AUTH_CACHE_TTL`，默认 **60 秒**。
+- `.env` 兜底参数：进程启动时读取，必须**重启网关**。
+
+---
+
+## 6. 配置后验收
+
+### 6.1 灰度请求
+
+用测试 Key 分别发送：
+
+1. 短问答；
+2. 长上下文请求；
+3. 思考模式请求。
+
+然后查最近用量：
+
+```sql
+SELECT model_resolved, prompt_tokens, completion_tokens, credits,
+       credit_multiplier_snapshot, input_price_snapshot,
+       output_price_snapshot, status_code
+FROM usage_logs
+WHERE created_at > now() - interval '10 minutes'
+ORDER BY created_at DESC
+LIMIT 20;
+```
+
+核对：
+
+- `credits = (prompt_tokens + completion_tokens) × credit_multiplier_snapshot`；
+- 三个快照与价格表当前值一致；
+- 不同模型扣点速度符合倍率；
+- 请求失败不计量、不扣点（或按既有失败规则回滚）。
+
+### 6.2 额度硬闸
+
+把测试租户日点数临时调到很小，发请求直到返回：
+
+```text
+429 quota exceeded: daily_credits
+```
+
+确认不会放行；恢复额度后等鉴权缓存过期再测。月点数同理。
+
+---
+
+## 7. 兜底与调价纪律
+
+### 7.1 兜底规则
+
+- 未配价格 / 倍率 ≤ 0：按 `max(20, 全表最大倍率)` 扣点。
+- 成本快照：`生效倍率 × 8 元/百万 token`。
+- 后台「套餐与价格」会显示当前生效兜底值。
+- 兜底偏贵：500 万点约只够 25 万 token，漏配模型应尽快补价格。
+
+### 7.2 调价纪律
+
+- **改价格**：只影响新调用；历史账单使用调用时快照，不会重算。
+- **改倍率**：会立刻改变新请求的扣点速度，必须提前公告。
+- **改套餐**：已订阅用户谨慎；涨价建议新套餐 code。
+- **上游涨价 / 换上游**：先更新价格，再重算倍率，必要时调整套餐售价。
+- 倍率原则上只增不减；确需下调，先用测试租户观察 7 天。
+
+---
+
+## 8. 最终验收清单
+
+- [ ] 服务器版本 ≥ `2bcc047`
+- [ ] 三档套餐已创建，月/日点数均 > 0
+- [ ] 套餐月费为 ¥50 / ¥300 / ¥1,000
+- [ ] 所有启用路由的真实模型都有价格行
+- [ ] 方舟 Medium 8 行测算数据未导入生产
+- [ ] `qwen-deep-research` 未上架
+- [ ] 同名模型冲突已按就高值处理
+- [ ] 后台显示兜底倍率（默认 20，导入更高倍率后会抬升）
+- [ ] 测试 Key 的 `usage_logs` 点数与快照正确
+- [ ] 额度用尽返回 429，周期重置后恢复
+
+---
+
+**理论依据与完整价格来源**见 `PRICING-STRATEGY.md`。本手册中的价格基于 2026-12-03 官网核对结果；上游调价后应按同一口径重新计算。

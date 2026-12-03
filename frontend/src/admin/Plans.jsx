@@ -124,7 +124,7 @@ export default function Plans() {
       <div className="notice" style={{ marginBottom: 16 }}>
         <strong>点数制说明：</strong>套餐额度单位是「点数」，不是原始 token。
         每次调用扣点 =（输入 + 输出 token）× 该模型的<strong>点数倍率</strong>；
-        便宜模型倍率为 1，贵模型（如 deepseek-v4-pro ≈ 3.86）消耗更快。
+        以 deepseek-flash 为基准（倍率 1.0000）；更便宜的模型低于 1，更贵的模型高于 1（如 deepseek-v4-pro = 3.3750），消耗更快。
         月度点数用尽会由网关直接返回 429，不再只展示不拦，因此多厂商不同价也不会亏。
       </div>
       <div className="card">
