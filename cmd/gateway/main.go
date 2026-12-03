@@ -40,7 +40,10 @@ func main() {
 
 	authn := auth.New(st, cfg.KeyPepper, cfg.AuthCacheTTL)
 	limiter := quota.New(st.RDB)
-	router := routing.New(st.PG, cfg.MasterKey, cfg.RouteCacheTTL)
+	router := routing.New(st.PG, cfg.MasterKey, cfg.RouteCacheTTL,
+		cfg.PricingFallbackMultiplier, cfg.PricingBaseCostPer1M)
+	log.Printf("pricing fallback: multiplier>=%.4g, cost base %.4g yuan/million credits",
+		cfg.PricingFallbackMultiplier, cfg.PricingBaseCostPer1M)
 
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,

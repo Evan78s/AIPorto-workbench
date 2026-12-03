@@ -8,12 +8,14 @@
 BEGIN;
 
 -- ---------- 1. 模型点数倍率 ----------
--- 倍率 = 该模型每 1 个 token 折算多少点。基准模型填 1（建议 deepseek-flash），
--- 更贵的模型按「混合单价 ÷ 基准混合单价」填（如 deepseek-v4-pro ≈ 3.86）。
+-- 倍率 = 该模型每 1 个 token 折算多少点，公式 m = max(1.25 × 输入单价, 输出单价) ÷ 8
+-- （8 = 每点成本上界，见 PRICING-STRATEGY.md）；基准模型 deepseek-flash = 1。
+-- 未在本表配价格的模型由网关按兜底倍率计费（默认 20 起，见 .env 的
+-- PRICING_FALLBACK_MULTIPLIER），不再按 1 倍 / 成本 0 处理。
 ALTER TABLE model_pricing
     ADD COLUMN IF NOT EXISTS credit_multiplier NUMERIC(12,6) NOT NULL DEFAULT 1;
 COMMENT ON COLUMN model_pricing.credit_multiplier IS
-    '点数倍率：该模型每 1 token 消耗的点数；基准模型为 1，未配置价格的模型按 1 计。';
+    '点数倍率：该模型每 1 token 消耗的点数；未配置价格的模型由网关按 PRICING_FALLBACK_MULTIPLIER 兜底，不再按 1 计。';
 
 -- ---------- 2. 用量记录：点数 + 价格快照 ----------
 -- credits 在写库时由网关按「实际 token × 当时倍率」固化，不再随倍率调整而重算。

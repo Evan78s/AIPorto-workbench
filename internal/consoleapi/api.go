@@ -128,6 +128,7 @@ func (a *API) Mount(r chi.Router, extra ...func(chi.Router)) {
 			r.Put("/plans/{id}", a.updatePlan)
 			r.Delete("/plans/{id}", a.deletePlan)
 			r.Get("/pricing", a.listPricing)
+			r.Get("/pricing-fallback", a.pricingFallback)
 			r.Delete("/pricing/{id}", a.deletePricing)
 			r.Get("/payment/status", a.paymentStatus)
 			r.Get("/system/version", a.systemVersion)
@@ -739,11 +740,9 @@ func (a *API) upsertPricing(w http.ResponseWriter, r *http.Request) {
 	if currency == "" {
 		currency = "CNY"
 	}
-	// 倍率必须为正：0 / 负数 / 未填一律按基准 1，避免额度被放大或被负数抵扣。
-	mult := req.CreditMultiplier
-	if mult <= 0 || math.IsNaN(mult) || math.IsInf(mult, 0) {
-		mult = 1
-	}
+	// 倍率必须为有限正数。留空 / 0 / 负数一律收敛到「兜底倍率」而不是基准 1：
+	// 按 1 倍保存会让该模型以最低价扣点，在真实成本未知的情况下最容易亏。
+	mult := normalizeRequestedMultiplier(req.CreditMultiplier, a.cfg.PricingFallbackMultiplier)
 	_, err := a.pg.Exec(r.Context(), `
 		INSERT INTO model_pricing(id, model, input_price_per_1m, output_price_per_1m, credit_multiplier, currency)
 		VALUES($1,$2,$3,$4,$5,$6)
@@ -758,26 +757,78 @@ func (a *API) upsertPricing(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"status": "saved"})
 }
 
-// blendPrice 是估算用混合单价（输入:输出 = 3:1），只用于折算点数倍率，不参与实际扣费。
-func blendPrice(in, out float64) float64 { return 0.75*in + 0.25*out }
+// pricingFallbackMaxSQL 供后台展示生效兜底倍率；COALESCE 保证空价格表时返回 0。
+const pricingFallbackMaxSQL = `SELECT COALESCE(MAX(credit_multiplier)::float8, 0) FROM model_pricing`
 
-// suggestedMultiplier 以最便宜模型的混合单价为基准 1，折算某模型的建议点数倍率。
-// 任何非正或空的输入都返回 1，保证基准模型永远是 1 且不会出现 0 / 负倍率。
-func suggestedMultiplier(in, out, baseMix float64) float64 {
-	// 负单价、空价格、无基准都退回 1：绝不能算出 <1 的倍率把额度白送出去。
-	if in < 0 || out < 0 || baseMix <= 0 {
-		return 1
+// effectiveFallbackMultiplier 与 routing.routesSQL 里的 GREATEST 口径一致：
+// 生效兜底 = max(配置下限, 价格表当前最大倍率)，上架更贵模型时自动抬升。
+func effectiveFallbackMultiplier(configured, maxConfigured float64) float64 {
+	if configured <= 0 || math.IsNaN(configured) || math.IsInf(configured, 0) {
+		configured = 20 // config.Load 已校验；此处防御零值 Config
 	}
-	mix := blendPrice(in, out)
-	if mix <= 0 {
-		return 1
+	if maxConfigured < 0 || math.IsNaN(maxConfigured) || math.IsInf(maxConfigured, 0) {
+		maxConfigured = 0
 	}
-	return math.Round(mix/baseMix*10000) / 10000
+	return math.Max(configured, maxConfigured)
 }
 
-// listPricing 列出已配置的模型价格与点数倍率，并给出「建议倍率」：
-// 以当前所有模型里最便宜的混合单价（输入:输出 = 3:1）为基准 1，
-// 其余模型按 自身混合价 / 基准混合价 折算，供运营方一键采用。
+// normalizeRequestedMultiplier 把后台提交的非法倍率收敛到兜底倍率。
+// 抽成纯函数便于单测：绝不返回 1 或 0，那等于给该模型开低价白名单。
+func normalizeRequestedMultiplier(m, configured float64) float64 {
+	if m <= 0 || math.IsNaN(m) || math.IsInf(m, 0) {
+		return effectiveFallbackMultiplier(configured, 0)
+	}
+	return m
+}
+
+// suggestedMultiplier 按定价方案的「最坏单 token 成本」口径折算建议倍率：
+//
+//	W = max(1.25 × 输入价, 输出价)   // 1.25 覆盖显式缓存创建按输入价 125% 计费
+//	m = W ÷ baseCost                 // baseCost 固定为每点成本上界（默认 8 元/百万点）
+//
+// 旧的「3:1 混合价 ÷ 全表最便宜混合价」在高输出占比的 Agent 请求下会亏本，
+// 且基准随价格表浮动，加入低价模型后会把全表倍率整体重算。此处改为固定基准，
+// 与 PRICING-CONFIG.csv 的 m_B 列完全一致，可安全用于「一键采用」。
+// 价格为空 / 非正 / 非有限时返回兜底倍率，绝不给出偏低的倍率。
+func suggestedMultiplier(in, out, baseCost, fallback float64) float64 {
+	if fallback <= 0 || math.IsNaN(fallback) || math.IsInf(fallback, 0) {
+		fallback = 20
+	}
+	if in < 0 || out < 0 || baseCost <= 0 ||
+		math.IsNaN(in) || math.IsNaN(out) || math.IsNaN(baseCost) ||
+		math.IsInf(in, 0) || math.IsInf(out, 0) || math.IsInf(baseCost, 0) {
+		return fallback
+	}
+	w := math.Max(1.25*in, out)
+	if w <= 0 || math.IsInf(w, 0) {
+		return fallback
+	}
+	return math.Round(w/baseCost*10000) / 10000
+}
+
+// pricingFallback 让后台直接看到当前生效的兜底倍率与记账成本，
+// 避免「以为配了价格、其实漏配」而不自知。
+func (a *API) pricingFallback(w http.ResponseWriter, r *http.Request) {
+	var maxMult float64
+	if err := a.pg.QueryRow(r.Context(), pricingFallbackMaxSQL).Scan(&maxMult); err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	effective := effectiveFallbackMultiplier(a.cfg.PricingFallbackMultiplier, maxMult)
+	base := a.cfg.PricingBaseCostPer1M
+	if base <= 0 || math.IsNaN(base) || math.IsInf(base, 0) {
+		base = 8
+	}
+	writeJSON(w, 200, map[string]any{
+		"effective_multiplier":      effective,
+		"configured_minimum":        a.cfg.PricingFallbackMultiplier,
+		"max_configured_multiplier": maxMult,
+		"base_cost_per_1m":          base,
+		"fallback_price_per_1m":     effective * base,
+	})
+}
+
+// listPricing 列出已配置的模型价格与点数倍率，并按固定基准给出「建议倍率」。
 func (a *API) listPricing(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.pg.Query(r.Context(), `
 		SELECT id::text, model, input_price_per_1m::float8, output_price_per_1m::float8,
@@ -801,16 +852,20 @@ func (a *API) listPricing(w http.ResponseWriter, r *http.Request) {
 		}
 		list = append(list, p)
 	}
-	baseMix := 0.0
+	maxMult := 0.0
 	for _, p := range list {
-		mix := blendPrice(p.in, p.out)
-		if mix > 0 && (baseMix == 0 || mix < baseMix) {
-			baseMix = mix
+		if p.mult > maxMult {
+			maxMult = p.mult
 		}
 	}
+	baseCost := a.cfg.PricingBaseCostPer1M
+	if baseCost <= 0 || math.IsNaN(baseCost) || math.IsInf(baseCost, 0) {
+		baseCost = 8
+	}
+	fallback := effectiveFallbackMultiplier(a.cfg.PricingFallbackMultiplier, maxMult)
 	out := []map[string]any{}
 	for _, p := range list {
-		suggested := suggestedMultiplier(p.in, p.out, baseMix)
+		suggested := suggestedMultiplier(p.in, p.out, baseCost, fallback)
 		out = append(out, map[string]any{"id": p.id, "model": p.model,
 			"input_price_per_1m": p.in, "output_price_per_1m": p.out,
 			"credit_multiplier": p.mult, "suggested_multiplier": suggested, "currency": p.currency})

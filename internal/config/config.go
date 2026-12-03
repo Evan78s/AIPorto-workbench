@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/base64"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -15,6 +16,19 @@ import (
 // 会先思考很久才返回响应头，15s 会被 http.Transport 判为超时并返回 502 upstream unavailable。
 // 流式请求上游会立刻返回响应头，不受此限制。可在 .env 用 UPSTREAM_HEADER_TIMEOUT 覆盖。
 const defaultUpstreamHeaderTimeout = 120 * time.Second
+
+const (
+	// defaultPricingBaseCostPer1M 是「每 1 点允许的上游成本上界」，单位元/百万点。
+	// 定价方案用它把最坏单 token 成本 W 折算成倍率：m = W / 8；
+	// 套餐售价按 8 ÷ (1 - 20%) = 10 元/百万点定价。见 PRICING-STRATEGY.md。
+	defaultPricingBaseCostPer1M = 8.0
+
+	// defaultPricingFallbackMultiplier 是「未在 model_pricing 配价格的模型」的兜底倍率。
+	// 20 对应 W = 160 元/百万 token，已高于 PRICING-CONFIG.csv 中除
+	// qwen-deep-research(20.375，建议不上架) 外所有模型；运行时还会用
+	// GREATEST(该值, 全表最大倍率) 自动抬升，新增更贵模型也不会漏防。
+	defaultPricingFallbackMultiplier = 20.0
+)
 
 type Config struct {
 	ListenAddr            string
@@ -34,6 +48,12 @@ type Config struct {
 	AdminPassword         string
 	AdminTOTPSecret       string
 	AlertLowBalance       float64
+
+	// 点数制兜底：未配置 model_pricing 的模型按 FallbackMultiplier 扣点，
+	// 并按「生效倍率 × BaseCostPer1M」写入成本快照，保证账单不虚高盈利。
+	// BaseCostPer1M 同时是后台「建议倍率」的固定基准，取代旧的「全表最便宜混合价」。
+	PricingFallbackMultiplier float64
+	PricingBaseCostPer1M      float64
 
 	// B 方案：用户端。
 	// UserPortalURL 是用户站点的公网地址（如 https://www.aiporto.net），用于生成回跳链接。
@@ -87,6 +107,9 @@ func Load() (Config, error) {
 		AdminTOTPSecret:       os.Getenv("ADMIN_TOTP_SECRET"),
 		AlertLowBalance:       envFloat("ALERT_LOW_BALANCE_THRESHOLD", 100),
 
+		PricingFallbackMultiplier: envFloat("PRICING_FALLBACK_MULTIPLIER", defaultPricingFallbackMultiplier),
+		PricingBaseCostPer1M:      envFloat("PRICING_BASE_COST_PER_1M", defaultPricingBaseCostPer1M),
+
 		UserPortalURL: strings.TrimRight(os.Getenv("USER_PORTAL_URL"), "/"),
 		PublicBaseURL: strings.TrimRight(os.Getenv("PUBLIC_BASE_URL"), "/"),
 
@@ -114,6 +137,16 @@ func Load() (Config, error) {
 	}
 	if c.MeteringBatchSize < 1 {
 		return c, fmt.Errorf("METERING_BATCH_SIZE must be positive")
+	}
+	// 兜底倍率与基准成本必须是有限正数：0 / 负数会让未配价格的模型白送额度，
+	// NaN / Inf 会污染全部点数计算；上限防止误填一个大到无意义的数。
+	if c.PricingFallbackMultiplier <= 0 || math.IsNaN(c.PricingFallbackMultiplier) ||
+		math.IsInf(c.PricingFallbackMultiplier, 0) || c.PricingFallbackMultiplier > 1000 {
+		return c, fmt.Errorf("PRICING_FALLBACK_MULTIPLIER must be a finite number in (0, 1000]")
+	}
+	if c.PricingBaseCostPer1M <= 0 || math.IsNaN(c.PricingBaseCostPer1M) ||
+		math.IsInf(c.PricingBaseCostPer1M, 0) || c.PricingBaseCostPer1M > 1000 {
+		return c, fmt.Errorf("PRICING_BASE_COST_PER_1M must be a finite number in (0, 1000]")
 	}
 
 	var err error

@@ -15,6 +15,13 @@ import (
 
 var ErrNoRoute = errors.New("no route for model")
 
+// 与 config 包默认值保持一致；routing 包独立做一层防御，
+// 避免调用方传入 0 / 负数时把兜底退化成「不扣点」。
+const (
+	defaultFallbackMultiplier = 20.0
+	defaultBaseCostPer1M      = 8.0
+)
+
 type Provider struct {
 	ID       string
 	Code     string
@@ -62,17 +69,30 @@ type Router struct {
 	masterKey []byte
 	ttl       time.Duration
 
+	// 未在 model_pricing 配价格的模型，按 max(fallbackMultiplier, 全表最大倍率) 扣点，
+	// 成本快照按「生效倍率 × baseCostPer1M」写入：既不免费，账单也不会虚高盈利。
+	fallbackMultiplier float64
+	baseCostPer1M      float64
+
 	mu       sync.Mutex
 	cache    map[string]cacheEntry
 	counters sync.Map // string -> *atomic.Uint64
 }
 
-func New(pg *pgxpool.Pool, masterKey []byte, ttl time.Duration) *Router {
+func New(pg *pgxpool.Pool, masterKey []byte, ttl time.Duration, fallbackMultiplier, baseCostPer1M float64) *Router {
+	if fallbackMultiplier <= 0 || math.IsNaN(fallbackMultiplier) || math.IsInf(fallbackMultiplier, 0) {
+		fallbackMultiplier = defaultFallbackMultiplier
+	}
+	if baseCostPer1M <= 0 || math.IsNaN(baseCostPer1M) || math.IsInf(baseCostPer1M, 0) {
+		baseCostPer1M = defaultBaseCostPer1M
+	}
 	return &Router{
-		pg:        pg,
-		masterKey: masterKey,
-		ttl:       ttl,
-		cache:     make(map[string]cacheEntry),
+		pg:                 pg,
+		masterKey:          masterKey,
+		ttl:                ttl,
+		fallbackMultiplier: fallbackMultiplier,
+		baseCostPer1M:      baseCostPer1M,
+		cache:              make(map[string]cacheEntry),
 	}
 }
 
@@ -146,12 +166,21 @@ func (r *Router) AvailableModels(ctx context.Context, tenantID string) ([]string
 	return out, nil
 }
 
-// normalizeMultiplier 把非法倍率收敛到基准 1，防止额度被放大或被负数抵扣。
-func normalizeMultiplier(m float64) float64 {
+// normalizeMultiplier 把非法倍率收敛到「兜底倍率」而不是基准 1：
+// 价格表里被误填成 0 / 负数的模型若按 1 倍扣点，等于把额度白送出去。
+func normalizeMultiplier(m, fallback float64) float64 {
 	if m <= 0 || math.IsNaN(m) || math.IsInf(m, 0) {
-		return 1
+		return fallback
 	}
 	return m
+}
+
+// normalizePrice 只拦截负数与非有限值；0 是合法的（免费 / 自有模型），会保留。
+func normalizePrice(p, fallbackPrice float64) float64 {
+	if p < 0 || math.IsNaN(p) || math.IsInf(p, 0) {
+		return fallbackPrice
+	}
+	return p
 }
 
 func pickByWeight(keys []upstreamKey, tick uint64) int {
@@ -172,19 +201,36 @@ func pickByWeight(keys []upstreamKey, tick uint64) int {
 	return 0
 }
 
-// routesSQL 同时加载路由与计费三件套（点数倍率 + 输入/输出单价），
-// 随路由缓存刷新，避免每次请求再查库。倍率按真实模型名 r.model 关联；
-// LEFT JOIN 保证没配价格的模型仍可路由，只是倍率按 1、费用按 0。
+// routesSQL 同时加载路由与计费三件套（点数倍率 + 输入/输出单价），随路由缓存刷新。
+// 倍率按真实模型名 r.model 关联；LEFT JOIN 保证没配价格的模型仍可路由。
+//
+// 兜底（关键防亏）：未配价格 / 倍率被填成 0 的模型，改用 fb CTE 的值——
+//
+//	倍率     = max(配置下限, 价格表当前最大倍率)   ← 上架更贵模型时自动抬升
+//	成本快照 = 生效倍率 × 每点成本上界             ← cost/credits 恒等于基准成本
+//
+// 这样「路由放行了但价格表漏配」不再等于客户照常扣点、上游成本记 0。
+//
+// 依赖 PostgreSQL 的 GREATEST/LEAST「忽略 NULL」语义（与 MySQL 不同）：mp 未配置时
+// GREATEST(NULL, 0) = 0 → NULLIF(..., 0) = NULL → COALESCE 命中 fb.mult；
+// 倍率填 0 / 负数也走同一分支。请勿改成标准 SQL 风格的 NULL 传播写法。
+// $1=tenant_id  $2=兜底倍率下限  $3=每点成本上界（元/百万点）
 const routesSQL = `
+		WITH fb AS (
+			SELECT GREATEST($2::float8,
+			                COALESCE((SELECT MAX(credit_multiplier)::float8 FROM model_pricing), 0)) AS mult,
+			       $3::float8 AS cost_per_1m
+		)
 		SELECT r.model_alias, r.priority,
 		       p.id::text, p.code, p.base_url, p.protocol, r.model,
 		       k.id::text, k.encrypted_key, k.key_hint, k.weight,
-		       COALESCE(mp.credit_multiplier, 1)::float8,
-		       COALESCE(mp.input_price_per_1m, 0)::float8,
-		       COALESCE(mp.output_price_per_1m, 0)::float8
+		       COALESCE(NULLIF(GREATEST(mp.credit_multiplier::float8, 0), 0), fb.mult),
+		       COALESCE(mp.input_price_per_1m::float8, fb.mult * fb.cost_per_1m),
+		       COALESCE(mp.output_price_per_1m::float8, fb.mult * fb.cost_per_1m)
 		FROM routing_rules r
 		JOIN upstream_providers p ON p.id = r.provider_id AND p.status = 'active'
 		JOIN upstream_keys k ON k.provider_id = p.id AND k.status = 'active'
+		CROSS JOIN fb
 		LEFT JOIN model_pricing mp ON mp.model = r.model
 		WHERE r.enabled = true AND (r.tenant_id IS NULL OR r.tenant_id = $1)
 		ORDER BY (r.tenant_id IS NULL) ASC, r.priority ASC, r.model_alias ASC, k.priority ASC
@@ -201,12 +247,14 @@ func (r *Router) routesFor(ctx context.Context, tenantID string) (map[string][]r
 		return e.routes, nil
 	}
 
-	rows, err := r.pg.Query(ctx, routesSQL, tenantID)
+	// 兜底值随参数下发给 SQL，不在 Go 里拼字符串，避免类型推断与注入问题。
+	rows, err := r.pg.Query(ctx, routesSQL, tenantID, r.fallbackMultiplier, r.baseCostPer1M)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
+	fallbackPrice := r.fallbackMultiplier * r.baseCostPer1M
 	result := make(map[string][]route)
 	for rows.Next() {
 		var alias, providerID, code, baseURL, protocol, model, keyID, hint string
@@ -217,8 +265,11 @@ func (r *Router) routesFor(ctx context.Context, tenantID string) (map[string][]r
 			&keyID, &enc, &hint, &weight, &multiplier, &inputPrice, &outputPrice); err != nil {
 			return nil, err
 		}
-		// 倍率异常值兜底：不配价格 / 填 0 或负数时按基准 1 处理，绝不让额度被放大或负数抵扣。
-		multiplier = normalizeMultiplier(multiplier)
+		// 倍率异常值兜底：漏配价格 / 填 0 或负数时按兜底倍率处理，绝不让额度被放大或负数抵扣。
+		// 成本快照为负数会让 v_usage_cost 虚高盈利，同样收敛到兜底成本。
+		multiplier = normalizeMultiplier(multiplier, r.fallbackMultiplier)
+		inputPrice = normalizePrice(inputPrice, fallbackPrice)
+		outputPrice = normalizePrice(outputPrice, fallbackPrice)
 		idx := -1
 		for i := range result[alias] {
 			if result[alias][i].provider.ID == providerID {

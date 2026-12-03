@@ -31,7 +31,7 @@
 | `/admin/usage` | 用量看板 | 按天/按租户/按模型聚合，含 token、点数与费用，按天有曲线 |
 | `/admin/ledger` | 账本流水 | 手动充值、流水列表 |
 | `/admin/alerts` | 异常告警 | 余额低、单日用量 3 倍突增、上游 429 激增 |
-| `/admin/plans` | 套餐与价格 | 新增可售套餐（点数额度，带字段说明）、套餐列表、模型价格 + 点数倍率录入与「一键采用建议倍率」 |
+| `/admin/plans` | 套餐与价格 | 新增可售套餐（点数额度，带字段说明）、套餐列表、模型价格 + 点数倍率录入、「一键采用建议倍率」，以及**未配价格兜底**的生效倍率 / 记账成本展示 |
 | `/admin/system` | 系统更新 | 查看当前版本、复制一键升级命令、手动回滚说明（不执行系统操作） |
 | `/console/overview` | 本月总览 | 本月点数、剩余点数、费用、余额、30 天点数/token 双曲线 |
 | `/console/usage` | 用量曲线 | 按天点数曲线 + 原始 token 曲线 + 按模型表格（含点数） |
@@ -194,8 +194,9 @@
 
 | 环节 | 位置 | 行为 |
 | --- | --- | --- |
-| 倍率配置 | 后台「套餐与价格」下半页 | 按真实模型名填 `credit_multiplier`；基准（最便宜）模型 = 1，贵模型按「自身混合单价 ÷ 基准混合单价」填。列表给出 `suggested_multiplier`，可「一键采用全部建议倍率」 |
-| 倍率生效 | `routing.routesFor` | 路由缓存 SQL `LEFT JOIN model_pricing`，倍率随候选通道一起返回；非法值兜底为 1 |
+| 倍率配置 | 后台「套餐与价格」下半页 | 按真实模型名填 `credit_multiplier`，公式 `m = max(1.25 × 输入单价, 输出单价) ÷ PRICING_BASE_COST_PER_1M`（默认 8）。列表的 `suggested_multiplier` 用同一固定基准算出，与 `PRICING-CONFIG.csv` 一致，可安全「一键采用全部建议倍率」；新建时倍率留空会按兜底倍率保存 |
+| 倍率生效 | `routing.routesFor` | 路由缓存 SQL `LEFT JOIN model_pricing`，倍率随候选通道一起返回；非法值（0 / 负 / 非有限）收敛到兜底倍率而非 1 |
+| **未配价格兜底** | `routing.routesSQL` 的 `fb` CTE | 路由放行但价格表无对应真实模型名时，按 `max(PRICING_FALLBACK_MULTIPLIER, 全表最大倍率)` 扣点、按 `生效倍率 × 8` 元/百万 token 写成本快照；**不免费、不亏本、账单不虚高**。后台 `GET /admin/pricing-fallback` 显示当前生效值 |
 | 月度硬闸 | `quota` Redis Lua `gw:cr:month:<tenant>:<YYYYMM>` | 请求前原子预扣点数，用尽返回 `429 quota exceeded: monthly_credits`，次月 1 号 `EXPIREAT` 自动重置；请求结束按真实用量校正 |
 | 每日硬闸 | `gw:cr:day:<key>:<YYYYMMDD>` | 同上，按 key + 日期，零点重置 |
 | 价格快照 | `usage_logs` | 写入 `credits`、`credit_multiplier_snapshot`、`input_price_snapshot`、`output_price_snapshot`；`v_usage_cost` 优先用快照算 cost，**改价/改倍率不重算历史账单** |
@@ -203,7 +204,7 @@
 
 列名兼容：`plans.monthly_token_limit` / `api_keys.daily_token_limit` 沿用旧名不改（避免动支付回调、租户创建与鉴权缓存），语义已是点数；`auth.Identity` 通过 JOIN `subscriptions + plans` 实时读取月额度，缓存键换成 `gw:auth:v2:*` 让升级前的旧缓存失效。升级迁移还会调用 `scripts/sync-credit-counters.sh`，把当前周期已计量点数以 `SET ... NX` 补齐到 Redis，只初始化缺失键，避免月中升级后额度重新放开。
 
-参考取值（DeepSeek 官价 +10%，高峰 + 缓存未命中基准）：`deepseek-flash` 输入 2.20 / 输出 8.80 / 倍率 **1.0000**，`deepseek-v4-pro` 输入 9.90 / 输出 29.70 / 倍率 **3.8571**；基准混合价 3.85 元/百万点。三档套餐 500 万 / 3000 万 / 1 亿点对应 ¥19.9 / ¥119 / ¥399，客户全用 pro 时按 3.86 倍速消耗额度，用完即 429，不再倒挂。详见 `README.md`。
+参考取值与全量倍率表见 `PRICING-STRATEGY.md`（v3）与 `PRICING-CONFIG.csv`：基准 `deepseek-flash` 输入 2.00 / 输出 8.00 / 倍率 **1.0000**，每点成本上界 8 元/百万点、售价 10 元/百万点，三档套餐 500 万 / 3000 万 / 1 亿点对应 **¥50 / ¥300 / ¥1,000**。旧的「3:1 混合价 + ¥19.9 / ¥119 / ¥399」在 Agent 高输出占比下会亏本，已废弃。
 
 ## 3. 两条硬约束怎么保证
 

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"os"
 	"testing"
 	"time"
@@ -35,4 +36,74 @@ func TestUpstreamHeaderTimeoutEnvOverride(t *testing.T) {
 	if got := envDuration("UPSTREAM_HEADER_TIMEOUT", defaultUpstreamHeaderTimeout); got != defaultUpstreamHeaderTimeout {
 		t.Fatalf("非法值应回退默认值，得到 %v", got)
 	}
+}
+
+// setPricingTestEnv 补齐 Load() 的必需变量，避免测试依赖本机 .env。
+// 传空字符串表示「未配置」，由 Load 使用默认值。
+func setPricingTestEnv(t *testing.T, fallback, base string) {
+	t.Helper()
+	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	t.Setenv("DATABASE_URL", "postgres://127.0.0.1/aiporto_test")
+	t.Setenv("API_KEY_PEPPER_B64", key)
+	t.Setenv("UPSTREAM_MASTER_KEY_B64", key)
+	t.Setenv("PRICING_FALLBACK_MULTIPLIER", fallback)
+	t.Setenv("PRICING_BASE_COST_PER_1M", base)
+}
+
+func TestPricingFallbackDefaults(t *testing.T) {
+	setPricingTestEnv(t, "", "")
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load with defaults: %v", err)
+	}
+	if c.PricingFallbackMultiplier != defaultPricingFallbackMultiplier ||
+		c.PricingBaseCostPer1M != defaultPricingBaseCostPer1M {
+		t.Fatalf("defaults = %v / %v, want %v / %v",
+			c.PricingFallbackMultiplier, c.PricingBaseCostPer1M,
+			defaultPricingFallbackMultiplier, defaultPricingBaseCostPer1M)
+	}
+	// 兜底必须高于常规高价模型（kimi-k3.1-pro-prime 约 17 倍），否则「保障不亏」落空。
+	if c.PricingFallbackMultiplier < 16 {
+		t.Fatalf("default fallback multiplier %v is too low to cover expensive models", c.PricingFallbackMultiplier)
+	}
+}
+
+func TestPricingFallbackEnvOverride(t *testing.T) {
+	setPricingTestEnv(t, "25.5", "10")
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load with overrides: %v", err)
+	}
+	if c.PricingFallbackMultiplier != 25.5 || c.PricingBaseCostPer1M != 10 {
+		t.Fatalf("overrides = %v / %v, want 25.5 / 10", c.PricingFallbackMultiplier, c.PricingBaseCostPer1M)
+	}
+}
+
+func TestPricingFallbackRejectsInvalidValues(t *testing.T) {
+	for _, v := range []string{"0", "-1", "NaN", "Inf", "+Inf", "-Inf", "1001"} {
+		t.Run("multiplier="+v, func(t *testing.T) {
+			setPricingTestEnv(t, v, "8")
+			if _, err := Load(); err == nil {
+				t.Fatalf("PRICING_FALLBACK_MULTIPLIER=%q must be rejected", v)
+			}
+		})
+		t.Run("base="+v, func(t *testing.T) {
+			setPricingTestEnv(t, "20", v)
+			if _, err := Load(); err == nil {
+				t.Fatalf("PRICING_BASE_COST_PER_1M=%q must be rejected", v)
+			}
+		})
+	}
+	// 非数字字符串由 envFloat 回退默认值，不应报错。
+	t.Run("garbage falls back", func(t *testing.T) {
+		setPricingTestEnv(t, "abc", "xyz")
+		c, err := Load()
+		if err != nil {
+			t.Fatalf("non-numeric should fall back to defaults: %v", err)
+		}
+		if c.PricingFallbackMultiplier != defaultPricingFallbackMultiplier ||
+			c.PricingBaseCostPer1M != defaultPricingBaseCostPer1M {
+			t.Fatalf("non-numeric did not fall back: %v / %v", c.PricingFallbackMultiplier, c.PricingBaseCostPer1M)
+		}
+	})
 }
