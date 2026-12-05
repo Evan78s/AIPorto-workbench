@@ -181,3 +181,31 @@ td.empty { text-align: center; color: var(--muted); padding: 28px; }
   .stat-grid { grid-template-columns: repeat(2, 1fr); }
   .user-name, .caret { display: none; }
 }
+
+/* ===== 额度与用量面板 ===== */
+.quota-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  flex-wrap: wrap; margin: 0 0 14px; font-size: 12px; }
+.quota-toolbar .badge { font-size: 12px; }
+.quota-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+.quota-gauge { background: #f9fafb; border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+.quota-gauge-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 13px; }
+.quota-gauge-head strong { font-size: 16px; white-space: nowrap; }
+.quota-gauge .progress { margin: 10px 0 6px; }
+.quota-gauge-foot { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; }
+.quota-hint { font-size: 11px; line-height: 1.55; margin-top: 8px; }
+.quota-exhausted { color: var(--danger); }
+.quota-alert { border-color: #fecaca; background: #fff7f7; }
+.quota-alert h2 { color: var(--danger); }
+.quota-alert ul { margin: 8px 0 10px; padding-left: 20px; line-height: 1.75; font-size: 13px; }
+.quota-reset-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.quota-reset-grid .stat-value { font-size: 15px; }
+.quota-reset-grid .stat .muted { font-size: 12px; margin-top: 4px; }
+.progress-sm { height: 6px; margin: 6px 0 4px; }
+.quota-key-table td { vertical-align: middle; font-size: 12px; }
+.quota-key-table .progress { min-width: 90px; }
+.quota-footnote { font-size: 12px; line-height: 1.7; margin: 6px 0; }
+
+@media (max-width: 720px) {
+  .quota-grid, .quota-reset-grid { grid-template-columns: 1fr; }
+  .quota-gauge-foot { flex-direction: column; gap: 2px; }
+}

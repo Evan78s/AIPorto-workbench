@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { userAPI } from '../api'
-
-const num = (n) => Number(n || 0).toLocaleString()
+import QuotaPanel from '../components/QuotaPanel'
 
 export default function MyPlan() {
   const [plan, setPlan] = useState(null)
@@ -40,14 +39,10 @@ export default function MyPlan() {
     catch { setRotateMsg('复制失败，请手动选中复制') }
   }
 
-  const limit = Number(plan.monthly_credit_limit ?? plan.monthly_token_limit ?? 0)
-  const used = Number(plan.month_credits ?? plan.month_tokens ?? 0)
-  const pct = limit > 0 ? Math.min(100, Math.round(used / limit * 100)) : 0
-
   return (
     <div>
       <h1>我的套餐</h1>
-      <p className="muted">查看当前套餐额度、用量与已开通的 API Key。</p>
+      <p className="muted">查看当前套餐，以及月点数、单日点数、RPM、并发四个维度的实时额度与用量。</p>
 
       <div className="card">
         <div className="plan-head">
@@ -60,30 +55,20 @@ export default function MyPlan() {
           <p className="muted">你还没有购买套餐。<Link to="/plans">去选择套餐 →</Link></p>
         ) : (
           <>
-            <div className="usage-block">
-              <div className="usage-row">
-                <span>本月点数</span>
-                <strong>{num(used)} / {num(limit)} 点</strong>
-              </div>
-              <div className="progress"><div className="progress-fill" style={{ width: pct + '%' }} /></div>
-              <div className="usage-row muted">
-                <span>已用 {pct}%</span>
-                <span>剩余 {num(plan.remaining_credits ?? plan.remaining_tokens)} 点</span>
-              </div>
-              <p className="muted" style={{ margin: '8px 0 0' }}>
-                点数 = token × 模型倍率；基准模型 1 token = 1 点，更贵的模型扣点更快。
-                本月实际调用 {num(plan.month_tokens)} tokens。点数用完后调用返回 429，次月 1 号重置。
-              </p>
-            </div>
             <div className="stat-grid">
-              <div className="stat"><div className="stat-label">每分钟请求（RPM）</div><div className="stat-value">{num(plan.rpm_limit)}</div></div>
-              <div className="stat"><div className="stat-label">并发数</div><div className="stat-value">{num(plan.concurrency_limit)}</div></div>
-              <div className="stat"><div className="stat-label">单日点数上限</div><div className="stat-value">{num(plan.daily_token_limit)}</div></div>
+              <div className="stat"><div className="stat-label">套餐编码</div><div className="stat-value"><code>{plan.code || '—'}</code></div></div>
               <div className="stat"><div className="stat-label">月费</div><div className="stat-value">{plan.currency} {Number(plan.price_per_month || 0).toFixed(2)}</div></div>
+              <div className="stat"><div className="stat-label">状态</div><div className="stat-value">{plan.status === 'active' ? '生效中' : plan.status}</div></div>
+              <div className="stat"><div className="stat-label">计费方式</div><div className="stat-value">点数 × 倍率</div></div>
             </div>
+            <p className="muted" style={{ margin: '12px 0 0' }}>
+              下方的额度面板按四个维度展示限额与实时用量，直接读取网关限流计数器；单日点数按每把 Key 独立计算。
+            </p>
           </>
         )}
       </div>
+
+      <QuotaPanel />
 
       <div className="card">
         <h2>我的 API Key</h2>

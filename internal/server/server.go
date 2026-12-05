@@ -112,7 +112,7 @@ func New(addr string, h *proxy.Handler, st *store.Store, cfg config.Config) *htt
 		Pass: cfg.SMTPPass, From: cfg.SMTPFrom, TLS: cfg.SMTPTLS,
 	})
 	providers := payment.New(cfg)
-	userAPI := userapi.New(st.PG, cfg, mail, providers)
+	userAPI := userapi.New(st.PG, st.RDB, cfg, mail, providers)
 
 	consoleAPI := consoleapi.New(st.PG, cfg)
 	// 后台订单管理复用管理员双因素鉴权，作为额外路由注入。

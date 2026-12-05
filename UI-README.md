@@ -38,7 +38,7 @@
 | `/console/keys` | API key | 列表、停用、重建（明文只显示一次） |
 | `/console/billing` | 充值与账单 | 充值记录、用量 CSV / 账单 CSV 下载 |
 | `/console/snippets` | 调用示例 | 按 `PUBLIC_BASE_URL` 生成公网 `/v1` 地址和当前租户可用模型名，展示三项配置、curl / Python 示例；占位符不替换成真实 key |
-| （用户端独立站点 `frontend-user`） | 首页/注册/登录/模型配置/用量账单/套餐/订单 | 登录后默认进入 `/workbench`（模型配置）；见 `USER-PORTAL.md`，公网域名 `www.aiporto.net`，容器端口 8082 |
+| （用户端独立站点 `frontend-user`） | 首页/注册/登录/模型配置/**额度用量**/用量账单/套餐/订单 | 登录后默认进入 `/workbench`（模型配置）；`/quota` 按月点数/单日点数/RPM/并发四维度展示实时额度与 429 诊断，见 `USER-PORTAL.md`，公网域名 `www.aiporto.net`，容器端口 8082 |
 
 ### 厂商地址与协议（重要）
 
@@ -150,6 +150,7 @@
 | POST | `/api/user/logout` | 登出 |
 | GET | `/api/user/me` | 当前用户与套餐 |
 | GET | `/api/user/my-plan` | 套餐点数额度、本月点数/token、剩余点数 |
+| GET | `/api/user/limits` | 用户中心额度面板：月/日点数、RPM、并发四维度限额与实时用量、每把 Key 明细、重置时间、429 诊断；直接读 `gw:cr:* / gw:rpm:* / gw:conc:*` 硬闸计数器，Redis 不可用时降级到 `usage_logs` 并标 `source=ledger`。限额取 `api_keys` 实际值（套餐表只是开通模板）；所有查询由登录会话推导租户 |
 | GET | `/api/user/usage?days=` | 用户中心用量与账单：本月总览（含点数）、按天、按模型、充值记录；从登录会话推导租户 |
 | GET | `/api/user/usage.csv?days=` | 用户中心按天用量 CSV 导出（含 `credits` 列） |
 | GET | `/api/user/models` | 可调用的全部模型（别名/真实模型/厂商/优先级），与网关 `/v1/models` 同口径 |
@@ -208,7 +209,7 @@
 
 ## 3. 两条硬约束怎么保证
 
-**租户隔离**：运营侧控制台令牌在中间件里解析成 `tenant_id`；`www` 用户中心则由登录会话中的 `user_id` 查 `tenants.owner_user_id` 推导 `tenant_id`，两者都写进 request context。所有相关 SQL 常量都以 `$1` 接收这个 id，并带 `WHERE tenant_id = $1`；前端传来的 `tenant_id` 参数一律不参与查询。单元测试 `TestConsoleQueriesHaveTenantFilter` 与 `TestUserUsageQueriesHaveTenantFilter` 会逐条检查。
+**租户隔离**：运营侧控制台令牌在中间件里解析成 `tenant_id`；`www` 用户中心则由登录会话中的 `user_id` 查 `tenants.owner_user_id` 推导 `tenant_id`，两者都写进 request context。所有相关 SQL 常量都以 `$1` 接收这个 id，并带 `WHERE tenant_id = $1`；前端传来的 `tenant_id` 参数一律不参与查询。单元测试 `TestConsoleQueriesHaveTenantFilter`、`TestUserUsageQueriesHaveTenantFilter` 与 `TestUserLimitsQueriesHaveTenantFilter` 会逐条检查。
 
 **CSV 脱敏**：导出走白名单结构体 `UsageExportRow`，字段只有 request_id、时间、模型、路径、token 数、状态码、耗时、费用。代码里没有 prompt 正文字段，因此不可能把 prompt 写进 CSV；`TestCSVExportAllowlist` 校验表头与禁用字段。
 

@@ -25,6 +25,7 @@ function CodeBox({ title, code }) {
 // 一屏完成接入：选定模型别名 → 生成配置 → 复制进 Agent；同时集中管理 Key 与查看用量。
 export default function Workbench() {
   const [plan, setPlan] = useState(null)
+  const [limits, setLimits] = useState(null)
   const [keys, setKeys] = useState([])
   const [models, setModels] = useState([])
   const [config, setConfig] = useState(null)
@@ -46,6 +47,7 @@ export default function Workbench() {
 
   useEffect(() => {
     userAPI.myPlan().then(setPlan).catch((e) => setError(e.message))
+    userAPI.limits().then(setLimits).catch(() => {})
     reloadKeys()
     userAPI.models().then((d) => {
       const list = d.models || []
@@ -256,7 +258,33 @@ Model:         ${modelAlias}`
             </div>
           </>
         )}
-        <p className="muted" style={{ marginTop: 12 }}>点数 = token × 模型倍率；不同模型单价不同，扣点速度也不同。点数用完后调用会返回 429，次月 1 号重置。需要更多额度？<Link to="/plans">查看套餐 →</Link></p>
+        {limits?.has_tenant && (
+          <div className="workbench-quota" style={{ marginTop: 16 }}>
+            {(limits.diagnosis || []).length > 0 && (
+              <div className="quota-alert" style={{ borderRadius: 8, padding: 12, marginBottom: 12 }}>
+                <strong>当前调用会被限流（429）：</strong>
+                <ul style={{ margin: '8px 0 0', paddingLeft: 20, lineHeight: 1.7, fontSize: 13 }}>
+                  {(limits.diagnosis || []).map((x, i) => <li key={i}>{x}</li>)}
+                </ul>
+              </div>
+            )}
+            <div className="usage-row"><span>今日点数（每把 Key 独立）</span>
+              <strong className={limits.daily?.exhausted_keys > 0 ? 'quota-exhausted' : ''}>
+                {num(limits.daily?.total_used)} 点
+                {limits.daily?.exhausted_keys > 0 && ` · ${limits.daily.exhausted_keys}/${limits.daily.active_keys} 把已用尽`}
+              </strong>
+            </div>
+            <p className="muted" style={{ fontSize: 12, margin: '6px 0' }}>
+              单 Key 上限 {limits.daily?.key_limit > 0 ? num(limits.daily.key_limit) + ' 点' : '不限'} ·
+              每日重置 {limits.daily_reset_beijing}
+              {limits.source === 'ledger' && ' · 当前为账单口径'}
+            </p>
+          </div>
+        )}
+        <p className="muted" style={{ marginTop: 12 }}>
+          点数 = token × 模型倍率；不同模型扣点速度不同。<strong>单日点数每日零点重置（按每把 Key 独立）、本月点数次月 1 号重置</strong>，用尽后调用返回 429。
+          <Link to="/quota">查看四维度完整额度与每把 Key 明细 →</Link>　需要更多额度？<Link to="/plans">查看套餐 →</Link>
+        </p>
       </div>
     </div>
   )

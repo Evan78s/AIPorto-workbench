@@ -36,10 +36,43 @@ func EstimateCredits(tokens int, multiplier float64) int {
 // 重要：KEYS[3]/KEYS[4] 存的是「点数」而非原始 token，且换成新的 gw:cr:* 键名，
 // 避免升级瞬间旧 gw:tok:* 里的 token 计数与新点数计数混在一起。
 // 点数键前缀与旧版 gw:tok:*（token 计数）刻意不同，升级瞬间不会把两种口径混在一起。
+// 键前缀与生成函数导出给 internal/userapi 复用：用户端的「额度与用量」必须
+// 与网关硬闸读同一批 Redis key，否则展示的已用量会和 429 判定对不上。
 const (
-	creditDayKeyPrefix   = "gw:cr:day:"
-	creditMonthKeyPrefix = "gw:cr:month:"
+	CreditDayKeyPrefix   = "gw:cr:day:"
+	CreditMonthKeyPrefix = "gw:cr:month:"
+	RPMKeyPrefix         = "gw:rpm:"
+	ConcKeyPrefix        = "gw:conc:"
 )
+
+// 内部别名：保留旧包名引用，避免改动 Lua 与既有测试。
+const (
+	creditDayKeyPrefix   = CreditDayKeyPrefix
+	creditMonthKeyPrefix = CreditMonthKeyPrefix
+)
+
+// CreditDayKey 按「KeyID + 网关容器本地时区的日期」分区，与 Acquire/Settle 完全一致。
+func CreditDayKey(keyID string, t time.Time) string {
+	return fmt.Sprintf(CreditDayKeyPrefix+"%s:%s", keyID, t.Format("20060102"))
+}
+
+// CreditMonthKey 按「租户 ID + 网关容器本地时区的月份」分区，是租户级硬闸。
+func CreditMonthKey(tenantID string, t time.Time) string {
+	return fmt.Sprintf(CreditMonthKeyPrefix+"%s:%s", tenantID, t.Format("200601"))
+}
+
+func RPMKey(keyID string) string  { return RPMKeyPrefix + keyID }
+func ConcKey(keyID string) string { return ConcKeyPrefix + keyID }
+
+// NextMidnight / NextMonthStart 按网关容器的本地时区计算重置点，
+// 与 Lua 里的 EXPIREAT 时间一致，供用户端展示「什么时候恢复」。
+func NextMidnight(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, t.Location())
+}
+
+func NextMonthStart(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, t.Location())
+}
 
 const acquireLua = `
 local rpmKey     = KEYS[1]
@@ -169,10 +202,10 @@ func (l *Limiter) Acquire(ctx context.Context, id auth.Identity, reqID string, e
 	monthReset := nextMonthStart(now)
 	estCredits := EstimateCredits(estimate, multiplier)
 	keys := []string{
-		"gw:rpm:" + id.KeyID,
-		"gw:conc:" + id.KeyID,
-		fmt.Sprintf(creditDayKeyPrefix+"%s:%s", id.KeyID, now.Format("20060102")),
-		fmt.Sprintf(creditMonthKeyPrefix+"%s:%s", id.TenantID, now.Format("200601")),
+		RPMKey(id.KeyID),
+		ConcKey(id.KeyID),
+		CreditDayKey(id.KeyID, now),
+		CreditMonthKey(id.TenantID, now),
 	}
 	args := []any{id.RpmLimit, id.ConcurrencyLimit, id.DailyTokenLimit, reqID,
 		now.UnixMilli(), estCredits, midnight, id.MonthlyCreditLimit, monthReset}
@@ -196,19 +229,14 @@ func (l *Limiter) Settle(ctx context.Context, id auth.Identity, reqID string, es
 	midnight := nextMidnight(now)
 	monthReset := nextMonthStart(now)
 	keys := []string{
-		fmt.Sprintf(creditDayKeyPrefix+"%s:%s", id.KeyID, now.Format("20060102")),
-		"gw:conc:" + id.KeyID,
-		fmt.Sprintf(creditMonthKeyPrefix+"%s:%s", id.TenantID, now.Format("200601")),
+		CreditDayKey(id.KeyID, now),
+		ConcKey(id.KeyID),
+		CreditMonthKey(id.TenantID, now),
 	}
 	args := []any{reqID, EstimateCredits(estimate, multiplier), EstimateCredits(actual, multiplier),
 		midnight, monthReset}
 	_, _ = settleScript.Run(ctx, l.rdb, keys, args...).Result()
 }
 
-func nextMidnight(t time.Time) int64 {
-	return time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, t.Location()).Unix()
-}
-
-func nextMonthStart(t time.Time) int64 {
-	return time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, t.Location()).Unix()
-}
+func nextMidnight(t time.Time) int64   { return NextMidnight(t).Unix() }
+func nextMonthStart(t time.Time) int64 { return NextMonthStart(t).Unix() }

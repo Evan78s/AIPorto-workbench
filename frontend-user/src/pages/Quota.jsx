@@ -1,0 +1,26 @@
+import { Link } from 'react-router-dom'
+import QuotaPanel from '../components/QuotaPanel'
+
+export default function Quota() {
+  return (
+    <div>
+      <h1>额度与用量</h1>
+      <p className="muted">
+        一次看全四个维度的限额与实时用量：本月点数、单日点数、每分钟请求（RPM）、并发数。
+        数据直接读取网关限流计数器，与 429 判定同口径，每 30 秒自动刷新。
+      </p>
+
+      <QuotaPanel />
+
+      <div className="card">
+        <h2>相关页面</h2>
+        <p className="muted" style={{ marginTop: 0 }}>
+          额度用完不会自动扣费，也不会额外收费；想立刻增加用量可升级套餐，或改用仍有额度的 API Key。
+        </p>
+        <Link to="/usage" className="btn secondary">用量与账单 →</Link>
+        <Link to="/my-plan" className="btn secondary" style={{ marginLeft: 10 }}>我的套餐 →</Link>
+        <Link to="/plans" className="btn secondary" style={{ marginLeft: 10 }}>升级套餐 →</Link>
+      </div>
+    </div>
+  )
+}

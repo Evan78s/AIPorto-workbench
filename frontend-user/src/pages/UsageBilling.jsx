@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { userAPI } from '../api'
+import QuotaPanel from '../components/QuotaPanel'
 
 const num = (n) => Number(n || 0).toLocaleString('zh-CN')
 const money = (n) => '¥' + Number(n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 })
@@ -87,8 +88,13 @@ export default function UsageBilling() {
         </div>
       )}
 
+      <QuotaPanel compact />
+
       <div className="card">
-        <h2>本月总览</h2>
+        <h2>本月账单总览</h2>
+        <p className="muted" style={{ marginTop: 0 }}>
+          下列数字按已入账用量统计（账单口径）；上方额度面板为限流计数器实时口径，包含正在处理请求的预扣，两者可能略有差异。
+        </p>
         <div className="stat-grid">
           <div className="stat"><div className="stat-label">本月点数</div><div className="stat-value">{num(used)}</div></div>
           <div className="stat"><div className="stat-label">剩余点数</div><div className="stat-value">{num(o.remaining_credits ?? o.remaining_tokens)}</div></div>

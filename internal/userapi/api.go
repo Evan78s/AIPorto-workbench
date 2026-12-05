@@ -16,19 +16,22 @@ import (
 	"aiporto/internal/util"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 )
 
 type API struct {
 	pg        *pgxpool.Pool
-	pepper    []byte // HMAC 用：会话令牌、API key 摘要
-	masterKey []byte // AES-GCM 用：暂存明文凭据，与 pepper 密钥分离
+	rdb       redis.UniversalClient // 只读额度计数器；nil 时额度页自动降级到账单口径
+	pepper    []byte                // HMAC 用：会话令牌、API key 摘要
+	masterKey []byte                // AES-GCM 用：暂存明文凭据，与 pepper 密钥分离
 	cfg       config.Config
 	mailer    *mailer.Mailer
 	providers map[payment.Channel]payment.Provider
 }
 
-func New(pg *pgxpool.Pool, cfg config.Config, m *mailer.Mailer, providers map[payment.Channel]payment.Provider) *API {
-	return &API{pg: pg, pepper: cfg.KeyPepper, masterKey: cfg.MasterKey, cfg: cfg, mailer: m, providers: providers}
+func New(pg *pgxpool.Pool, rdb redis.UniversalClient, cfg config.Config, m *mailer.Mailer, providers map[payment.Channel]payment.Provider) *API {
+	return &API{pg: pg, rdb: rdb, pepper: cfg.KeyPepper, masterKey: cfg.MasterKey,
+		cfg: cfg, mailer: m, providers: providers}
 }
 
 // Mount 挂在网关根路由下，与 /api/admin、/api/console 平级。
@@ -53,6 +56,7 @@ func (a *API) Mount(r chi.Router) {
 			r.Patch("/profile", a.updateProfile)
 			r.Post("/password", a.changePassword)
 			r.Get("/my-plan", a.myPlan)
+			r.Get("/limits", a.userLimits)
 			r.Get("/usage", a.userUsage)
 			r.Get("/usage.csv", a.userUsageCSV)
 			r.Get("/models", a.listModels)
