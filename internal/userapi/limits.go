@@ -172,7 +172,7 @@ func diagnoseUserLimits(r userLimitsResponse) []string {
 	// 却在入口被拒。这是最常见的工单来源，必须单独诊断出来。
 	if r.Daily.BlockedKeys > 0 {
 		out = append(out, fmt.Sprintf(
-			"有 %d 把 API Key 当日剩余点数已不足以完成一次请求（最少仅剩 %.0f 点）：网关放行条件是「已用 + 本次预扣 ≤ 上限」，预扣按（输入 token 估算 + 最多 %d 输出 token）× 当前扣点倍率 %.4f 估算，仅输出部分就需约 %.0f 点（最乐观也要 %.0f 点），输入还会叠加。所以进度条即使没到 100%% 也会返回 429 daily_credits。若该倍率明显高于 1（例如 20），说明有模型按真实上游模型名没匹配到价格行、走了兜底倍率，可用 `bash scripts/apply-pricing.sh --verify` 查看「未配价格的启用路由」。可等每日零点重置、换一把还有额度的 Key，或调高该 Key 的单日点数额度。",
+			"有 %d 把 API Key 当日剩余点数已不足以完成一次请求（最少仅剩 %.0f 点）：网关放行条件是「已用 + 本次预扣 ≤ 上限」，预扣按（输入 token 估算 + 最多 %d 输出 token）× 当前扣点倍率 %.4f 估算，仅输出部分就需约 %.0f 点（最乐观也要 %.0f 点），输入还会叠加。所以进度条即使没到 100%% 也会返回 429 daily_credits。若该倍率明显高于 1（例如 8 或更高），说明有模型按真实上游模型名没匹配到价格行、走了兜底倍率，可用 `bash scripts/apply-pricing.sh --verify` 查看「未配价格的启用路由」。可等每日零点重置、换一把还有额度的 Key，或调高该 Key 的单日点数额度。",
 			r.Daily.BlockedKeys, r.Daily.MinRemaining, quota.PreEstimateOutputCap,
 			r.Daily.EffectiveMultiplier, r.Daily.PreholdTypical, r.Daily.PreholdMin))
 	}
@@ -441,7 +441,7 @@ func (a *API) userLimits(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 用「今日已入账点数 / 今日已入账 token」反算真实扣点倍率。
-	// 兜底倍率在价格表导入后仍约为 20（= max(20, 全表最大倍率)），拿它估算
+	// 兜底倍率在价格表导入后约为 17（= max(8, 全表最大倍率 17)），拿它估算
 	// 预扣会把正常 1 倍模型误判成「剩余不足一次请求」。只有今日还没有成功
 	// 入账的请求时才回退到兜底倍率（保守估计）。
 	todayCredits, todayTokens := 0.0, 0.0

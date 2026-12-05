@@ -7,13 +7,15 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"aiporto/internal/config"
 )
 
 // 建议倍率必须与 PRICING-CONFIG.csv 的 m_B 列逐行一致（W/8 口径），
 // 这样「一键采用全部建议倍率」才是安全的，而不是把额度算亏。
 func TestSuggestedMultiplier(t *testing.T) {
 	const baseCost = 8.0
-	const fallback = 20.0
+	const fallback = config.DefaultPricingFallbackMultiplier
 	cases := []struct {
 		name    string
 		in, out float64
@@ -40,8 +42,9 @@ func TestSuggestedMultiplier(t *testing.T) {
 		if got := suggestedMultiplier(9.9, 29.7, bad, fallback); got != fallback {
 			t.Errorf("bad baseCost %v should fall back, got %v", bad, got)
 		}
-		if got := suggestedMultiplier(0, 0, baseCost, bad); got != 20 {
-			t.Errorf("bad fallback %v with empty price should yield 20, got %v", bad, got)
+		if got := suggestedMultiplier(0, 0, baseCost, bad); got != config.DefaultPricingFallbackMultiplier {
+			t.Errorf("bad fallback %v with empty price should yield %v, got %v",
+				bad, config.DefaultPricingFallbackMultiplier, got)
 		}
 	}
 }
@@ -65,18 +68,20 @@ func TestConsoleAggQueriesIncludeCredits(t *testing.T) {
 	}
 }
 
-// 生效兜底 = max(配置下限, 价格表最贵模型)：上架更贵模型时自动抬升，运营可核对。
+// 生效兜底 = max(配置下限, 价格表最贵模型)：配置下限降到 8 后，防亏靠「自动抬升」兜住，
+// 而不是靠下限本身高到覆盖所有模型。
 func TestEffectiveFallbackMultiplier(t *testing.T) {
+	def := config.DefaultPricingFallbackMultiplier
 	cases := []struct {
 		name                            string
 		configured, maxConfigured, want float64
 	}{
-		{"空价格表用配置下限", 20, 0, 20},
-		{"自动抬到全表最贵", 20, 25.5, 25.5},
+		{"空价格表用配置下限", def, 0, def},
+		{"自动抬到全表最贵", def, 25.5, 25.5},
 		{"配置本身更高", 30, 25.5, 30},
-		{"配置非法回默认", 0, 0, 20},
-		{"配置 NaN 回默认", math.NaN(), 12, 20},
-		{"MAX 非法忽略", 20, math.NaN(), 20},
+		{"配置非法回默认", 0, 0, def},
+		{"配置 NaN 由最大倍率兜住", math.NaN(), 12, 12},
+		{"MAX 非法忽略", def, math.NaN(), def},
 	}
 	for _, tc := range cases {
 		if got := effectiveFallbackMultiplier(tc.configured, tc.maxConfigured); got != tc.want {
@@ -85,20 +90,31 @@ func TestEffectiveFallbackMultiplier(t *testing.T) {
 	}
 }
 
+// 降默认兜底不能破坏「不亏本」：价格表导入后全表最贵约 17 倍，
+// GREATEST 必须把生效兜底自动抬到 17，而不是停在 8。
+func TestFallbackDefaultStillCoversMostExpensiveModel(t *testing.T) {
+	const mostExpensive = 17.0 // kimi-k3.1-pro-prime，PRICING-CONFIG.csv 生产行最大倍率
+	got := effectiveFallbackMultiplier(config.DefaultPricingFallbackMultiplier, mostExpensive)
+	if got != mostExpensive {
+		t.Fatalf("effective fallback = %v, want %v（会亏本）", got, mostExpensive)
+	}
+}
+
 // 后台提交的 0 / 负 / 非有限倍率必须收敛到兜底，绝不静默变成 1 倍。
 func TestNormalizeRequestedMultiplier(t *testing.T) {
+	def := config.DefaultPricingFallbackMultiplier
 	for _, bad := range []float64{0, -1, math.NaN(), math.Inf(1), math.Inf(-1)} {
-		if got := normalizeRequestedMultiplier(bad, 20); got != 20 {
-			t.Errorf("invalid multiplier %v = %v, want fallback 20", bad, got)
+		if got := normalizeRequestedMultiplier(bad, def); got != def {
+			t.Errorf("invalid multiplier %v = %v, want fallback %v", bad, got, def)
 		}
 	}
 	for _, good := range []float64{1, 0.0001, 3.375, 100} {
-		if got := normalizeRequestedMultiplier(good, 20); got != good {
+		if got := normalizeRequestedMultiplier(good, def); got != good {
 			t.Errorf("valid multiplier %v was rewritten to %v", good, got)
 		}
 	}
-	if got := normalizeRequestedMultiplier(0, 0); got != 20 {
-		t.Errorf("zero Config should still yield 20, got %v", got)
+	if got := normalizeRequestedMultiplier(0, 0); got != def {
+		t.Errorf("zero Config should still yield %v, got %v", def, got)
 	}
 }
 
@@ -115,7 +131,7 @@ func TestPricingFallbackSQL(t *testing.T) {
 // 这也是 scripts/apply-pricing.sh 导入前的前置校验依据。
 func TestPricingConfigCSVIsConsistent(t *testing.T) {
 	const baseCost = 8.0
-	const fallback = 20.0
+	const fallback = config.DefaultPricingFallbackMultiplier
 	f, err := os.Open("../../PRICING-CONFIG.csv")
 	if err != nil {
 		t.Fatalf("open PRICING-CONFIG.csv: %v", err)

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { adminAPI, formatNumber } from '../api'
 import { useFetch } from '../components/useFetch'
 
@@ -13,9 +13,9 @@ export default function Plans() {
   const plans = useFetch(() => adminAPI.get('/admin/plans'), [])
   const pricing = useFetch(() => adminAPI.get('/admin/pricing'), [])
   const fallback = useFetch(() => adminAPI.get('/admin/pricing-fallback'), [])
-  const fbMult = Number(fallback.data?.effective_multiplier || 20)
-  const fbPrice = Number(fallback.data?.fallback_price_per_1m || 160)
+  const fbMult = Number(fallback.data?.effective_multiplier || 8)
   const baseCost = Number(fallback.data?.base_cost_per_1m || 8)
+  const fbPrice = Number(fallback.data?.fallback_price_per_1m || fbMult * baseCost)
   const [price, setPrice] = useState(emptyPrice)
   const [plan, setPlan] = useState(emptyPlan)
   const [msg, setMsg] = useState('')
@@ -24,6 +24,12 @@ export default function Plans() {
   const [editingPlan, setEditingPlan] = useState(null)
   const [editingPrice, setEditingPrice] = useState(null)
   const [applying, setApplying] = useState(false)
+  // 「模型路由 · 参考价提取」：后端按真实模型名把路由、内置参考库、已配置价格对齐后一次返回。
+  const routeModels = useFetch(() => adminAPI.get('/admin/pricing/route-models'), [])
+  const [routeMsg, setRouteMsg] = useState('')
+  const [extracting, setExtracting] = useState(false)
+
+  const fmt2 = (v) => Number(v || 0).toFixed(2)
 
   async function savePrice(e) {
     e.preventDefault()
@@ -59,6 +65,65 @@ export default function Plans() {
       pricing.reload()
       setMsg('✓ 已按最坏单 token 成本口径重算全部模型的点数倍率')
     } catch (err) { setMsg(err.message) } finally { setApplying(false) }
+  }
+
+  // 把内置参考库的上游原价与 W/8 建议倍率填进上方表单，由运营核对后再保存。
+  function fillFromRoute(row) {
+    const ref = row.reference
+    if (!ref) { setRouteMsg('该模型不在内置参考库，请在上方表单手工填写价格'); return }
+    setEditingPrice(null)
+    setPrice({
+      model: row.model,
+      input_price_per_1m: String(ref.input_price_per_1m),
+      output_price_per_1m: String(ref.output_price_per_1m),
+      credit_multiplier: String(row.suggested_multiplier),
+      currency: 'CNY',
+    })
+    setMsg('')
+    setRouteMsg(`已把 ${row.model} 的参考价填入上方表单，核对后点「保存价格」`)
+    document.getElementById('price-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }
+
+  // 单模型快捷保存：直接用内置参考库的上游原价 + 建议倍率写入价格表。
+  async function saveFromRoute(row) {
+    const ref = row.reference
+    if (!ref) { setRouteMsg('该模型不在内置参考库，请用上方表单手工填写'); return }
+    setRouteMsg('')
+    try {
+      await adminAPI.put('/admin/pricing', {
+        model: row.model,
+        input_price_per_1m: ref.input_price_per_1m,
+        output_price_per_1m: ref.output_price_per_1m,
+        credit_multiplier: row.suggested_multiplier,
+        currency: 'CNY',
+      })
+      pricing.reload()
+      routeModels.reload()
+      setRouteMsg(`✓ 已按内置参考库保存 ${row.model} 的价格与建议倍率 ${Number(row.suggested_multiplier).toFixed(6)}`)
+    } catch (err) { setRouteMsg(err.message) }
+  }
+
+  // 一键提取：只处理「尚未配置」的路由模型，已配置的不覆盖，仅测算/超高价模型跳过。
+  async function extractAllFromCatalog() {
+    const rows = routeModels.data || []
+    const pending = rows.filter((r) => !r.configured && r.reference && r.reference.production)
+    if (!pending.length) {
+      setRouteMsg('没有需要提取的模型：路由模型都已配置价格，或参考库中没有可匹配的生产价格。')
+      return
+    }
+    if (!window.confirm(
+      `将按内置参考库（PRICING-CONFIG.csv）为 ${pending.length} 个尚未配置的路由模型保存上游原价与 W/8 建议倍率。\n` +
+      '已配置的价格不会被覆盖；方舟 Medium 仅测算与 qwen-deep-research 会跳过。\n确认继续？'
+    )) return
+    setExtracting(true)
+    setRouteMsg('')
+    try {
+      const res = await adminAPI.post('/admin/pricing/bulk', {})
+      pricing.reload()
+      routeModels.reload()
+      const reasons = (res.skipped_reasons || []).slice(0, 3).map((x) => `${x.model}：${x.reason}`).join('；')
+      setRouteMsg(`✓ 一键提取完成：保存 ${res.saved} 个，跳过 ${res.skipped} 个${reasons ? `（${reasons}${res.skipped > 3 ? ' 等' : ''}）` : ''}`)
+    } catch (err) { setRouteMsg(err.message) } finally { setExtracting(false) }
   }
 
   async function savePlanEdit(e) {
@@ -243,20 +308,121 @@ export default function Plans() {
             <strong>未配价格兜底（已生效）：</strong>凡是路由已放行、但这里没有价格行的模型（含删除价格后），
             一律按 <strong>{fbMult.toFixed(4)} 倍</strong>扣点，并按 <strong>{fbPrice.toFixed(2)} 元/百万 token</strong> 记成本，
             <strong>不会免费、也不会把成本记成 0</strong>。
-            生效倍率 = max(配置下限 {Number(fallback.data?.configured_minimum || 20).toFixed(4)}，
+            生效倍率 = max(配置下限 {Number(fallback.data?.configured_minimum || 8).toFixed(4)}，
             已配置模型最大倍率 {Number(fallback.data?.max_configured_multiplier || 0).toFixed(4)})，上架更贵模型会自动抬升。
             可在服务器 .env 用 <code>PRICING_FALLBACK_MULTIPLIER</code> / <code>PRICING_BASE_COST_PER_1M</code> 调整，改后重启网关生效。
           </p>
         )}
-        <form onSubmit={savePrice} className="grid cols-4">
-          <input placeholder="真实模型名，如 deepseek-flash" value={price.model} onChange={(e) => setPrice({ ...price, model: e.target.value })} readOnly={!!editingPrice} required />
-          <input type="number" step="0.000001" placeholder="输入单价" value={price.input_price_per_1m} onChange={(e) => setPrice({ ...price, input_price_per_1m: e.target.value })} required />
-          <input type="number" step="0.000001" placeholder="输出单价" value={price.output_price_per_1m} onChange={(e) => setPrice({ ...price, output_price_per_1m: e.target.value })} required />
-          <input type="number" step="0.0001" min="0.0001" placeholder="点数倍率（留空按兜底）" value={price.credit_multiplier} onChange={(e) => setPrice({ ...price, credit_multiplier: e.target.value })} />
-          <input placeholder="币种" value={price.currency} onChange={(e) => setPrice({ ...price, currency: e.target.value })} />
-          <button>{editingPrice ? '更新价格' : '保存价格'}</button>
-          {editingPrice && <button type="button" className="secondary" onClick={() => { setEditingPrice(null); setPrice(emptyPrice) }}>取消编辑</button>}
+        <form id="price-form" onSubmit={savePrice} className="plan-form">
+          <label className="field">
+            <span className="field-label">真实模型名 <em>必填</em></span>
+            <span className="field-hint">路由规则里的 model（model_resolved），不是客户看到的别名</span>
+            <input placeholder="例如：deepseek-flash" value={price.model} onChange={(e) => setPrice({ ...price, model: e.target.value })} readOnly={!!editingPrice} required />
+            <span className="field-example">填别名不会报错，但会静默匹配不上、走兜底倍率</span>
+          </label>
+          <label className="field">
+            <span className="field-label">输入单价（元 / 百万 token）<em>必填</em></span>
+            <span className="field-hint">上游成本原价，取忙时 / 最高档 / 缓存未命中</span>
+            <input type="number" step="0.000001" placeholder="例如：2.00" value={price.input_price_per_1m} onChange={(e) => setPrice({ ...price, input_price_per_1m: e.target.value })} required />
+            <span className="field-example">示例 2.00</span>
+          </label>
+          <label className="field">
+            <span className="field-label">输出单价（元 / 百万 token）<em>必填</em></span>
+            <span className="field-hint">含思维链的思考模式输出价，取贵列</span>
+            <input type="number" step="0.000001" placeholder="例如：8.00" value={price.output_price_per_1m} onChange={(e) => setPrice({ ...price, output_price_per_1m: e.target.value })} required />
+            <span className="field-example">示例 8.00</span>
+          </label>
+          <label className="field">
+            <span className="field-label">点数倍率</span>
+            <span className="field-hint">每 1 个 token 扣多少点；留空按兜底倍率保存</span>
+            <input type="number" step="0.000001" min="0.000001" placeholder="留空按兜底倍率" value={price.credit_multiplier} onChange={(e) => setPrice({ ...price, credit_multiplier: e.target.value })} />
+            <span className="field-example">建议 = max(1.25 × 输入价, 输出价) ÷ {baseCost}</span>
+          </label>
+          <label className="field">
+            <span className="field-label">币种</span>
+            <span className="field-hint">成本记账币种，默认 CNY</span>
+            <input placeholder="CNY" value={price.currency} onChange={(e) => setPrice({ ...price, currency: e.target.value })} />
+            <span className="field-example">示例 CNY</span>
+          </label>
+          <div className="field field-action" style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 8 }}>
+            <button type="submit" style={{ width: 'auto', flex: 1 }}>{editingPrice ? '更新价格' : '保存价格'}</button>
+            {editingPrice && <button type="button" className="secondary" style={{ width: 'auto' }} onClick={() => { setEditingPrice(null); setPrice(emptyPrice) }}>取消编辑</button>}
+          </div>
         </form>
+      </div>
+
+      <div className="card table-wrap">
+        <h2>模型路由 · 参考价提取</h2>
+        <p className="muted" style={{ marginTop: 0, lineHeight: 1.8 }}>
+          下面列出「模型路由」里已配置的<strong>真实模型名</strong>（同模型多条路由已按名字去重）。
+          「上游原价」来自项目内置参考库 <code>PRICING-CONFIG.csv</code>（已编译进后端，运行时不读文件）——
+          厂商 <code>/models</code> 接口只返回模型名、<strong>不返回价格</strong>，无法实时抓取。
+          <strong>「上浮 20% 参考价」仅供展示</strong>，不参与倍率计算：现有
+          <code>建议倍率 = max(1.25 × 输入价, 输出价) ÷ {baseCost}</code> 本身已含 20% 毛利率，
+          再乘 1.2 会双重加价，让客户点数平白多消耗 20%。
+        </p>
+        {routeMsg && <div className={routeMsg.startsWith('✓') ? 'badge ok' : 'error'}>{routeMsg}</div>}
+        {routeModels.error && <div className="error">路由模型读取失败：{routeModels.error}</div>}
+        <p style={{ margin: '10px 0 14px' }}>
+          <button type="button" onClick={extractAllFromCatalog} disabled={extracting || !(routeModels.data || []).length}>
+            {extracting ? '提取中…' : '一键提取各模型价格'}
+          </button>
+          <span className="muted" style={{ fontSize: 12, marginLeft: 10 }}>
+            按内置参考库批量保存「尚未配置」的路由模型；已配置价格不覆盖，方舟仅测算与 qwen-deep-research 跳过
+          </span>
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>真实模型名</th><th>别名 / 厂商</th><th>上游原价（入 / 出）</th>
+              <th>上浮 20% 参考价（入 / 出）</th><th>建议倍率</th><th>状态</th><th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(routeModels.data || []).map((row) => {
+              const ref = row.reference
+              return (
+                <Fragment key={row.model}>
+                  <tr>
+                    <td>
+                      <code>{row.model}</code>
+                      {!row.enabled && <span className="muted">（路由已停用）</span>}
+                      {ref && !ref.production && <span className="muted" style={{ display: 'block' }}>{ref.group} · 仅测算，不参与一键提取</span>}
+                    </td>
+                    <td>
+                      {(row.aliases || []).join(', ')}
+                      <span className="muted" style={{ display: 'block' }}>{(row.providers || []).join(', ')}</span>
+                    </td>
+                    <td>{ref ? `${fmt2(ref.input_price_per_1m)} / ${fmt2(ref.output_price_per_1m)}` : <span className="muted">参考库无记录</span>}</td>
+                    <td>{ref ? `${fmt2(row.markup_20_input)} / ${fmt2(row.markup_20_output)}` : '—'}</td>
+                    <td><strong>{Number(row.suggested_multiplier || 0).toFixed(6)}</strong></td>
+                    <td>
+                      {row.configured
+                        ? <span className="badge active">已配置 {Number(row.configured_multiplier).toFixed(6)}×</span>
+                        : <span className="badge revoked">未配置</span>}
+                    </td>
+                    <td>
+                      <button type="button" className="secondary" onClick={() => fillFromRoute(row)} disabled={!ref}>一键填入</button>{' '}
+                      <button type="button" className="secondary" onClick={() => saveFromRoute(row)} disabled={!ref}>保存价格</button>
+                    </td>
+                  </tr>
+                  {!row.configured && (
+                    <tr className="route-warn-row">
+                      <td colSpan="7">
+                        未配置提示：该模型目前按兜底倍率 {Number(row.fallback_multiplier || fbMult).toFixed(4)} 扣点、
+                        按 {fmt2(Number(row.fallback_multiplier || fbMult) * baseCost)} 元/百万 token 记成本。
+                        {ref
+                          ? ' 建议点「一键填入」核对后保存，或直接点「保存价格」按内置参考库写入。'
+                          : ' 内置参考库无此模型原价，请在上方表单手工填写后保存。'}
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              )
+            })}
+            {routeModels.data && routeModels.data.length === 0 && <tr><td colSpan="7" className="empty">模型路由里还没有配置任何模型</td></tr>}
+          </tbody>
+        </table>
       </div>
 
       <div className="card table-wrap">

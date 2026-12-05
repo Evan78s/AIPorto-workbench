@@ -23,11 +23,21 @@ const (
 	// 套餐售价按 8 ÷ (1 - 20%) = 10 元/百万点定价。见 PRICING-STRATEGY.md。
 	defaultPricingBaseCostPer1M = 8.0
 
-	// defaultPricingFallbackMultiplier 是「未在 model_pricing 配价格的模型」的兜底倍率。
-	// 20 对应 W = 160 元/百万 token，已高于 PRICING-CONFIG.csv 中除
-	// qwen-deep-research(20.375，建议不上架) 外所有模型；运行时还会用
-	// GREATEST(该值, 全表最大倍率) 自动抬升，新增更贵模型也不会漏防。
-	defaultPricingFallbackMultiplier = 20.0
+	// DefaultPricingFallbackMultiplier 是「未在 model_pricing 配价格的模型」的兜底倍率下限。
+	// 取 PRICING-CONFIG.csv 生产 63 行的 P95（约 8），而不是全表最贵值（17）：
+	// 旧值 20 会让漏配的基准模型一次请求预扣 8 万点，日额度瞬间耗尽、页面还显示没用完。
+	//
+	// 防亏不靠这个下限，而靠 routing.routesSQL 的 GREATEST(该值, 全表最大倍率)：
+	//   价格表未导入（空表）       -> 生效 8，降级期不再一发请求就 429
+	//   价格表已导入（当前最大 17） -> 生效 17，仍覆盖最贵模型，不会亏本
+	//   个别模型漏配               -> 按上述生效值扣点，由 apply-pricing.sh --verify ① 发现
+	//
+	// 健康态下兜底根本不触发，它只是保险丝；导出给 consoleapi / routing 共用，避免四处漂移。
+	// 可在 .env 用 PRICING_FALLBACK_MULTIPLIER 覆盖，改后需重启网关。
+	DefaultPricingFallbackMultiplier = 8.0
+
+	// 包内别名：config_test.go 沿用小写名，避免测试与默认值脱钩。
+	defaultPricingFallbackMultiplier = DefaultPricingFallbackMultiplier
 )
 
 type Config struct {

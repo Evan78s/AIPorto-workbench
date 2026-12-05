@@ -191,7 +191,7 @@ func TestUserLimitsMaxMultiplierSQLMatchesRouting(t *testing.T) {
 	}
 }
 
-// 复现真实工单：日额度 100,000 点、已用 90,540（91%），但兜底倍率 20 时
+// 复现真实工单（当时默认兜底还是 20）：日额度 100,000 点、已用 90,540（91%），
 // 一次请求仅输出部分就预扣 81,920 点，剩余 9,460 点根本不够 → 429 daily_credits。
 func TestDiagnoseUserLimitsPreholdBlocksBeforeFullBar(t *testing.T) {
 	mult := 20.0
@@ -226,7 +226,7 @@ func TestDiagnoseUserLimitsPreholdBlocksBeforeFullBar(t *testing.T) {
 }
 
 // 预扣估算必须用「今日实际扣点倍率」，不能用兜底倍率：价格表导入后
-// 兜底值仍是 ~20，拿它估算会把正常 1 倍模型误判成「剩余不足一次请求」。
+// 生效兜底约为 17（= max(8, 全表最大倍率)），拿它估算仍会把正常 1 倍模型误判成「剩余不足一次请求」。
 func TestEstimationMultiplier(t *testing.T) {
 	cases := []struct {
 		name                      string
@@ -246,7 +246,7 @@ func TestEstimationMultiplier(t *testing.T) {
 			t.Errorf("%s: estimationMultiplier = %v, want %v", tc.name, got, tc.want)
 		}
 	}
-	// 用 1 倍观测值算出的典型预扣（4096）应远小于兜底 20 倍的 81920，
+	// 用 1 倍观测值算出的典型预扣（4096）应远小于工单中 20 倍兜底的 81920，
 	// 这正是「不误报」的关键：剩余 9460 点时 1 倍模型仍可发起请求。
 	if p := quota.EstimateCredits(quota.PreEstimateOutputCap, 1); p != 4096 {
 		t.Errorf("1x typical prehold = %d, want 4096", p)

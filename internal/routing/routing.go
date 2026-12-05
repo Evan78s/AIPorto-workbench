@@ -9,16 +9,17 @@ import (
 	"sync/atomic"
 	"time"
 
+	"aiporto/internal/config"
 	"aiporto/internal/util"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var ErrNoRoute = errors.New("no route for model")
 
-// 与 config 包默认值保持一致；routing 包独立做一层防御，
-// 避免调用方传入 0 / 负数时把兜底退化成「不扣点」。
+// 直接复用 config 包的单一默认值，避免「配置下限」在多处各写一份后漂移。
+// routing 包仍独立做一层防御，避免调用方传入 0 / 负数时把兜底退化成「不扣点」。
 const (
-	defaultFallbackMultiplier = 20.0
+	defaultFallbackMultiplier = config.DefaultPricingFallbackMultiplier
 	defaultBaseCostPer1M      = 8.0
 )
 

@@ -128,6 +128,8 @@ func (a *API) Mount(r chi.Router, extra ...func(chi.Router)) {
 			r.Put("/plans/{id}", a.updatePlan)
 			r.Delete("/plans/{id}", a.deletePlan)
 			r.Get("/pricing", a.listPricing)
+			r.Get("/pricing/route-models", a.pricingRouteModels)
+			r.Post("/pricing/bulk", a.bulkPricingFromCatalog)
 			r.Get("/pricing-fallback", a.pricingFallback)
 			r.Delete("/pricing/{id}", a.deletePricing)
 			r.Get("/payment/status", a.paymentStatus)
@@ -743,13 +745,7 @@ func (a *API) upsertPricing(w http.ResponseWriter, r *http.Request) {
 	// 倍率必须为有限正数。留空 / 0 / 负数一律收敛到「兜底倍率」而不是基准 1：
 	// 按 1 倍保存会让该模型以最低价扣点，在真实成本未知的情况下最容易亏。
 	mult := normalizeRequestedMultiplier(req.CreditMultiplier, a.cfg.PricingFallbackMultiplier)
-	_, err := a.pg.Exec(r.Context(), `
-		INSERT INTO model_pricing(id, model, input_price_per_1m, output_price_per_1m, credit_multiplier, currency)
-		VALUES($1,$2,$3,$4,$5,$6)
-		ON CONFLICT (model) DO UPDATE SET input_price_per_1m=EXCLUDED.input_price_per_1m,
-		output_price_per_1m=EXCLUDED.output_price_per_1m, credit_multiplier=EXCLUDED.credit_multiplier,
-		currency=EXCLUDED.currency, updated_at=now()
-	`, util.NewID(), req.Model, req.Input1M, req.Output1M, mult, currency)
+	_, err := a.pg.Exec(r.Context(), pricingUpsertSQL, util.NewID(), req.Model, req.Input1M, req.Output1M, mult, currency)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
@@ -764,7 +760,7 @@ const pricingFallbackMaxSQL = `SELECT COALESCE(MAX(credit_multiplier)::float8, 0
 // 生效兜底 = max(配置下限, 价格表当前最大倍率)，上架更贵模型时自动抬升。
 func effectiveFallbackMultiplier(configured, maxConfigured float64) float64 {
 	if configured <= 0 || math.IsNaN(configured) || math.IsInf(configured, 0) {
-		configured = 20 // config.Load 已校验；此处防御零值 Config
+		configured = config.DefaultPricingFallbackMultiplier // config.Load 已校验；此处防御零值 Config
 	}
 	if maxConfigured < 0 || math.IsNaN(maxConfigured) || math.IsInf(maxConfigured, 0) {
 		maxConfigured = 0
@@ -795,7 +791,7 @@ func normalizeRequestedMultiplier(m, configured float64) float64 {
 // 价格为空 / 非正 / 非有限时返回兜底倍率，绝不给出偏低的倍率。
 func suggestedMultiplier(in, out, baseCost, fallback float64) float64 {
 	if fallback <= 0 || math.IsNaN(fallback) || math.IsInf(fallback, 0) {
-		fallback = 20
+		fallback = config.DefaultPricingFallbackMultiplier
 	}
 	if in < 0 || out < 0 || baseCost <= 0 ||
 		math.IsNaN(in) || math.IsNaN(out) || math.IsNaN(baseCost) ||
@@ -818,10 +814,7 @@ func (a *API) pricingFallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	effective := effectiveFallbackMultiplier(a.cfg.PricingFallbackMultiplier, maxMult)
-	base := a.cfg.PricingBaseCostPer1M
-	if base <= 0 || math.IsNaN(base) || math.IsInf(base, 0) {
-		base = 8
-	}
+	base := pricingBaseCost(a.cfg)
 	writeJSON(w, 200, map[string]any{
 		"effective_multiplier":      effective,
 		"configured_minimum":        a.cfg.PricingFallbackMultiplier,
@@ -861,10 +854,7 @@ func (a *API) listPricing(w http.ResponseWriter, r *http.Request) {
 			maxMult = p.mult
 		}
 	}
-	baseCost := a.cfg.PricingBaseCostPer1M
-	if baseCost <= 0 || math.IsNaN(baseCost) || math.IsInf(baseCost, 0) {
-		baseCost = 8
-	}
+	baseCost := pricingBaseCost(a.cfg)
 	fallback := effectiveFallbackMultiplier(a.cfg.PricingFallbackMultiplier, maxMult)
 	out := []map[string]any{}
 	for _, p := range list {

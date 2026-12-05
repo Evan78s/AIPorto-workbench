@@ -10,7 +10,7 @@ BEGIN;
 -- ---------- 1. 模型点数倍率 ----------
 -- 倍率 = 该模型每 1 个 token 折算多少点，公式 m = max(1.25 × 输入单价, 输出单价) ÷ 8
 -- （8 = 每点成本上界，见 PRICING-STRATEGY.md）；基准模型 deepseek-flash = 1。
--- 未在本表配价格的模型由网关按兜底倍率计费（默认 20 起，见 .env 的
+-- 未在本表配价格的模型由网关按兜底倍率计费（默认 8 起，见 .env 的
 -- PRICING_FALLBACK_MULTIPLIER），不再按 1 倍 / 成本 0 处理。
 ALTER TABLE model_pricing
     ADD COLUMN IF NOT EXISTS credit_multiplier NUMERIC(12,6) NOT NULL DEFAULT 1;

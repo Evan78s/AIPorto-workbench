@@ -142,10 +142,10 @@ emit_verify_sql() {
   cat <<'SQL'
 
 \echo '===== 验收自检（只读）====='
-\echo '--- 价格行数 / 最大倍率 / 生效兜底倍率（下限按默认 20，若 .env 改了以后台显示为准）---'
+\echo '--- 价格行数 / 最大倍率 / 生效兜底倍率（下限按默认 8，若 .env 改了以后台显示为准）---'
 SELECT count(*) AS pricing_rows,
        COALESCE(MAX(credit_multiplier), 0) AS max_multiplier,
-       GREATEST(20, COALESCE(MAX(credit_multiplier), 0)) AS effective_fallback_multiplier,
+       GREATEST(8, COALESCE(MAX(credit_multiplier), 0)) AS effective_fallback_multiplier,
        GREATEST(20, COALESCE(MAX(credit_multiplier), 0)) * 8 AS fallback_price_per_1m
 FROM model_pricing;
 

@@ -62,9 +62,11 @@ func TestPricingFallbackDefaults(t *testing.T) {
 			c.PricingFallbackMultiplier, c.PricingBaseCostPer1M,
 			defaultPricingFallbackMultiplier, defaultPricingBaseCostPer1M)
 	}
-	// 兜底必须高于常规高价模型（kimi-k3.1-pro-prime 约 17 倍），否则「保障不亏」落空。
-	if c.PricingFallbackMultiplier < 16 {
-		t.Fatalf("default fallback multiplier %v is too low to cover expensive models", c.PricingFallbackMultiplier)
+	// 默认是温和兜底（≈P95），防亏不靠它本身：routing 的 GREATEST(配置值, 全表最大倍率)
+	// 会在价格表导入后自动抬到最贵模型（当前 17），健康态下兜底根本不触发。
+	// 这里只守住「有限正数且不过度惩罚」的边界，见 credits_test.go 的防亏断言。
+	if c.PricingFallbackMultiplier <= 0 || c.PricingFallbackMultiplier > 16 {
+		t.Fatalf("default fallback multiplier %v should be a mild positive value (<=16)", c.PricingFallbackMultiplier)
 	}
 }
 
