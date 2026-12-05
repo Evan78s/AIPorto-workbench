@@ -1,0 +1,272 @@
+#!/usr/bin/env bash
+# Aiporto 智港｜一键配置模型价格倍率与三档套餐（幂等，可重复执行）
+#
+# 数据源：PRICING-CONFIG.csv（72 行，默认导入 63 行生产价格）
+# 套餐：  PRICING-SETUP.md §0（starter / standard / pro，月费 ¥50 / ¥300 / ¥1,000）
+# 依据：  PRICING-STRATEGY.md §7、§8
+#
+# 为什么是独立脚本而不是 migrations/*.sql：
+#   migrate-all.sh 每次升级都会重跑全部迁移，而价格与月费是运营可调整的业务数据。
+#   放进迁移会在每次 update.sh 时把运营在后台的手工调价覆盖回去。
+#   本脚本只在显式调用时执行，且用 ON CONFLICT 幂等 upsert，重复执行结果一致。
+#
+# 用法（在服务器项目根目录执行，默认只读预演）：
+#   bash scripts/apply-pricing.sh                 # dry-run：打印将执行的 SQL 与统计，不连库
+#   bash scripts/apply-pricing.sh --verify       # 只跑验收自检 SQL（只读，不改数据）
+#   bash scripts/apply-pricing.sh --apply        # 真正写入（单事务，失败整体回滚）+ 验收
+#   bash scripts/apply-pricing.sh --apply --pricing-only   # 只导入价格，不动套餐
+#   bash scripts/apply-pricing.sh --apply --plans-only     # 只调整三档套餐
+#   bash scripts/apply-pricing.sh --apply --force          # 已有存量订阅仍强制改月费
+#
+# 安全护栏：ON CONFLICT 会覆盖同名价格行 / 三档套餐当前值（这是「按 CSV 配置」的预期行为）。
+#   若三档套餐已有 active 订阅，默认拒绝改月费（避免静默涨价），需显式 --force；
+#   或按 PRICING-SETUP.md §2.4 另建套餐 code，老用户到期后再迁。
+#
+# 可选环境变量：
+#   INCLUDE_ARK_MEDIUM=1   连 8 行方舟 Medium「仅测算」价格也导入（生产不建议）
+#   SKIP_MODELS=模型A,模型B 额外跳过（默认已跳过 qwen-deep-research）
+#   COMPOSE_FILE / ENV_FILE 覆盖 compose 与 .env 路径
+#
+# 前提：已升级到点数制版本并执行过 migrations/006_credits.sql
+#       （脚本会检查 model_pricing.credit_multiplier 列，缺失立即报错回滚）。
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CSV="${ROOT}/PRICING-CONFIG.csv"
+COMPOSE_FILE="${COMPOSE_FILE:-${ROOT}/docker-compose.prod.yaml}"
+ENV_FILE="${ENV_FILE:-${ROOT}/.env}"
+
+MODE="dry-run"
+ONLY=""
+FORCE="0"
+INCLUDE_ARK="${INCLUDE_ARK_MEDIUM:-0}"
+# 默认排除超高价模型，SKIP_MODELS 是「额外」跳过（追加而非覆盖默认列表）。
+SKIP_LIST="qwen-deep-research${SKIP_MODELS:+,${SKIP_MODELS}}"
+
+usage() {
+  # 打印文件头部连续的注释块，不写死行号，注释增删后也不会截断。
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --apply)        MODE="apply" ;;
+    --dry-run)      MODE="dry-run" ;;
+    --verify)       MODE="verify" ;;
+    --pricing-only) ONLY="pricing" ;;
+    --plans-only)   ONLY="plans" ;;
+    --force)        FORCE="1" ;;
+    -h|--help)      usage; exit 0 ;;
+    *) echo "未知参数：$1（用 --help 查看用法）" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+if [ ! -f "$CSV" ]; then
+  echo "找不到 $CSV" >&2; exit 1
+fi
+
+# 不 source .env：SMTP_FROM 等值含 < > 空格时会触发 shell 语法错误。
+# 只用 grep 精确读取 psql 需要的两个变量。
+env_get() {
+  local key="$1" default="$2" val
+  val="$(grep -m1 "^${key}=" "$ENV_FILE" 2>/dev/null || true)"
+  val="${val#*=}"; val="${val#\"}"; val="${val%\"}"
+  val="${val#\'}"; val="${val%\'}"
+  val="$(printf '%s' "$val" | tr -d '\r')"
+  printf '%s' "${val:-$default}"
+}
+
+# ---- 三档套餐常量：必须与 PRICING-SETUP.md §0 完全一致 ----
+# code|name|monthly_token_limit|daily_token_limit|rpm_limit|concurrency_limit|price_per_month
+PLANS=(
+  "starter|入门版|5000000|200000|30|2|50"
+  "standard|标准版|30000000|1000000|60|4|300"
+  "pro|专业版|100000000|3500000|120|8|1000"
+)
+
+# 生成写入事务：BEGIN → 前置断言 → 价格 upsert → 套餐 upsert → COMMIT。
+emit_write_sql() {
+  cat <<'SQL'
+-- 由 scripts/apply-pricing.sh 生成；单次事务，任一步失败整体回滚。
+BEGIN;
+
+-- 前置断言：点数制迁移未跑时拒绝写入，避免把倍率写进不存在的列后留下半套数据。
+DO $chk$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name = 'model_pricing' AND column_name = 'credit_multiplier'
+  ) THEN
+    RAISE EXCEPTION 'model_pricing.credit_multiplier 不存在，请先执行 migrations/006_credits.sql 或运行 bash scripts/update.sh';
+  END IF;
+END $chk$;
+SQL
+
+  if [ "$ONLY" != "plans" ]; then
+    # CSV 每行 8 列、字段内无半角逗号；跳过表头、仅测算行与 SKIP_MODELS。
+    # 用 q=sprintf("%c",39) 表示单引号，避免 awk 程序里出现裸单引号与 shell 引号冲突。
+    awk -F',' -v include_ark="$INCLUDE_ARK" -v skip="$SKIP_LIST" '
+      function lit(s) { gsub(q, q q, s); return q s q }
+      BEGIN {
+        q = sprintf("%c", 39)
+        n = split(skip, arr, ",")
+        for (i = 1; i <= n; i++) { gsub(/^[ \t]+|[ \t]+$/, "", arr[i]); if (arr[i] != "") skipmap[arr[i]] = 1 }
+      }
+      NR == 1 { next }
+      {
+        model = $1; inp = $2; out = $3; mult = $4; grp = $7
+        if (model in skipmap) next
+        if (!include_ark && index(grp, "仅测算") > 0) next
+        if (inp == "" || out == "" || mult == "") next
+        printf "INSERT INTO model_pricing(id, model, input_price_per_1m, output_price_per_1m, credit_multiplier, currency) VALUES (md5(%s), %s, %s, %s, %s, %s) ON CONFLICT (model) DO UPDATE SET input_price_per_1m = EXCLUDED.input_price_per_1m, output_price_per_1m = EXCLUDED.output_price_per_1m, credit_multiplier = EXCLUDED.credit_multiplier, currency = EXCLUDED.currency, updated_at = now();\n",
+          lit("pricing:" model), lit(model), inp, out, mult, lit("CNY")
+      }
+    ' "$CSV"
+  fi
+
+  if [ "$ONLY" != "pricing" ]; then
+    for row in "${PLANS[@]}"; do
+      IFS='|' read -r code name monthly daily rpm conc price <<< "$row"
+      # 名称已确认不含单引号；额度与月费为纯数字。
+      printf "INSERT INTO plans(id, code, name, monthly_token_limit, daily_token_limit, rpm_limit, concurrency_limit, price_per_month, currency) VALUES (md5(%s), '%s', '%s', %s, %s, %s, %s, %s, 'CNY') ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, monthly_token_limit = EXCLUDED.monthly_token_limit, daily_token_limit = EXCLUDED.daily_token_limit, rpm_limit = EXCLUDED.rpm_limit, concurrency_limit = EXCLUDED.concurrency_limit, price_per_month = EXCLUDED.price_per_month, currency = EXCLUDED.currency;\n" \
+        "'plan:${code}'" "$code" "$name" "$monthly" "$daily" "$rpm" "$conc" "$price"
+    done
+  fi
+
+  printf 'COMMIT;\n'
+}
+
+# 验收自检（PRICING-SETUP.md §5.2），只读。
+emit_verify_sql() {
+  cat <<'SQL'
+
+\echo '===== 验收自检（只读）====='
+\echo '--- 价格行数 / 最大倍率 / 生效兜底倍率（下限按默认 20，若 .env 改了以后台显示为准）---'
+SELECT count(*) AS pricing_rows,
+       COALESCE(MAX(credit_multiplier), 0) AS max_multiplier,
+       GREATEST(20, COALESCE(MAX(credit_multiplier), 0)) AS effective_fallback_multiplier,
+       GREATEST(20, COALESCE(MAX(credit_multiplier), 0)) * 8 AS fallback_price_per_1m
+FROM model_pricing;
+
+\echo '--- ① 未配价格的启用路由（应尽量为空；非空则走兜底倍率，扣点很贵）---'
+SELECT r.model_alias, r.model AS real_model, p.code AS provider
+FROM routing_rules r
+JOIN upstream_providers p ON p.id = r.provider_id
+LEFT JOIN model_pricing mp ON mp.model = r.model
+WHERE r.enabled = true AND mp.model IS NULL
+ORDER BY r.model_alias;
+
+\echo '--- ② 非法价格 / 倍率（应为空）---'
+SELECT model, input_price_per_1m, output_price_per_1m, credit_multiplier
+FROM model_pricing
+WHERE credit_multiplier <= 0 OR input_price_per_1m < 0 OR output_price_per_1m < 0
+ORDER BY model;
+
+\echo '--- ③ 套餐额度 <= 0（应为空；为 0 等于不限制）---'
+SELECT code, name, monthly_token_limit, daily_token_limit, price_per_month
+FROM plans
+WHERE monthly_token_limit <= 0 OR daily_token_limit <= 0
+ORDER BY code;
+
+\echo '--- 三档套餐当前值 ---'
+SELECT code, name, monthly_token_limit, daily_token_limit, rpm_limit, concurrency_limit, price_per_month, currency
+FROM plans WHERE code IN ('starter', 'standard', 'pro') ORDER BY code;
+SQL
+}
+
+SQL_FILE="$(mktemp "${TMPDIR:-/tmp}/aiporto-pricing.XXXXXX.sql")"
+trap 'rm -f "$SQL_FILE"' EXIT
+
+if [ "$MODE" = "verify" ]; then
+  emit_verify_sql > "$SQL_FILE"
+else
+  emit_write_sql > "$SQL_FILE"
+fi
+
+PRICE_ROWS="$(grep -c '^INSERT INTO model_pricing' "$SQL_FILE" || true)"
+PLAN_ROWS="$(grep -c '^INSERT INTO plans' "$SQL_FILE" || true)"
+
+echo "==================== 配置预演 ===================="
+echo "模式: $MODE${ONLY:+ (仅 $ONLY)}"
+echo "数据源: $CSV"
+if [ "$MODE" = "verify" ]; then
+  echo "本模式只执行验收自检 SQL（只读），不会写入任何数据。"
+else
+  if [ "$INCLUDE_ARK" = "1" ]; then
+    echo "将写入价格行: $PRICE_ROWS   （CSV 共 72 行；INCLUDE_ARK_MEDIUM=1 含 8 行方舟测算，仅跳过 qwen-deep-research）"
+  else
+    echo "将写入价格行: $PRICE_ROWS   （CSV 共 72 行；默认跳过 8 行方舟仅测算 + qwen-deep-research = 63 行）"
+  fi
+  echo "将写入套餐:   $PLAN_ROWS   （starter / standard / pro）"
+  echo "注意：ON CONFLICT 会用 CSV / 手册的值覆盖同名价格行与三档套餐的当前值。"
+fi
+echo "SQL 用 BEGIN/COMMIT 单事务包裹，ON CONFLICT 幂等 upsert，重复执行结果一致。"
+echo
+
+if [ "$MODE" = "dry-run" ]; then
+  echo "---- 将执行的 SQL（未连接数据库，未做任何修改）----"
+  cat "$SQL_FILE"
+  echo "---- SQL 结束 ----"
+  echo
+  echo "确认无误后执行：bash scripts/apply-pricing.sh --apply"
+  echo "只想看现状：    bash scripts/apply-pricing.sh --verify"
+  exit 0
+fi
+
+if [ ! -f "$ENV_FILE" ]; then
+  echo "找不到 $ENV_FILE，请在服务器项目根目录执行" >&2; exit 1
+fi
+PG_USER="$(env_get POSTGRES_USER aiporto)"
+PG_DB="$(env_get POSTGRES_DB aiporto)"
+
+echo "[pricing] 等待 postgres 就绪..."
+for i in $(seq 1 30); do
+  if docker compose -f "$COMPOSE_FILE" exec -T postgres pg_isready -U "$PG_USER" -d "$PG_DB" >/dev/null 2>&1; then
+    break
+  fi
+  if [ "$i" -eq 30 ]; then
+    echo "[pricing] postgres 30 秒内未就绪，终止（未做任何修改）" >&2; exit 1
+  fi
+  sleep 1
+done
+
+if [ "$MODE" = "verify" ]; then
+  docker compose -f "$COMPOSE_FILE" exec -T postgres \
+    psql -v ON_ERROR_STOP=1 -U "$PG_USER" -d "$PG_DB" -f - < "$SQL_FILE"
+  exit 0
+fi
+
+# 安全护栏：三档套餐已有 active 订阅时，原地改月费等于给存量用户静默涨价。
+# 按 PRICING-SETUP.md §2.4 应另建套餐 code，老用户到期后再迁；确需原地改则显式 --force。
+if [ "$PLAN_ROWS" -gt 0 ] && [ "$FORCE" != "1" ]; then
+  ACTIVE_SUBS="$(docker compose -f "$COMPOSE_FILE" exec -T postgres \
+    psql -t -A -U "$PG_USER" -d "$PG_DB" -c \
+    "SELECT count(*) FROM subscriptions s JOIN plans p ON p.id = s.plan_id WHERE p.code IN ('starter','standard','pro') AND s.status = 'active';" \
+    2>/dev/null | tr -d '[:space:]')"
+  if [ -n "$ACTIVE_SUBS" ] && [ "$ACTIVE_SUBS" != "0" ]; then
+    echo "[pricing] 检测到 $ACTIVE_SUBS 个 active 订阅正使用 starter/standard/pro，已拒绝原地改月费。" >&2
+    echo "[pricing] 按 PRICING-SETUP.md §2.4：另建套餐 code、老用户到期后再迁；" >&2
+    echo "[pricing] 或确认无影响后显式执行：bash scripts/apply-pricing.sh --apply --force" >&2
+    echo "[pricing] 只导入价格、完全不动套餐：bash scripts/apply-pricing.sh --apply --pricing-only" >&2
+    exit 1
+  fi
+fi
+
+echo "[pricing] 写入 $PRICE_ROWS 行价格 + $PLAN_ROWS 档套餐（单事务）..."
+if ! docker compose -f "$COMPOSE_FILE" exec -T postgres \
+    psql -v ON_ERROR_STOP=1 -U "$PG_USER" -d "$PG_DB" -f - < "$SQL_FILE"; then
+  echo "[pricing] 写入失败，事务已整体回滚，数据库未变更" >&2
+  exit 1
+fi
+
+echo "[pricing] 写入完成，开始验收自检..."
+VERIFY_FILE="$(mktemp "${TMPDIR:-/tmp}/aiporto-pricing-verify.XXXXXX.sql")"
+trap 'rm -f "$SQL_FILE" "$VERIFY_FILE"' EXIT
+emit_verify_sql > "$VERIFY_FILE"
+docker compose -f "$COMPOSE_FILE" exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U "$PG_USER" -d "$PG_DB" -f - < "$VERIFY_FILE"
+
+echo
+echo "[pricing] 完成。改倍率会立刻改变新请求的扣点速度；价格与倍率约 5 秒后（ROUTE_CACHE_TTL）生效，套餐额度约 60 秒后（AUTH_CACHE_TTL）生效。"
+echo "[pricing] 若要重新核对：bash scripts/apply-pricing.sh --verify"

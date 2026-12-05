@@ -789,6 +789,9 @@ func normalizeRequestedMultiplier(m, configured float64) float64 {
 // 旧的「3:1 混合价 ÷ 全表最便宜混合价」在高输出占比的 Agent 请求下会亏本，
 // 且基准随价格表浮动，加入低价模型后会把全表倍率整体重算。此处改为固定基准，
 // 与 PRICING-CONFIG.csv 的 m_B 列完全一致，可安全用于「一键采用」。
+// 精度必须与 model_pricing.credit_multiplier 的 NUMERIC(12,6) 及 CSV 的 6 位小数一致：
+// 旧实现只保留 4 位，会把 qwen-mt-flash 的 0.243750 写成 0.2438，
+// 导致「一键采用」后与 CSV 对不上、后台显示的倍率与导入值不同。
 // 价格为空 / 非正 / 非有限时返回兜底倍率，绝不给出偏低的倍率。
 func suggestedMultiplier(in, out, baseCost, fallback float64) float64 {
 	if fallback <= 0 || math.IsNaN(fallback) || math.IsInf(fallback, 0) {
@@ -803,7 +806,7 @@ func suggestedMultiplier(in, out, baseCost, fallback float64) float64 {
 	if w <= 0 || math.IsInf(w, 0) {
 		return fallback
 	}
-	return math.Round(w/baseCost*10000) / 10000
+	return math.Round(w/baseCost*1e6) / 1e6
 }
 
 // pricingFallback 让后台直接看到当前生效的兜底倍率与记账成本，

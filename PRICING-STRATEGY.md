@@ -206,7 +206,7 @@ m = W / 8                   # 8 = deepseek-flash 高峰输出价，保证基准�
 
 | 后台模型名（`model_resolved`） | 输入价 | 输出价 | 最坏 W | **m_B 推荐** | m_A 备选 | 取价依据 |
 |---|---:|---:|---:|---:|---:|---|
-| `doubao-seed-2.0-mini` | 0.05 | 0.05 | 0.06 | **0.007812** | 0.017857 | AFP 系数折算 |
+| `doubao-seed-2.0-mini` | 0.05 | 0.05 | 0.06 | **0.007813** | 0.017857 | AFP 系数折算 |
 | `doubao-seed-2.1-lite` | 0.10 | 0.10 | 0.12 | **0.015625** | 0.035714 | AFP 系数折算 |
 | `deepseek-v4-flash` | 0.10 | 0.10 | 0.12 | **0.015625** | 0.035714 | AFP 系数折算 |
 | `deepseek-v4.1-flash` ⚠ | 0.15 | 0.15 | 0.19 | **0.023438** | 0.053571 | AFP 系数折算 |
@@ -313,28 +313,11 @@ m = W / 8                   # 8 = deepseek-flash 高峰输出价，保证基准�
 1. **确认版本**：服务器已升级到 `d7619f4`，迁移 `006_credits.sql` 已执行（价格表已含 `credit_multiplier`）。
 2. **确认上游地域**：所有厂商 Base URL 指向中国内地 / 华北 2（北京），不是国际或美国节点。
 3. **整理路由规则**：按 §4 规则，一个真实模型名只绑一个上游；把不打算提供的模型从 alias 列表移除。
-4. **填价格与倍率**：后台 →「套餐与价格」逐条按 `PRICING-CONFIG.csv` 填写（`model` / `input_price_per_1m` / `output_price_per_1m` / `credit_multiplier` / `CNY`）。
-   批量初始化可用后台接口 `PUT /api/admin/pricing`（需管理员会话），示例：
+4. **一键配置（推荐）**：在服务器项目根目录执行 `bash scripts/apply-pricing.sh` 预演，确认后 `bash scripts/apply-pricing.sh --apply`。脚本直接读 `PRICING-CONFIG.csv`，一次幂等写入 **63 行生产价格倍率 + 三档套餐**，并跑 §5.2 式验收自检；默认跳过 8 行方舟仅测算与 `qwen-deep-research`，带存量订阅保护（有 active 订阅时拒绝原地改月费）。详见 `PRICING-SETUP.md` §4 方式三。
+   也可后台「套餐与价格」逐条填写（`model` / `input_price_per_1m` / `output_price_per_1m` / `credit_multiplier` / `CNY`），或经 `PUT /api/admin/pricing` 批量导入 —— **该接口只接受 `Authorization: Bearer <2FA 会话令牌>`（在浏览器 sessionStorage 的 `wb_admin_session`），不接受 Cookie**；用 Cookie 会全部返回 401。完整示例见 `PRICING-SETUP.md` §4 方式四。
 
-   ```python
-   import csv, json, urllib.request
-   BASE, COOKIE = "https://admin.aiporto.net", "SESSION_COOKIE=..."
-   with open("PRICING-CONFIG.csv", encoding="utf-8-sig") as f:
-       for row in csv.DictReader(f):
-           body = json.dumps({
-               "model": row["model"],
-               "input_price_per_1m": float(row["input_price_per_1m"]),
-               "output_price_per_1m": float(row["output_price_per_1m"]),
-               "credit_multiplier": float(row["credit_multiplier"]),
-               "currency": "CNY",
-           }).encode()
-           req = urllib.request.Request(BASE + "/api/admin/pricing", data=body,
-                headers={"Content-Type": "application/json", "Cookie": COOKIE}, method="PUT")
-           print(row["model"], urllib.request.urlopen(req).status)
-   ```
-
-5. **「一键采用全部建议倍率」现已安全**：后台 `listPricing` 的建议倍率已改为本方案的固定基准 `m = max(1.25 × 输入价, 输出价) ÷ PRICING_BASE_COST_PER_1M`，与 `PRICING-CONFIG.csv` 的 `credit_multiplier` 列逐行一致，可直接一键采用，也可按 CSV 导入。旧的「3:1 混合价 ÷ 全表最便宜混合价」口径已移除（它在 Agent 高输出占比下会亏本、且基准随价格表浮动）。新建价格时**倍率留空也会按兜底倍率保存**，不再有危险的默认 1 倍。
-6. **改套餐月费与额度**：按 §7 修改三档 `price_per_month`；**`monthly_token_limit` / `daily_token_limit` 必须 > 0**，填 0 等于不限制。
+5. **「一键采用全部建议倍率」现已安全**：后台 `listPricing` 的建议倍率已改为本方案的固定基准 `m = max(1.25 × 输入价, 输出价) ÷ PRICING_BASE_COST_PER_1M`，与 `PRICING-CONFIG.csv` 的 `credit_multiplier` 列逐行一致（**均保留 6 位小数**，与 `NUMERIC(12,6)` 一致；旧实现只保留 4 位，会把 `qwen-mt-flash` 的 0.243750 写成 0.2438）。`TestPricingConfigCSVIsConsistent` 会逐行反算 CSV，任何一侧漂移都会让测试失败。旧的「3:1 混合价 ÷ 全表最便宜混合价」口径已移除（它在 Agent 高输出占比下会亏本、且基准随价格表浮动）。新建价格时**倍率留空也会按兜底倍率保存**，不再有危险的默认 1 倍。
+6. **改套餐月费与额度**：按 §7 把三档 `price_per_month` 改为 **¥50 / ¥300 / ¥1,000**（方式三脚本已包含）；**`monthly_token_limit` / `daily_token_limit` 必须 > 0**，填 0 等于不限制。若已有存量订阅，按 `PRICING-SETUP.md` §2.4 另建套餐 code 而非原地改价。
 7. **校验（事前，必做）**：确认路由里每个真实模型名都在价格表有对应行。价格表按 `routing_rules.model`（真实模型名 / `model_resolved`）关联，**不是客户看到的 alias**；漏配不会报错，会走 §8.2 的兜底倍率（**不会亏本，但客户点数会消耗得很快，容易被投诉**）。
 
    ```sql

@@ -6,6 +6,8 @@
 
 这是一份**照着填就能用**的执行手册，不再重复价格推导。先建套餐，再配模型价格，最后核对路由并验收。
 
+> **最快路径**（服务器项目根目录）：`bash scripts/apply-pricing.sh` 预演 → `bash scripts/apply-pricing.sh --apply` 一次写入 63 行价格倍率 + 三档套餐 → 自动跑验收自检。详见 §4 方式三。下文 §2/§3 的后台手工填写、§4 方式一/二/四为备选或分步操作。
+
 ---
 
 ## 0. 一页结论
@@ -47,14 +49,18 @@
 
 ## 2. 套餐配置
 
-### 2.1 后台操作
+### 2.1 一键配置（推荐）
+
+在服务器项目根目录执行 `bash scripts/apply-pricing.sh --apply`（先不带参数预演），会按上表一次 upsert 三档套餐并顺带导入价格；默认带存量订阅保护，详见 §4 方式三。若只需调套餐、不碰价格，用 `--plans-only`。
+
+### 2.2 后台操作（备选 / 分步）
 
 1. 登录运营后台，进入 **套餐与价格**。
 2. 在 **新增可售套餐** 表单中，按上面的三档表逐项填写。
 3. 每填一档点一次 **新增套餐**。
 4. 已存在的套餐用列表里的 **编辑** 修改，不要重复新建同一个 code。
 
-### 2.2 字段对照
+### 2.3 字段对照
 
 | 后台字段 | 数据库字段 | 填写说明 |
 |---|---|---|
@@ -66,7 +72,7 @@
 | 每日点数额度 | `daily_token_limit` | 必须 > 0；防止一天耗尽月额度 |
 | 月费（元） | `price_per_month` | 必须 > 0 才会显示在购买页；币种默认 CNY |
 
-### 2.3 注意事项
+### 2.4 注意事项
 
 - **额度填 0 等于不限制**，这是 Lua 的设计，不是“额度为 0”。新套餐务必填正数。
 - 日点数用尽：次日 0 点恢复；月点数用尽：次月 1 号恢复。项目按 **UTC** 计算周期。
@@ -163,7 +169,10 @@
 
 ---
 
-## 4. 三种配置方式
+## 4. 四种配置方式
+
+> 只想一步到位 → **方式三**；只想先看差异 → 不带参数预演；已有自动化脚本走后台 API → 方式四。
+> 方式一/二是分步手工操作，适合已配好价格、只需重算倍率或个别微调的场景。
 
 ### 方式一：后台手工填写（适合少量模型）
 
@@ -172,7 +181,7 @@
 3. 点 **保存价格**。
 4. 倍率可以留空，后端会自动按兜底倍率保存；但建议按公式填，避免误用 20 倍。
 
-### 方式二：先填价格，再一键采用建议倍率（推荐）
+### 方式二：先填价格，再一键采用建议倍率（分步操作）
 
 1. 先录入所有模型的**输入价和输出价**，倍率可先留空。
 2. 点 **一键采用全部建议倍率**。
@@ -180,102 +189,81 @@
 
 > v3 起已修复旧算法，可以安全一键采用。旧版「按全表最便宜 3:1 混合价折算」的算法已移除。
 
-### 方式三：CSV 批量导入（适合一次初始化）
+### 方式三：一键脚本（推荐，一次完成价格 + 三档套餐）
 
-把下面脚本保存为 `import_pricing.py`，与 `PRICING-CONFIG.csv` 放在同一目录。
-
-```python
-#!/usr/bin/env python3
-import csv
-import json
-import os
-import sys
-import urllib.error
-import urllib.request
-
-BASE = os.environ.get("ADMIN_BASE", "https://admin.aiporto.net").rstrip("/")
-COOKIE = os.environ.get("ADMIN_COOKIE", "")
-CSV_PATH = os.environ.get("PRICING_CSV", "PRICING-CONFIG.csv")
-DRY_RUN = os.environ.get("DRY_RUN") == "1"
-INCLUDE_ARK = os.environ.get("INCLUDE_ARK_MEDIUM") == "1"
-SKIP = {
-    x.strip()
-    for x in os.environ.get("SKIP_MODELS", "qwen-deep-research").split(",")
-    if x.strip()
-}
-
-if not COOKIE and not DRY_RUN:
-    sys.exit("请先设置 ADMIN_COOKIE（登录后台后的会话 Cookie）")
-
-ok = skipped = failed = 0
-with open(CSV_PATH, encoding="utf-8-sig", newline="") as f:
-    for row in csv.DictReader(f):
-        model = row["model"].strip()
-        if not model:
-            continue
-        if model in SKIP:
-            print(f"SKIP {model} (SKIP_MODELS)")
-            skipped += 1
-            continue
-        if not INCLUDE_ARK and "仅测算" in row.get("group", ""):
-            print(f"SKIP {model} (方舟 Medium 仅测算)")
-            skipped += 1
-            continue
-
-        body = json.dumps({
-            "model": model,
-            "input_price_per_1m": float(row["input_price_per_1m"]),
-            "output_price_per_1m": float(row["output_price_per_1m"]),
-            "credit_multiplier": float(row["credit_multiplier"]),
-            "currency": row.get("currency") or "CNY",
-        }).encode("utf-8")
-
-        if DRY_RUN:
-            print(f"DRY  {model}  in={row['input_price_per_1m']} "
-                  f"out={row['output_price_per_1m']} m={row['credit_multiplier']}")
-            ok += 1
-            continue
-
-        req = urllib.request.Request(
-            BASE + "/api/admin/pricing",
-            data=body,
-            method="PUT",
-            headers={"Content-Type": "application/json", "Cookie": COOKIE},
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                print(f"OK   {model}  HTTP {resp.status}")
-                ok += 1
-        except urllib.error.HTTPError as e:
-            detail = e.read().decode("utf-8", "ignore")[:200]
-            print(f"FAIL {model}  HTTP {e.code} {detail}")
-            if e.code in (401, 403):
-                sys.exit("会话失效或无权限，请重新登录并更新 ADMIN_COOKIE")
-            failed += 1
-        except Exception as e:
-            print(f"FAIL {model}  {e}")
-            failed += 1
-
-print(f"\n完成：成功 {ok}，跳过 {skipped}，失败 {failed}")
-sys.exit(1 if failed else 0)
-```
-
-运行：
+仓库自带 `scripts/apply-pricing.sh`，直接读 `PRICING-CONFIG.csv`（单一数据源）生成幂等 SQL，**一次写入 63 行生产价格倍率 + 三档套餐（含月费 ¥50 / ¥300 / ¥1,000）**，并跑 §5.2 的验收自检。默认只读预演、不连数据库：
 
 ```bash
 cd /www/docker/aiporto
 
-# 1. 预演：只打印将导入哪些行，不写后台
-DRY_RUN=1 python3 import_pricing.py
+# 1. 预演：打印将执行的 SQL 与行数，不写库
+bash scripts/apply-pricing.sh
 
-# 2. 正式导入：先设置管理员会话 Cookie
-export ADMIN_COOKIE='这里粘贴会话Cookie'
-python3 import_pricing.py
+# 2. 只核对现状（只读自检，不改数据）
+bash scripts/apply-pricing.sh --verify
+
+# 3. 正式写入（单事务，失败整体回滚；写完自动跑验收自检）
+bash scripts/apply-pricing.sh --apply
 ```
 
-Cookie 获取：登录后台后打开浏览器开发者工具 → **Application → Cookies → admin.aiporto.net**，复制会话 Cookie 的 `名称=值`；也可在 Network 面板任意 `/api/admin/...` 请求的 Request Headers 中复制整段 `Cookie`。
+要点：
 
-如确需临时导入方舟测算行，可显式设置 `INCLUDE_ARK_MEDIUM=1`；**生产环境不建议**。
+- **幂等**：全部用 `ON CONFLICT (model) / (code) DO UPDATE`，重复执行结果一致。会覆盖同名价格行与三档套餐当前值，这是「按 CSV 配置」的预期行为；运营后续若要调价，请改 CSV 后再跑，或在后台改（不要重复跑脚本把它覆盖回去）。
+- **不进 `migrations/`**：`scripts/update.sh` 每次升级都会重跑全部迁移，价格与月费是运营可调整的业务数据，放进迁移会在升级时被反复覆盖。本脚本只在显式调用时执行。
+- **前置检查**：脚本断言 `model_pricing.credit_multiplier` 列存在（即 `migrations/006_credits.sql` 已执行），缺失立即报错回滚。
+- **存量订阅保护**：若 `starter/standard/pro` 已有 `active` 订阅，默认拒绝原地改月费（避免静默涨价），按 §2.4 另建套餐 code 或显式 `--force`。
+- **可拆分**：`--pricing-only` 只导价格、`--plans-only` 只调套餐；`INCLUDE_ARK_MEDIUM=1` 才导入 8 行方舟测算数据（生产不建议）；`SKIP_MODELS=模型A,模型B` 可额外跳过（默认已跳过 `qwen-deep-research`）。
+- 令牌无关的直连方式：脚本通过 `docker compose exec postgres psql` 写库，只需 `.env` 里的 `POSTGRES_USER` / `POSTGRES_DB`，**不需要登录后台**。
+
+### 方式四：经后台 API 导入（备选，需 2FA 会话令牌）
+
+无法直连数据库时才用。注意后台业务接口**只接受 `Authorization: Bearer <2FA 会话令牌>`，不接受 Cookie**：会话令牌放在浏览器 `sessionStorage` 的 `wb_admin_session`（8 小时有效，见 `frontend/src/api.js`），不是 Cookie。登录后台完成双因素验证后，在开发者工具 **Application → Session Storage** 复制该值，或复制任意 `/api/admin/...` 请求头里的 `Authorization` 值。
+
+```bash
+cd /www/docker/aiporto
+export ADMIN_BASE="https://admin.aiporto.net"
+export ADMIN_TOKEN='这里粘贴 2FA 会话令牌（不含 Bearer 前缀）'
+python3 - <<'PY'
+import csv, json, os, urllib.error, urllib.request
+
+BASE = os.environ["ADMIN_BASE"].rstrip("/")
+TOKEN = os.environ["ADMIN_TOKEN"]
+DRY_RUN = os.environ.get("DRY_RUN") == "1"
+INCLUDE_ARK = os.environ.get("INCLUDE_ARK_MEDIUM") == "1"
+# 默认排除超高价模型；SKIP_MODELS 为「额外」跳过（追加而非覆盖）。
+SKIP = {"qwen-deep-research"} | {x.strip() for x in os.environ.get("SKIP_MODELS", "").split(",") if x.strip()}
+
+def put(path, body):
+    req = urllib.request.Request(BASE + path, data=json.dumps(body).encode(),
+        method="PUT", headers={"Content-Type": "application/json",
+                                "Authorization": "Bearer " + TOKEN})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return resp.status
+
+ok = skipped = failed = 0
+with open("PRICING-CONFIG.csv", encoding="utf-8-sig", newline="") as f:
+    for row in csv.DictReader(f):
+        model = row["model"].strip()
+        if not model or model in SKIP or (not INCLUDE_ARK and "仅测算" in row.get("group", "")):
+            skipped += 1; continue
+        body = {"model": model,
+                "input_price_per_1m": float(row["input_price_per_1m"]),
+                "output_price_per_1m": float(row["output_price_per_1m"]),
+                "credit_multiplier": float(row["credit_multiplier"]),
+                "currency": row.get("currency") or "CNY"}
+        if DRY_RUN:
+            print("DRY ", model, body["credit_multiplier"]); ok += 1; continue
+        try:
+            put("/api/admin/pricing", body); print("OK  ", model); ok += 1
+        except urllib.error.HTTPError as e:
+            print("FAIL", model, e.code, e.read().decode("utf-8", "ignore")[:200]); failed += 1
+            if e.code in (401, 403): raise SystemExit("2FA 会话失效，请重新登录并更新 ADMIN_TOKEN")
+print(f"完成：成功 {ok}，跳过 {skipped}，失败 {failed}")
+raise SystemExit(1 if failed else 0)
+PY
+```
+
+预演先跑 `DRY_RUN=1`。此方式只导价格，**三档套餐仍需在后台按 §2 手工创建 / 编辑**（`POST /api/admin/plans`，字段见 §2.3）；如需一次完成请用方式三。
 
 ---
 
@@ -400,7 +388,10 @@ LIMIT 20;
 
 ## 8. 最终验收清单
 
-- [ ] 服务器版本 ≥ `2bcc047`
+- [ ] 服务器版本 ≥ `2bcc047`，`migrations/006_credits.sql` 已执行
+- [ ] `bash scripts/apply-pricing.sh`（预演）显示 63 行价格 + 3 档套餐
+- [ ] `bash scripts/apply-pricing.sh --apply` 执行成功，事务未回滚
+- [ ] `bash scripts/apply-pricing.sh --verify` 四条自检中「未配价格的启用路由」「非法价格/倍率」「额度 ≤ 0」均为空
 - [ ] 三档套餐已创建，月/日点数均 > 0
 - [ ] 套餐月费为 ¥50 / ¥300 / ¥1,000
 - [ ] 所有启用路由的真实模型都有价格行
@@ -408,6 +399,7 @@ LIMIT 20;
 - [ ] `qwen-deep-research` 未上架
 - [ ] 同名模型冲突已按就高值处理
 - [ ] 后台显示兜底倍率（默认 20，导入更高倍率后会抬升）
+- [ ] 后台「建议倍率」与 `PRICING-CONFIG.csv` 的 `credit_multiplier` 逐行一致（6 位小数）
 - [ ] 测试 Key 的 `usage_logs` 点数与快照正确
 - [ ] 额度用尽返回 429，周期重置后恢复
 

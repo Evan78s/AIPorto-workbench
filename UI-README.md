@@ -195,7 +195,8 @@
 
 | 环节 | 位置 | 行为 |
 | --- | --- | --- |
-| 倍率配置 | 后台「套餐与价格」下半页 | 按真实模型名填 `credit_multiplier`，公式 `m = max(1.25 × 输入单价, 输出单价) ÷ PRICING_BASE_COST_PER_1M`（默认 8）。列表的 `suggested_multiplier` 用同一固定基准算出，与 `PRICING-CONFIG.csv` 一致，可安全「一键采用全部建议倍率」；新建时倍率留空会按兜底倍率保存 |
+| **一键配置** | `scripts/apply-pricing.sh` | 服务器执行 `--apply`，按 `PRICING-CONFIG.csv` 一次幂等写入 63 行生产价格倍率 + 三档套餐（¥50 / ¥300 / ¥1,000），带单事务、存量订阅保护与验收自检；默认只读预演、`--verify` 只复核。见 `PRICING-SETUP.md` §4 方式三 |
+| 倍率配置 | 后台「套餐与价格」下半页 | 按真实模型名填 `credit_multiplier`，公式 `m = max(1.25 × 输入单价, 输出单价) ÷ PRICING_BASE_COST_PER_1M`（默认 8）。列表的 `suggested_multiplier` 用同一固定基准算出、**保留 6 位小数**（与 `NUMERIC(12,6)`、CSV 一致），可安全「一键采用全部建议倍率」；新建时倍率留空会按兜底倍率保存 |
 | 倍率生效 | `routing.routesFor` | 路由缓存 SQL `LEFT JOIN model_pricing`，倍率随候选通道一起返回；非法值（0 / 负 / 非有限）收敛到兜底倍率而非 1 |
 | **未配价格兜底** | `routing.routesSQL` 的 `fb` CTE | 路由放行但价格表无对应真实模型名时，按 `max(PRICING_FALLBACK_MULTIPLIER, 全表最大倍率)` 扣点、按 `生效倍率 × 8` 元/百万 token 写成本快照；**不免费、不亏本、账单不虚高**。后台 `GET /admin/pricing-fallback` 显示当前生效值 |
 | 月度硬闸 | `quota` Redis Lua `gw:cr:month:<tenant>:<YYYYMM>` | 请求前原子预扣点数，用尽返回 `429 quota exceeded: monthly_credits`，次月 1 号 `EXPIREAT` 自动重置；请求结束按真实用量校正 |

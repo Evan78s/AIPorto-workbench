@@ -1,7 +1,7 @@
 ﻿model,input_price_per_1m,output_price_per_1m,credit_multiplier,credit_multiplier_plan_a,currency,group,price_basis
 deepseek-flash,2.00,8.00,1.000000,2.285714,CNY,DeepSeek 官方直连,官方高峰/缓存未命中
 deepseek-v4-pro,12.00,27.00,3.375000,7.714286,CNY,DeepSeek 官方直连,官方高峰9/27 与百炼12/24 就高
-doubao-seed-2.0-mini,0.05,0.05,0.007812,0.017857,CNY,方舟 Medium（仅测算）,AFP 系数折算
+doubao-seed-2.0-mini,0.05,0.05,0.007813,0.017857,CNY,方舟 Medium（仅测算）,AFP 系数折算
 doubao-seed-2.1-lite,0.10,0.10,0.015625,0.035714,CNY,方舟 Medium（仅测算）,AFP 系数折算
 deepseek-v4-flash,0.10,0.10,0.015625,0.035714,CNY,方舟 Medium（仅测算）,AFP 系数折算
 deepseek-v4.1-flash,2.00,8.00,1.000000,2.285714,CNY,阿里百炼·第三方,就高取值（多上游同价名，详见文档 §4）：方舟 Medium（仅测算） 0.15/0.15 / 阿里百炼·第三方 2.00/8.00

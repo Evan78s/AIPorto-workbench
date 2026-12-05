@@ -275,8 +275,8 @@ export default function Plans() {
               <tr key={p.id}>
                 <td><code>{p.model}</code></td>
                 <td>{p.input_price_per_1m}</td><td>{p.output_price_per_1m}</td>
-                <td><strong>{Number(p.credit_multiplier || 1).toFixed(4)}</strong></td>
-                <td className="muted">{Number(p.suggested_multiplier || 1).toFixed(4)}</td>
+                <td><strong>{Number(p.credit_multiplier || 1).toFixed(6)}</strong></td>
+                <td className="muted">{Number(p.suggested_multiplier || 1).toFixed(6)}</td>
                 <td>{p.currency}</td>
                 <td>
                   <button className="secondary" onClick={() => {
