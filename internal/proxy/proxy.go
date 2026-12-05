@@ -120,7 +120,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		metrics.Observe(time.Since(started))
 		bg := context.Background()
 		actualTokens := promptTokens + completionTokens
-		h.limiter.Settle(bg, identity, requestID, estimate, actualTokens, used.Multiplier)
+		h.limiter.Settle(bg, identity, requestID, estimate, actualTokens, candidates[0].Multiplier, used.Multiplier)
 		var inPrice, outPrice *float64
 		if used.InputPrice != 0 || used.OutputPrice != 0 {
 			in, out := used.InputPrice, used.OutputPrice
@@ -328,7 +328,7 @@ func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
 		metrics.Observe(time.Since(started))
 		bg := context.Background()
 		actualTokens := promptTokens + completionTokens
-		h.limiter.Settle(bg, identity, requestID, estimate, actualTokens, used.Multiplier)
+		h.limiter.Settle(bg, identity, requestID, estimate, actualTokens, candidates[0].Multiplier, used.Multiplier)
 		var inPrice, outPrice *float64
 		if used.InputPrice != 0 || used.OutputPrice != 0 {
 			in, out := used.InputPrice, used.OutputPrice
@@ -578,12 +578,12 @@ func outputPreEstimate(body []byte) int {
 		MaxTokens int `json:"max_tokens"`
 	}
 	_ = json.Unmarshal(body, &obj)
-	out := 512
+	out := quota.PreEstimateOutputDefault
 	if obj.MaxTokens > 0 {
 		out = obj.MaxTokens
 	}
-	if out > 4096 {
-		out = 4096
+	if out > quota.PreEstimateOutputCap {
+		out = quota.PreEstimateOutputCap
 	}
 	return out
 }

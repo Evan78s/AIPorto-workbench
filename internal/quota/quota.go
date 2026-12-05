@@ -10,6 +10,14 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// 单次请求的「输出 token 预扣估算」口径。proxy 取 min(max_tokens, Cap)，
+// 未传 max_tokens 时用 Default；userapi 的额度诊断复用同一组常量，保证
+// 页面提示的预扣点数与网关 Lua 里的 estCredits 同源，不会出现两处硬编码漂移。
+const (
+	PreEstimateOutputDefault = 512
+	PreEstimateOutputCap     = 4096
+)
+
 // EstimateCredits 把 token 估算量按模型倍率折算成点数。
 // 倍率 <= 0 或非法值一律按基准 1 处理（不配价格的模型不放大额度）；
 // 结果向上取整，保证预扣只多不少，Settle 时再按真实用量校正回来。
@@ -224,7 +232,12 @@ func (l *Limiter) Acquire(ctx context.Context, id auth.Identity, reqID string, e
 }
 
 // Settle 使用 context.Background()，因为客户端断开后 request context 可能已取消。
-func (l *Limiter) Settle(ctx context.Context, id auth.Identity, reqID string, estimate, actual int, multiplier float64) {
+//
+// holdMultiplier 必须是 Acquire 时实际用于预扣的倍率（candidates[0]），
+// actualMultiplier 是请求最终命中的候选倍率（故障转移时可能与前者不同）。
+// 若两者混用同一个倍率重算预扣量，delta 会多退/少退一个差额，日、月计数器
+// 会永久残留这部分点数，表现为「额度没用多少却开始 429」。
+func (l *Limiter) Settle(ctx context.Context, id auth.Identity, reqID string, estimate, actual int, holdMultiplier, actualMultiplier float64) {
 	now := time.Now()
 	midnight := nextMidnight(now)
 	monthReset := nextMonthStart(now)
@@ -233,9 +246,16 @@ func (l *Limiter) Settle(ctx context.Context, id auth.Identity, reqID string, es
 		ConcKey(id.KeyID),
 		CreditMonthKey(id.TenantID, now),
 	}
-	args := []any{reqID, EstimateCredits(estimate, multiplier), EstimateCredits(actual, multiplier),
-		midnight, monthReset}
+	holdCredits, actCredits := settleCredits(estimate, actual, holdMultiplier, actualMultiplier)
+	args := []any{reqID, holdCredits, actCredits, midnight, monthReset}
 	_, _ = settleScript.Run(ctx, l.rdb, keys, args...).Result()
+}
+
+// settleCredits 把「当初预扣的量」与「实际用量」分别按各自的倍率折算。
+// 故障转移时 Acquire 用的是首个候选的倍率，实际命中的可能是另一个；
+// 二者共用一个倍率会让 delta 算错，日/月计数器永久残留或退回点数。
+func settleCredits(estimate, actual int, holdMultiplier, actualMultiplier float64) (int, int) {
+	return EstimateCredits(estimate, holdMultiplier), EstimateCredits(actual, actualMultiplier)
 }
 
 func nextMidnight(t time.Time) int64   { return NextMidnight(t).Unix() }

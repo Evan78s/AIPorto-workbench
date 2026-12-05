@@ -3,6 +3,8 @@ package userapi
 import (
 	"context"
 	"encoding/json"
+	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -89,6 +91,9 @@ func TestUserLimitsKeysSQLUsesServerTimeBounds(t *testing.T) {
 	if !strings.Contains(q, "SUM(u.credits)") {
 		t.Error("keys query must aggregate credits, not raw tokens")
 	}
+	if !strings.Contains(q, "today_tokens") {
+		t.Error("keys query must aggregate today's tokens to derive the observed credit multiplier")
+	}
 }
 
 // 重置点必须与 quota.Lua 的 EXPIREAT 一致：日重置早于月重置，且倒计时为正。
@@ -145,6 +150,8 @@ func TestUserLimitsResponseJSONFields(t *testing.T) {
 		`"balance"`, `"keys"`, `"daily_used"`, `"daily_limit"`, `"rpm_used"`,
 		`"concurrency_used"`, `"last_used_at"`, `"active_keys"`, `"max_key_pct"`,
 		`"per_key"`, `"limit_note"`, `"diagnosis"`,
+		`"effective_multiplier"`, `"fallback_multiplier"`, `"prehold_min"`, `"prehold_typical"`,
+		`"blocked_keys"`, `"min_remaining"`, `"daily_blocked"`,
 	} {
 		if !strings.Contains(string(b), field) {
 			t.Errorf("response JSON is missing %s", field)
@@ -162,6 +169,110 @@ func TestUserLimitsKeysSQLUsesKeyLevelLimits(t *testing.T) {
 	}
 	if strings.Contains(q, "p.rpm_limit") || strings.Contains(q, "JOIN plans") {
 		t.Error("keys query must not read plan template limits as the effective value")
+	}
+}
+
+// 生效倍率必须与 routing.routesSQL 的 GREATEST($2, MAX(...)) 同口径：
+// 漏配价格的模型按兜底倍率扣点，额度页要用同一个值估算单次预扣。
+func TestUserLimitsMaxMultiplierSQLMatchesRouting(t *testing.T) {
+	q := userLimitsMaxMultiplierSQL
+	for _, s := range []string{"MAX(credit_multiplier)", "COALESCE", "model_pricing"} {
+		if !strings.Contains(q, s) {
+			t.Errorf("max-multiplier query missing %q", s)
+		}
+	}
+	b, err := os.ReadFile("../routing/routing.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "GREATEST($2::float8") ||
+		!strings.Contains(string(b), "MAX(credit_multiplier)") {
+		t.Error("routing fallback no longer uses GREATEST(config, MAX(credit_multiplier))")
+	}
+}
+
+// 复现真实工单：日额度 100,000 点、已用 90,540（91%），但兜底倍率 20 时
+// 一次请求仅输出部分就预扣 81,920 点，剩余 9,460 点根本不够 → 429 daily_credits。
+func TestDiagnoseUserLimitsPreholdBlocksBeforeFullBar(t *testing.T) {
+	mult := 20.0
+	preholdMin := float64(quota.EstimateCredits(quota.PreEstimateOutputDefault, mult))
+	preholdTypical := float64(quota.EstimateCredits(quota.PreEstimateOutputCap, mult))
+	if preholdMin != 10240 || preholdTypical != 81920 {
+		t.Fatalf("prehold = %.0f / %.0f, want 10240 / 81920", preholdMin, preholdTypical)
+	}
+	remaining := float64(100000 - 90540) // 9460
+	if remaining >= preholdTypical {
+		t.Fatal("fixture no longer reproduces a 429 with a 91% progress bar")
+	}
+
+	resp := userLimitsResponse{
+		Monthly: newLimitGauge(96766, 1000000),
+		Daily: userLimitsDaily{
+			ActiveKeys: 1, ExhaustedKeys: 0, MaxKeyPct: 90.5,
+			EffectiveMultiplier: mult, PreholdMin: preholdMin, PreholdTypical: preholdTypical,
+			BlockedKeys: 1, MinRemaining: remaining,
+		},
+		Keys: []userLimitsKey{{ID: "k1", Status: "active", RPMLimit: 60, ConcurrencyLimit: 4}},
+	}
+	got := diagnoseUserLimits(resp)
+	if len(got) != 1 {
+		t.Fatalf("expected exactly one diagnosis, got %v", got)
+	}
+	for _, s := range []string{"daily_credits", "100%", "预扣", "81920", "9460", "兜底倍率"} {
+		if !strings.Contains(got[0], s) {
+			t.Errorf("diagnosis missing %q: %s", s, got[0])
+		}
+	}
+}
+
+// 预扣估算必须用「今日实际扣点倍率」，不能用兜底倍率：价格表导入后
+// 兜底值仍是 ~20，拿它估算会把正常 1 倍模型误判成「剩余不足一次请求」。
+func TestEstimationMultiplier(t *testing.T) {
+	cases := []struct {
+		name                      string
+		credits, tokens, fallback float64
+		want                      float64
+	}{
+		{"baseline 1x", 4527, 4527, 20, 1},
+		{"fallback 20x reproduced", 90540, 4527, 20, 20},
+		{"sub-1x cheap model", 156.25, 10000, 20, 0.015625},
+		{"no successful request today falls back", 0, 0, 20, 20},
+		{"tokens only falls back", 0, 100, 20, 20},
+		{"credits only falls back", 100, 0, 20, 20},
+		{"NaN guard", math.NaN(), 100, 20, 20},
+	}
+	for _, tc := range cases {
+		if got := estimationMultiplier(tc.credits, tc.tokens, tc.fallback); math.Abs(got-tc.want) > 1e-9 {
+			t.Errorf("%s: estimationMultiplier = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	// 用 1 倍观测值算出的典型预扣（4096）应远小于兜底 20 倍的 81920，
+	// 这正是「不误报」的关键：剩余 9460 点时 1 倍模型仍可发起请求。
+	if p := quota.EstimateCredits(quota.PreEstimateOutputCap, 1); p != 4096 {
+		t.Errorf("1x typical prehold = %d, want 4096", p)
+	}
+	if p := quota.EstimateCredits(quota.PreEstimateOutputCap, 20); p != 81920 {
+		t.Errorf("20x typical prehold = %d, want 81920", p)
+	}
+}
+
+func TestDailyKeyBlocked(t *testing.T) {
+	cases := []struct {
+		name    string
+		gauge   userLimitGauge
+		prehold float64
+		want    bool
+	}{
+		{"91% but remaining 9460 < 81920", newLimitGauge(90540, 100000), 81920, true},
+		{"healthy 10%", newLimitGauge(10000, 100000), 81920, false},
+		{"exhausted is reported separately", newLimitGauge(100000, 100000), 81920, false},
+		{"unlimited never blocked", newLimitGauge(999999, 0), 81920, false},
+		{"remaining equals prehold: Lua uses >, still allowed", newLimitGauge(18080, 100000), 81920, false},
+	}
+	for _, tc := range cases {
+		if got := dailyKeyBlocked(tc.gauge, tc.prehold); got != tc.want {
+			t.Errorf("%s: blocked = %v, want %v (gauge %+v)", tc.name, got, tc.want, tc.gauge)
+		}
 	}
 }
 

@@ -150,7 +150,7 @@
 | POST | `/api/user/logout` | 登出 |
 | GET | `/api/user/me` | 当前用户与套餐 |
 | GET | `/api/user/my-plan` | 套餐点数额度、本月点数/token、剩余点数 |
-| GET | `/api/user/limits` | 用户中心额度面板：月/日点数、RPM、并发四维度限额与实时用量、每把 Key 明细、重置时间、429 诊断；直接读 `gw:cr:* / gw:rpm:* / gw:conc:*` 硬闸计数器，Redis 不可用时降级到 `usage_logs` 并标 `source=ledger`。限额取 `api_keys` 实际值（套餐表只是开通模板）；所有查询由登录会话推导租户 |
+| GET | `/api/user/limits` | 用户中心额度面板：月/日点数、RPM、并发四维度限额与实时用量、每把 Key 明细、重置时间、429 诊断；直接读 `gw:cr:* / gw:rpm:* / gw:conc:*` 硬闸计数器，Redis 不可用时降级到 `usage_logs` 并标 `source=ledger`。另返回 `effective_multiplier`（实际扣点倍率）/ `fallback_multiplier` / `prehold_min` / `prehold_typical` / `blocked_keys`，用于诊断「进度条未满但剩余不足一次预扣」的 `429 daily_credits`。限额取 `api_keys` 实际值（套餐表只是开通模板）；所有查询由登录会话推导租户 |
 | GET | `/api/user/usage?days=` | 用户中心用量与账单：本月总览（含点数）、按天、按模型、充值记录；从登录会话推导租户 |
 | GET | `/api/user/usage.csv?days=` | 用户中心按天用量 CSV 导出（含 `credits` 列） |
 | GET | `/api/user/models` | 可调用的全部模型（别名/真实模型/厂商/优先级），与网关 `/v1/models` 同口径 |
@@ -200,7 +200,9 @@
 | 倍率生效 | `routing.routesFor` | 路由缓存 SQL `LEFT JOIN model_pricing`，倍率随候选通道一起返回；非法值（0 / 负 / 非有限）收敛到兜底倍率而非 1 |
 | **未配价格兜底** | `routing.routesSQL` 的 `fb` CTE | 路由放行但价格表无对应真实模型名时，按 `max(PRICING_FALLBACK_MULTIPLIER, 全表最大倍率)` 扣点、按 `生效倍率 × 8` 元/百万 token 写成本快照；**不免费、不亏本、账单不虚高**。后台 `GET /admin/pricing-fallback` 显示当前生效值 |
 | 月度硬闸 | `quota` Redis Lua `gw:cr:month:<tenant>:<YYYYMM>` | 请求前原子预扣点数，用尽返回 `429 quota exceeded: monthly_credits`，次月 1 号 `EXPIREAT` 自动重置；请求结束按真实用量校正 |
-| 每日硬闸 | `gw:cr:day:<key>:<YYYYMMDD>` | 同上，按 key + 日期，零点重置 |
+| 每日硬闸 | `gw:cr:day:<key>:<YYYYMMDD>` | 同上，按 key + 日期，零点重置。放行条件是 `已用 + 本次预扣 ≤ 上限`（不是「已用 < 上限」），所以剩余点数不够一次请求时，进度条即使只有 90% 也会返回 `429 daily_credits` |
+| 请求预扣 | `proxy.outputPreEstimate` + `quota.EstimateCredits` | 预扣 =（输入 token 估算 + `min(max_tokens, 4096)`，`max_tokens` 缺省 512）× 该候选倍率，向上取整；请求结束由 `Settle` 按真实用量校正。**故障转移时预扣用首个候选倍率、结算用实际命中倍率**，两者分开传，否则计数器会残留差额 |
+| 预扣诊断 | `/api/user/limits` → `diagnosis` | 用「今日已入账点数 ÷ token」反算**实际扣点倍率**（今日无成功请求才回退到 `max(PRICING_FALLBACK_MULTIPLIER, 价格表最大倍率)`），据此算典型预扣并标出 `daily_blocked` 的 Key。不能直接用兜底倍率估算——价格表导入后它仍约为 20，会把正常 1 倍模型误判成「剩余不足一次请求」 |
 | 价格快照 | `usage_logs` | 写入 `credits`、`credit_multiplier_snapshot`、`input_price_snapshot`、`output_price_snapshot`；`v_usage_cost` 优先用快照算 cost，**改价/改倍率不重算历史账单** |
 | 余额 | `v_tenant_balance` | 充值/退款/调整 − 已计量费用，只用于展示与告警，不拦调用 |
 

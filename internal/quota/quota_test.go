@@ -2,6 +2,7 @@ package quota
 
 import (
 	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +56,50 @@ func TestNextMonthStart(t *testing.T) {
 	at := time.Date(2026, 12, 3, 12, 0, 0, 0, loc)
 	if nextMidnight(at) >= nextMonthStart(at) {
 		t.Fatal("daily reset must happen before monthly reset")
+	}
+}
+
+// 预扣估算口径必须单点定义：proxy 只能引用 quota 的常量，否则额度页
+// 算出的「一次请求预扣」会和网关 Lua 里的 estCredits 漂移，429 又解释不清。
+func TestPreEstimateConstantsAreSingleSourced(t *testing.T) {
+	if PreEstimateOutputDefault != 512 || PreEstimateOutputCap != 4096 {
+		t.Fatalf("pre-estimate constants changed: %d / %d", PreEstimateOutputDefault, PreEstimateOutputCap)
+	}
+	b, err := os.ReadFile("../proxy/proxy.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	for _, s := range []string{"quota.PreEstimateOutputDefault", "quota.PreEstimateOutputCap"} {
+		if !strings.Contains(src, s) {
+			t.Errorf("proxy.go must reference %s instead of a hardcoded number", s)
+		}
+	}
+	if strings.Contains(src, "out := 512") || strings.Contains(src, "out = 4096") {
+		t.Error("proxy.go still has hardcoded pre-estimate numbers")
+	}
+}
+
+// 故障转移时预扣用的是首个候选的倍率，实际命中的是另一个；结算必须
+// 只把「当初预扣量」退回，最终计数器应等于实际用量 × 实际倍率。
+func TestSettleCreditsKeepsMultipliersSeparate(t *testing.T) {
+	estimate, actual := 5000, 800
+	holdMult, actualMult := 1.0, 3.375
+	hold, act := settleCredits(estimate, actual, holdMult, actualMult)
+	if hold != 5000 {
+		t.Errorf("hold credits = %d, want 5000 (first candidate's multiplier)", hold)
+	}
+	if act != 2700 {
+		t.Errorf("actual credits = %d, want 2700 (ceil(800 * 3.375))", act)
+	}
+	// Lua 的 delta = act - est，计数器最终 = est + delta = act。
+	if final := hold + (act - hold); final != act {
+		t.Errorf("counter after settle = %d, want %d", final, act)
+	}
+	// 反例：误把实际倍率套到预扣上，计数器会被多退到 0（等于白用）。
+	wrongHold, _ := settleCredits(estimate, actual, actualMult, actualMult)
+	if wrongFinal := hold + (act - wrongHold); wrongFinal == act {
+		t.Error("using one shared multiplier must not produce the same settled value")
 	}
 }
 

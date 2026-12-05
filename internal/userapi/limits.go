@@ -39,6 +39,7 @@ const userLimitsKeysSQL = `
 	       COALESCE(k.daily_token_limit,0)::bigint,
 	       COALESCE(SUM(u.credits) FILTER (WHERE u.created_at >= $2), 0)::float8 AS month_credits,
 	       COALESCE(SUM(u.credits) FILTER (WHERE u.created_at >= $3), 0)::float8 AS today_credits,
+	       COALESCE(SUM(u.prompt_tokens + u.completion_tokens) FILTER (WHERE u.created_at >= $3), 0)::float8 AS today_tokens,
 	       COALESCE(COUNT(u.id) FILTER (WHERE u.created_at >= $2), 0)::bigint AS month_requests,
 	       MAX(u.created_at)::text AS last_used_at
 	FROM api_keys k
@@ -48,6 +49,11 @@ const userLimitsKeysSQL = `
 	         k.rpm_limit, k.concurrency_limit, k.daily_token_limit
 	ORDER BY k.created_at DESC
 	LIMIT 20`
+
+// 生效倍率与 routing.routesSQL 的 GREATEST 口径一致：没配价格的模型按
+// max(配置兜底倍率, 价格表当前最大倍率) 预扣。用同一个值估算单次请求预扣，
+// 才能解释「进度条没到 100% 却返回 429 daily_credits」。
+const userLimitsMaxMultiplierSQL = `SELECT COALESCE(MAX(credit_multiplier)::float8, 0) FROM model_pricing`
 
 // 余额只用于账单展示，不参与调用拦截；口径与 userUsageOverviewSQL 一致。
 const userLimitsBalanceSQL = `
@@ -79,13 +85,19 @@ type userLimitGauge struct {
 }
 
 type userLimitsDaily struct {
-	LimitPerKey   bool    `json:"limit_per_key"`
-	KeyLimit      float64 `json:"key_limit"`
-	TotalUsed     float64 `json:"total_used"`
-	ExhaustedKeys int     `json:"exhausted_keys"`
-	ActiveKeys    int     `json:"active_keys"`
-	MaxKeyPct     float64 `json:"max_key_pct"`
-	Note          string  `json:"note"`
+	LimitPerKey         bool    `json:"limit_per_key"`
+	KeyLimit            float64 `json:"key_limit"`
+	TotalUsed           float64 `json:"total_used"`
+	ExhaustedKeys       int     `json:"exhausted_keys"`
+	ActiveKeys          int     `json:"active_keys"`
+	MaxKeyPct           float64 `json:"max_key_pct"`
+	EffectiveMultiplier float64 `json:"effective_multiplier"`
+	FallbackMultiplier  float64 `json:"fallback_multiplier"`
+	PreholdMin          float64 `json:"prehold_min"`
+	PreholdTypical      float64 `json:"prehold_typical"`
+	BlockedKeys         int     `json:"blocked_keys"`
+	MinRemaining        float64 `json:"min_remaining"`
+	Note                string  `json:"note"`
 }
 
 // RPM / 并发与日点数一样是「按每把 Key 独立」的硬闸：Used 是各 Key 当前合计瞬时值，
@@ -107,6 +119,7 @@ type userLimitsKey struct {
 	DailyRemaining   float64 `json:"daily_remaining"`
 	DailyPct         float64 `json:"daily_pct"`
 	DailyExhausted   bool    `json:"daily_exhausted"`
+	DailyBlocked     bool    `json:"daily_blocked"`
 	DailyUnlimited   bool    `json:"daily_unlimited"`
 	RPMLimit         float64 `json:"rpm_limit"`
 	RPMUsed          float64 `json:"rpm_used"`
@@ -154,6 +167,15 @@ func diagnoseUserLimits(r userLimitsResponse) []string {
 	if r.Daily.ExhaustedKeys > 0 {
 		out = append(out, fmt.Sprintf("有 %d 把 API Key 的当日点数已用尽：用这些 Key 的请求会返回 429，每日零点自动恢复，换一把还有额度的 Key 也可继续调用。", r.Daily.ExhaustedKeys))
 	}
+	// 进度条没满却照样 429：Lua 的放行条件是「已用 + 本次请求预扣 <= 上限」，
+	// 不是「已用 < 上限」。剩余点数不够一次预扣时，页面看着还有额度，请求
+	// 却在入口被拒。这是最常见的工单来源，必须单独诊断出来。
+	if r.Daily.BlockedKeys > 0 {
+		out = append(out, fmt.Sprintf(
+			"有 %d 把 API Key 当日剩余点数已不足以完成一次请求（最少仅剩 %.0f 点）：网关放行条件是「已用 + 本次预扣 ≤ 上限」，预扣按（输入 token 估算 + 最多 %d 输出 token）× 当前扣点倍率 %.4f 估算，仅输出部分就需约 %.0f 点（最乐观也要 %.0f 点），输入还会叠加。所以进度条即使没到 100%% 也会返回 429 daily_credits。若该倍率明显高于 1（例如 20），说明有模型按真实上游模型名没匹配到价格行、走了兜底倍率，可用 `bash scripts/apply-pricing.sh --verify` 查看「未配价格的启用路由」。可等每日零点重置、换一把还有额度的 Key，或调高该 Key 的单日点数额度。",
+			r.Daily.BlockedKeys, r.Daily.MinRemaining, quota.PreEstimateOutputCap,
+			r.Daily.EffectiveMultiplier, r.Daily.PreholdTypical, r.Daily.PreholdMin))
+	}
 	rpmBlocked, concBlocked := false, false
 	for _, k := range r.Keys {
 		if k.Status != "active" {
@@ -199,10 +221,31 @@ func newLimitGauge(used, limit float64) userLimitGauge {
 	}
 }
 
+// estimationMultiplier 用今日已入账点数 / token 反算实际扣点倍率。
+// 今日还没有成功入账的请求时回退到兜底倍率（保守估计）。
+func estimationMultiplier(todayCredits, todayTokens, fallback float64) float64 {
+	if todayTokens <= 0 || todayCredits <= 0 {
+		return fallback
+	}
+	v := todayCredits / todayTokens
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return fallback
+	}
+	return v
+}
+
+// dailyKeyBlocked 判定「进度条没满但已经发不出请求」：网关按
+// used + 本次预扣 > limit 拦截，所以剩余不足一次典型预扣时，即使 UsedPct
+// 只有 90% 也会返回 429 daily_credits。已用尽的 Key 由 ExhaustedKeys 单独报。
+func dailyKeyBlocked(g userLimitGauge, preholdTypical float64) bool {
+	return !g.Unlimited && !g.Exhausted && g.Remaining < preholdTypical
+}
+
 type userLimitsKeyRow struct {
 	id, prefix, status, createdAt string
 	rpm, conc, daily              int64
 	monthCredits, todayCredits    float64
+	todayTokens                   float64
 	monthRequests                 int64
 	lastUsedAt                    *string
 }
@@ -369,7 +412,7 @@ func (a *API) userLimits(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var k userLimitsKeyRow
 		if err := rows.Scan(&k.id, &k.prefix, &k.status, &k.createdAt,
-			&k.rpm, &k.conc, &k.daily, &k.monthCredits, &k.todayCredits,
+			&k.rpm, &k.conc, &k.daily, &k.monthCredits, &k.todayCredits, &k.todayTokens,
 			&k.monthRequests, &k.lastUsedAt); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
@@ -387,6 +430,29 @@ func (a *API) userLimits(w http.ResponseWriter, r *http.Request) {
 	}
 	counters := a.readLimitCounters(ctx, tenantID, keyIDs, now)
 
+	// 兜底倍率与 routing.routesSQL 的 GREATEST($2, MAX(credit_multiplier)) 同口径。
+	var maxConfiguredMult float64
+	if err := a.pg.QueryRow(ctx, userLimitsMaxMultiplierSQL).Scan(&maxConfiguredMult); err != nil {
+		maxConfiguredMult = 0
+	}
+	fallbackMult := math.Max(a.cfg.PricingFallbackMultiplier, maxConfiguredMult)
+	if math.IsNaN(fallbackMult) || math.IsInf(fallbackMult, 0) || fallbackMult <= 0 {
+		fallbackMult = 1
+	}
+
+	// 用「今日已入账点数 / 今日已入账 token」反算真实扣点倍率。
+	// 兜底倍率在价格表导入后仍约为 20（= max(20, 全表最大倍率)），拿它估算
+	// 预扣会把正常 1 倍模型误判成「剩余不足一次请求」。只有今日还没有成功
+	// 入账的请求时才回退到兜底倍率（保守估计）。
+	todayCredits, todayTokens := 0.0, 0.0
+	for _, k := range keyRows {
+		todayCredits += k.todayCredits
+		todayTokens += k.todayTokens
+	}
+	effectiveMult := estimationMultiplier(todayCredits, todayTokens, fallbackMult)
+	preholdMin := float64(quota.EstimateCredits(quota.PreEstimateOutputDefault, effectiveMult))
+	preholdTypical := float64(quota.EstimateCredits(quota.PreEstimateOutputCap, effectiveMult))
+
 	var balance float64
 	_ = a.pg.QueryRow(ctx, userLimitsBalanceSQL, tenantID).Scan(&balance)
 	resp.Balance = balance
@@ -399,7 +465,7 @@ func (a *API) userLimits(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp.Source = "redis"
-	resp.SourceNote = "实时口径：直接读取网关限流计数器，与 429 判定完全一致；包含正在处理中的请求预扣。"
+	resp.SourceNote = "实时口径：已用点数直接读取网关限流计数器（含正在处理中的请求预扣）；请求是否放行还取决于本次请求的预扣量，详见下方 429 诊断。"
 	if !counters.ok {
 		resp.Source = "ledger"
 		resp.SourceNote = "账单口径：限流计数器暂不可用，已用点数按已入账的用量统计，可能比实时值略小。"
@@ -433,11 +499,16 @@ func (a *API) userLimits(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp.Daily = userLimitsDaily{
-		LimitPerKey: true,
-		KeyLimit:    maxDaily,
-		ActiveKeys:  activeKeys,
-		Note:        "单日点数上限按每把 API Key 独立计算与重置，多把 Key 的额度不会互相叠加；这里显示单把 Key 的最高上限，逐把精确用量见下方明细。",
+		LimitPerKey:         true,
+		KeyLimit:            maxDaily,
+		ActiveKeys:          activeKeys,
+		EffectiveMultiplier: effectiveMult,
+		FallbackMultiplier:  fallbackMult,
+		PreholdMin:          preholdMin,
+		PreholdTypical:      preholdTypical,
+		Note:                "单日点数上限按每把 API Key 独立计算与重置，多把 Key 的额度不会互相叠加；这里显示单把 Key 的最高上限，逐把精确用量见下方明细。网关会在请求入口先预扣本次请求点数，因此进度条未满但剩余不足一次请求时也会返回 429。",
 	}
+	minRemaining := -1.0
 	resp.Keys = make([]userLimitsKey, 0, len(keyRows))
 	for _, k := range keyRows {
 		dayUsed := k.todayCredits
@@ -448,11 +519,13 @@ func (a *API) userLimits(w http.ResponseWriter, r *http.Request) {
 			concUsed = counters.conc[k.id]
 		}
 		gauge := newLimitGauge(dayUsed, float64(k.daily))
+		// 未用尽但剩余不够一次典型请求预扣：进度条看着还有额度，实际会被 429。
+		dailyBlocked := dailyKeyBlocked(gauge, preholdTypical)
 		view := userLimitsKey{
 			ID: k.id, Prefix: k.prefix, Status: k.status, CreatedAt: k.createdAt,
 			DailyLimit: gauge.Limit, DailyUsed: gauge.Used,
 			DailyRemaining: gauge.Remaining, DailyPct: gauge.UsedPct,
-			DailyExhausted: gauge.Exhausted, DailyUnlimited: gauge.Unlimited,
+			DailyExhausted: gauge.Exhausted, DailyBlocked: dailyBlocked, DailyUnlimited: gauge.Unlimited,
 			RPMLimit: float64(k.rpm), RPMUsed: rpmUsed,
 			ConcurrencyLimit: float64(k.conc), ConcurrencyUsed: concUsed,
 			MonthCredits: k.monthCredits, TodayCredits: k.todayCredits,
@@ -466,11 +539,19 @@ func (a *API) userLimits(w http.ResponseWriter, r *http.Request) {
 			resp.Daily.MaxKeyPct = math.Max(resp.Daily.MaxKeyPct, gauge.UsedPct)
 			if gauge.Exhausted {
 				resp.Daily.ExhaustedKeys++
+			} else if !gauge.Unlimited {
+				if minRemaining < 0 || gauge.Remaining < minRemaining {
+					minRemaining = gauge.Remaining
+				}
+				if dailyBlocked {
+					resp.Daily.BlockedKeys++
+				}
 			}
 			resp.RPM.Used += rpmUsed
 			resp.Concurrency.Used += concUsed
 		}
 	}
+	resp.Daily.MinRemaining = math.Max(0, minRemaining)
 	resp.RPM.Limit = maxRPM
 	resp.RPM.PerKey = true
 	resp.RPM.LimitNote = "RPM 与并发按每把 Key 独立计数与拦截：上限为单把 Key 的值，已用为各 Key 当前合计瞬时值，二者不能直接相除。"
@@ -478,7 +559,7 @@ func (a *API) userLimits(w http.ResponseWriter, r *http.Request) {
 	resp.Concurrency.PerKey = true
 	resp.Concurrency.LimitNote = resp.RPM.LimitNote
 	resp.Diagnosis = diagnoseUserLimits(resp)
-	resp.Note = "点数 =（输入 + 输出 token）× 模型倍率；用尽后请求返回 429，按上方时间自动重置。账户余额只用于账单展示，不参与调用拦截。"
+	resp.Note = fmt.Sprintf("点数 =（输入 + 输出 token）× 模型倍率；当前扣点倍率约 %.4f（漏配价格的模型按兜底倍率 %.4f 扣点），一次请求会先预扣至少 %.0f 点、典型约 %.0f 点（输入 token 另计），剩余不足即返回 429，按上方时间自动重置。账户余额只用于账单展示，不参与调用拦截。", effectiveMult, fallbackMult, preholdMin, preholdTypical)
 
 	writeJSON(w, 200, resp)
 }

@@ -99,6 +99,9 @@ export default function QuotaPanel({ compact = false }) {
   const plan = data.plan || {}
   const keys = data.keys || []
   const diagnosis = data.diagnosis || []
+  const dailyHint = (daily.note || '') + (daily.prehold_typical > 0
+    ? ` 当前扣点倍率 ${Number(daily.effective_multiplier || 0).toFixed(4)}（兜底 ${Number(daily.fallback_multiplier || 0).toFixed(4)}）：一次请求仅输出部分就预扣约 ${num(daily.prehold_typical)} 点（输入 token 另计）。`
+    : '')
 
   const toolbar = (
     <div className="quota-toolbar">
@@ -137,12 +140,12 @@ export default function QuotaPanel({ compact = false }) {
       />
       <Gauge
         label="单日点数（每把 Key 独立）"
-        headline={daily.exhausted_keys > 0 ? `${daily.exhausted_keys} / ${daily.active_keys} 把已用尽` : `${Math.round(daily.max_key_pct || 0)}%（最高一把）`}
+        headline={daily.exhausted_keys > 0 ? `${daily.exhausted_keys} / ${daily.active_keys} 把已用尽` : daily.blocked_keys > 0 ? `${daily.blocked_keys} 把剩余不足一次请求` : `${Math.round(daily.max_key_pct || 0)}%（最高一把）`}
         pct={daily.max_key_pct}
-        tone={daily.exhausted_keys > 0 ? 'danger' : ''}
+        tone={daily.exhausted_keys > 0 || daily.blocked_keys > 0 ? 'danger' : ''}
         left={`今日累计 ${num(daily.total_used)} 点`}
         right={daily.key_limit > 0 ? `单 Key 上限 ${num(daily.key_limit)} 点` : '单 Key 不限'}
-        hint={daily.note}
+        hint={dailyHint}
       />
       <Gauge
         label="每分钟请求（RPM）"
@@ -248,7 +251,9 @@ export default function QuotaPanel({ compact = false }) {
                       <div className="progress-fill" style={{ width: Math.min(100, k.daily_pct || 0) + '%', background: gaugeColor(k.daily_pct || 0, k.daily_exhausted ? 'danger' : '') }} />
                     </div>
                   )}
-                  <div className="muted">{k.daily_unlimited ? '不拦截' : k.daily_exhausted ? '已用尽 · 429' : `剩余 ${num(k.daily_remaining)} 点`}</div>
+                  <div className={k.daily_blocked ? 'quota-exhausted' : 'muted'}>
+                    {k.daily_unlimited ? '不拦截' : k.daily_exhausted ? '已用尽 · 429' : k.daily_blocked ? `剩余 ${num(k.daily_remaining)} 点 · 不足一次请求` : `剩余 ${num(k.daily_remaining)} 点`}
+                  </div>
                 </td>
                 <td>{k.rpm_limit > 0 ? `${num(k.rpm_used)} / ${num(k.rpm_limit)}` : '不限'}</td>
                 <td>{k.concurrency_limit > 0 ? `${num(k.concurrency_used)} / ${num(k.concurrency_limit)}` : '不限'}</td>
@@ -261,7 +266,7 @@ export default function QuotaPanel({ compact = false }) {
           </tbody>
         </table>
         <p className="quota-footnote muted" style={{ marginTop: 10 }}>
-          日点数、RPM、并发都按每把 Key 独立计数与拦截；本月点数为租户级共用。已停用的 Key 不消耗额度，也不会触发 429。
+          日点数、RPM、并发都按每把 Key 独立计数与拦截；本月点数为租户级共用。已停用的 Key 不消耗额度，也不会触发 429。网关在请求入口先预扣本次请求点数，剩余不足一次预扣时即使进度条未满也会返回 429 daily_credits。
         </p>
       </div>
 
