@@ -75,6 +75,7 @@ export const userAPI = {
   updateProfile: (nickname) => call('/user/profile', { method: 'PATCH', auth: true, body: { nickname } }),
   changePassword: (oldPassword, newPassword) => call('/user/password', { method: 'POST', auth: true, body: { old_password: oldPassword, new_password: newPassword } }),
   myPlan: () => call('/user/my-plan', { auth: true }),
+  upgradeQuotes: () => call('/user/upgrade/quotes', { auth: true }),
   limits: () => call('/user/limits', { auth: true }),
   usage: (days = 30) => call('/user/usage?days=' + encodeURIComponent(days), { auth: true }),
   downloadUsageCSV: (days = 30) => downloadAuthorizedCSV('/user/usage.csv?days=' + encodeURIComponent(days), 'aiporto-usage.csv'),

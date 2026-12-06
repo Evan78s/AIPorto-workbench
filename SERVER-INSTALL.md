@@ -312,6 +312,22 @@ docker compose -f docker-compose.prod.yaml down
 
 如果你是在旧版本（只有 MVP）的数据卷上升级，需要手动补三个迁移，命令见 `DEPLOYMENT.md` 第 6 节。
 
+**升级到含「套餐升级合并」的版本后（`007_upgrade_merge.sql`）**，定价与存量数据按顺序显式处理一次（不要写进迁移，迁移每次 `update.sh` 都会重跑）：
+
+```bash
+# 1. 对齐历史存量：重复购买后订阅没升档、手里多把 Key 的用户
+bash scripts/fix-upgrade-merge.sh          # 只读预演，先看清单
+bash scripts/fix-upgrade-merge.sh --apply  # 单事务写入
+bash scripts/fix-upgrade-merge.sh --verify # 验收
+
+# 2. 价格倍率与三档套餐（默认只读预演，--apply 才写库）
+bash scripts/apply-pricing.sh
+bash scripts/apply-pricing.sh --apply
+bash scripts/apply-pricing.sh --verify     # 重点看 ④ 存量 Key 日点数、⑤ 存量升级合并残留
+```
+
+`--verify` 的 ⑤ 列出「订阅档位低于已付最高档 / 多把 active Key」，非空就再跑一次修复脚本。详见 `PRICING-SETUP.md` §9。
+
 ---
 
 ## 上线前必须确认的 5 件事
@@ -337,6 +353,8 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/api/admin/tenants
 
 第 5 条输出 `401` 才对；输出 `200` 说明双因素没生效，**立刻停止上线**。
 
+如果本次升级包含 `007_upgrade_merge.sql`（套餐升级合并），再补一条：`bash scripts/fix-upgrade-merge.sh --verify` 的 ①/③ 为空、`bash scripts/apply-pricing.sh --verify` 的第 ⑤ 项「存量升级合并待修复」为空；非空说明还有历史「重复购买 / 多把 Key」没对齐，按第 9 步先跑修复脚本再上线。
+
 ---
 
 ## 出问题了先看这里
@@ -351,6 +369,9 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/api/admin/tenants
 | SSE 一次性返回全部内容 | 中间有代理缓冲了。确认用了 `curl -N`；若经过 nginx，确认 `proxy_buffering off` |
 | 费用一直显示 0 | 后台「套餐与价格」没录模型价格，或价格里的模型名和真实模型名不一致。新版本会按兜底倍率扣点、按兜底价记成本，**不会再显示 0**；若仍为 0，说明网关未升级到含兜底的版本。可在「套餐与价格」页查看生效兜底倍率 |
 | 升级后报 `relation ... does not exist` | 老数据卷没补迁移，执行 `DEPLOYMENT.md` 第 6 节 |
+| 用户再买一次套餐又发了一把 Key / 订阅没升档 | 旧版本逻辑。先 `bash scripts/update.sh` 升级到含 `007_upgrade_merge.sql` 的版本，再按第 9 步跑 `scripts/fix-upgrade-merge.sh` 对齐存量；新订单从此是「升级补差价、沿用原 Key」 |
+| 升级单在后台点「补发密钥」被拒 | 预期行为：升级合并不发新 Key，接口对 `order_kind=upgrade` 返回 409；请让用户在「我的套餐」自助轮换 |
+| 升级后「本月已用」点数突然变大 | 不是多扣点数，是按已用比例补差价的「升级折算量」；用户端 `/quota` 会单独拆出真实消耗并说明，次月 1 号自动恢复完整额度 |
 | 客户 key 明文找不到了 | 无法找回，只能在后台重新签发一把 |
 
 ---

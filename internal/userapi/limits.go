@@ -132,29 +132,41 @@ type userLimitsKey struct {
 	LastUsedAt       *string `json:"last_used_at"`
 }
 
+// userLimitsUpgradeGuard 把「本月已用」里因升级合并注入的折算量单独标出来。
+// 升级会往月计数器注入 guardOffset，使进度条保持连续；绝对已用数字会跳变，
+// 不解释就会被当成「凭空多扣点数」。real_used = monthly.used - guard_offset。
+type userLimitsUpgradeGuard struct {
+	Active        bool    `json:"active"`
+	GuardOffset   float64 `json:"guard_offset"`
+	RealUsed      float64 `json:"real_used"`
+	NextMonthFull float64 `json:"next_month_full"`
+	Note          string  `json:"note"`
+}
+
 type userLimitsResponse struct {
-	HasTenant           bool              `json:"has_tenant"`
-	ServerTime          string            `json:"server_time"`
-	Timezone            string            `json:"timezone"`
-	TimezoneOffsetHours int               `json:"timezone_offset_hours"`
-	TimezoneLabel       string            `json:"timezone_label"`
-	DailyResetAt        string            `json:"daily_reset_at"`
-	DailyResetBeijing   string            `json:"daily_reset_beijing"`
-	DailyResetInSeconds int64             `json:"daily_reset_in_seconds"`
-	MonthlyResetAt      string            `json:"monthly_reset_at"`
-	MonthlyResetBeijing string            `json:"monthly_reset_beijing"`
-	BillingPeriodStart  string            `json:"billing_period_start"`
-	Plan                userLimitsPlan    `json:"plan"`
-	Source              string            `json:"source"`
-	SourceNote          string            `json:"source_note"`
-	Monthly             userLimitGauge    `json:"monthly"`
-	Daily               userLimitsDaily   `json:"daily"`
-	RPM                 userLimitsInstant `json:"rpm"`
-	Concurrency         userLimitsInstant `json:"concurrency"`
-	Balance             float64           `json:"balance"`
-	Keys                []userLimitsKey   `json:"keys"`
-	Diagnosis           []string          `json:"diagnosis"`
-	Note                string            `json:"note"`
+	HasTenant           bool                   `json:"has_tenant"`
+	ServerTime          string                 `json:"server_time"`
+	Timezone            string                 `json:"timezone"`
+	TimezoneOffsetHours int                    `json:"timezone_offset_hours"`
+	TimezoneLabel       string                 `json:"timezone_label"`
+	DailyResetAt        string                 `json:"daily_reset_at"`
+	DailyResetBeijing   string                 `json:"daily_reset_beijing"`
+	DailyResetInSeconds int64                  `json:"daily_reset_in_seconds"`
+	MonthlyResetAt      string                 `json:"monthly_reset_at"`
+	MonthlyResetBeijing string                 `json:"monthly_reset_beijing"`
+	BillingPeriodStart  string                 `json:"billing_period_start"`
+	Plan                userLimitsPlan         `json:"plan"`
+	Source              string                 `json:"source"`
+	SourceNote          string                 `json:"source_note"`
+	Monthly             userLimitGauge         `json:"monthly"`
+	UpgradeGuard        userLimitsUpgradeGuard `json:"upgrade_guard"`
+	Daily               userLimitsDaily        `json:"daily"`
+	RPM                 userLimitsInstant      `json:"rpm"`
+	Concurrency         userLimitsInstant      `json:"concurrency"`
+	Balance             float64                `json:"balance"`
+	Keys                []userLimitsKey        `json:"keys"`
+	Diagnosis           []string               `json:"diagnosis"`
+	Note                string                 `json:"note"`
 }
 
 // diagnoseUserLimits 把「此刻为什么会 429」直接列出来。
@@ -162,8 +174,17 @@ type userLimitsResponse struct {
 // 只看月度总览完全看不出来，所以必须逐把 Key 检查。
 func diagnoseUserLimits(r userLimitsResponse) []string {
 	out := []string{}
+	if r.UpgradeGuard.Active {
+		out = append(out, fmt.Sprintf(
+			"本月已按「已用比例补差价」升级合并套餐：月计数器含 %.0f 点升级折算量（真实消耗约 %.0f 点），这不是多扣点数。进度条与升级前连续，次月 1 号自动恢复完整额度。",
+			r.UpgradeGuard.GuardOffset, r.UpgradeGuard.RealUsed))
+	}
 	if r.Monthly.Exhausted {
-		out = append(out, "本月点数已用尽：所有请求会返回 429，次月 1 号自动恢复；想立刻继续用请升级套餐。")
+		if r.UpgradeGuard.Active {
+			out = append(out, "本月额度已达到升级折算后的上限：次月 1 号自动恢复完整新套餐额度；如需本月立即扩容请联系运营方。")
+		} else {
+			out = append(out, "本月点数已用尽：所有请求会返回 429，次月 1 号自动恢复；想立刻继续用请升级套餐。")
+		}
 	}
 	if r.Daily.ExhaustedKeys > 0 {
 		out = append(out, fmt.Sprintf("有 %d 把 API Key 的当日点数已用尽：用这些 Key 的请求会返回 429，每日零点自动恢复，换一把还有额度的 Key 也可继续调用。", r.Daily.ExhaustedKeys))
@@ -253,6 +274,7 @@ type userLimitsKeyRow struct {
 
 type limitCounters struct {
 	month float64
+	guard float64 // 本月因「套餐升级合并」注入的折算点数；0 表示没有升级折算
 	day   map[string]float64
 	rpm   map[string]float64
 	conc  map[string]float64
@@ -301,6 +323,9 @@ func (a *API) readLimitCounters(ctx context.Context, tenantID string, keyIDs []s
 	}
 	pipe := a.rdb.Pipeline()
 	monthCmd := pipe.Get(ctx, quota.CreditMonthKey(tenantID, now))
+	// 升级折算量与月计数器由同一段 Lua 原子写入，读取同源，用于把「本月已用」
+	// 拆成「真实消耗 + 升级折算」。key 不存在（redis.Nil）视为 0，正常无升级。
+	guardCmd := pipe.Get(ctx, upgradeGuardKey(tenantID, now))
 	dayCmds := make(map[string]*redis.StringCmd, len(keyIDs))
 	rpmCmds := make(map[string]*redis.StringCmd, len(keyIDs))
 	concCmds := make(map[string]*redis.IntCmd, len(keyIDs))
@@ -315,6 +340,14 @@ func (a *API) readLimitCounters(ctx context.Context, tenantID string, keyIDs []s
 		return out
 	} else {
 		out.month = v
+	}
+	// guard 读取失败（连接级错误）不能让整页降级：它只是展示辅助，
+	// 且月计数器本身已经读成功。redis.Nil = 本月无升级折算，按 0 处理。
+	if v, err := guardCmd.Int64(); err == nil && v > 0 {
+		out.guard = float64(v)
+	}
+	if out.guard > out.month {
+		out.guard = out.month // 极端并发下不允许折算量超过已用，避免出现负的真实消耗
 	}
 	for _, id := range keyIDs {
 		v, ok := counterValue(dayCmds[id])
@@ -479,6 +512,19 @@ func (a *API) userLimits(w http.ResponseWriter, r *http.Request) {
 		monthUsed = counters.month
 	}
 	resp.Monthly = newLimitGauge(monthUsed, float64(monthlyLimit))
+
+	// 升级合并的折算量：只在实时口径（Redis）下可信；账单口径本来就不含它。
+	if counters.ok && counters.guard > 0 {
+		resp.UpgradeGuard = userLimitsUpgradeGuard{
+			Active:        true,
+			GuardOffset:   counters.guard,
+			RealUsed:      math.Max(0, monthUsed-counters.guard),
+			NextMonthFull: float64(monthlyLimit),
+			Note: fmt.Sprintf(
+				"本月做过套餐升级合并：为按「已用比例」补差价，网关在月计数器里计入了 %.0f 点升级折算量，所以「本月已用」里含这笔折算（真实调用消耗约 %.0f 点）。进度条百分比与升级前连续，次月 1 号计数器自动归零、恢复完整 %s 套餐额度，无需任何操作。",
+				counters.guard, math.Max(0, monthUsed-counters.guard), planName),
+		}
+	}
 
 	// 硬闸读的是 api_keys 上的额度（套餐表只是开通时的模板，运营可在「设置额度」里单独改），
 	// 所以顶层展示也必须取 Key 实际生效值，否则会出现「页面显示还有额度、实际已 429」。

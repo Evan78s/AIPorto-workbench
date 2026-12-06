@@ -14,7 +14,7 @@ func (a *API) AdminListOrders(w http.ResponseWriter, r *http.Request) {
 		SELECT o.order_no, COALESCE(u.email,'-'), COALESCE(p.name,'-'), o.amount::float8,
 		       o.currency, o.status, o.payment_channel, o.external_id,
 		       to_char(o.created_at,'YYYY-MM-DD HH24:MI'),
-		       COALESCE(to_char(o.paid_at,'YYYY-MM-DD HH24:MI'),'')
+		       COALESCE(to_char(o.paid_at,'YYYY-MM-DD HH24:MI'),''), o.order_kind
 		FROM orders o
 		LEFT JOIN users u ON u.id=o.user_id
 		LEFT JOIN plans p ON p.id=o.plan_id
@@ -26,17 +26,21 @@ func (a *API) AdminListOrders(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var no, email, plan, currency, status, channel, externalID, created, paid string
+		var no, email, plan, currency, status, channel, externalID, created, paid, orderKind string
 		var amount float64
 		if err := rows.Scan(&no, &email, &plan, &amount, &currency, &status, &channel,
-			&externalID, &created, &paid); err != nil {
+			&externalID, &created, &paid, &orderKind); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
+		}
+		if orderKind == "" {
+			orderKind = orderKindPurchase
 		}
 		out = append(out, map[string]any{
 			"order_no": no, "email": email, "plan": plan, "amount": amount,
 			"currency": currency, "status": status, "channel": channel,
 			"external_id": externalID, "created_at": created, "paid_at": paid,
+			"order_kind": orderKind,
 		})
 	}
 	writeJSON(w, 200, out)
@@ -54,16 +58,22 @@ func (a *API) AdminReissueCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	var userID, tenantID, planID, status string
+	var userID, tenantID, planID, status, orderKind string
 	if err := tx.QueryRow(ctx, `
-		SELECT user_id::text, COALESCE(tenant_id::text,''), plan_id::text, status
+		SELECT user_id::text, COALESCE(tenant_id::text,''), plan_id::text, status, order_kind
 		FROM orders WHERE order_no=$1 FOR UPDATE`, no).
-		Scan(&userID, &tenantID, &planID, &status); err != nil {
+		Scan(&userID, &tenantID, &planID, &status, &orderKind); err != nil {
 		writeJSON(w, 404, map[string]string{"error": "order not found"})
 		return
 	}
 	if status != "paid" {
 		writeJSON(w, 409, map[string]string{"error": "only paid orders can reissue credentials"})
+		return
+	}
+	// 升级合并单沿用原 Key，补发会凭空多出一把 Key，等于把合并又拆开。
+	// 用户若确实需要新 Key，应走「我的套餐 → 轮换 API Key」自助流程。
+	if orderKind == orderKindUpgrade {
+		writeJSON(w, 409, map[string]string{"error": "升级订单已沿用原 API Key，无需补发；如需换 Key 请让用户在「我的套餐」自助轮换"})
 		return
 	}
 	// 极端情况：订单已支付但从未开通租户，补建一个。

@@ -16,6 +16,12 @@ var ErrUnauthorized = errors.New("unauthorized")
 
 const keyPrefix = "sk-wb-"
 
+// AuthCacheKeyPrefix 是鉴权结果缓存键前缀，完整键为 <prefix><key_hash>。
+// 导出给 internal/userapi 在「套餐升级合并」后主动失效缓存：升级改了
+// subscriptions.plan_id 与 api_keys 的限额三列，若等 60 秒缓存 TTL 自然过期，
+// 用户升级后短时间内仍按旧额度被拦。清缓存让新套餐额度立即生效。
+const AuthCacheKeyPrefix = "gw:auth:v2:"
+
 type Identity struct {
 	KeyID              string `json:"key_id"`
 	TenantID           string `json:"tenant_id"`
@@ -45,7 +51,7 @@ func (a *Authenticator) Authenticate(ctx context.Context, header string) (Identi
 	hash := util.HashKey(a.pepper, token)
 	// v2：Identity 新增月度点数额度，换前缀让升级前的旧缓存自然失效，
 	// 否则旧缓存反序列化出 monthly=0，月闸会在缓存 TTL 内形同虚设。
-	cacheKey := "gw:auth:v2:" + hash
+	cacheKey := AuthCacheKeyPrefix + hash
 	if raw, err := a.store.RDB.Get(ctx, cacheKey).Bytes(); err == nil {
 		var cached Identity
 		if json.Unmarshal(raw, &cached) == nil && cached.KeyID != "" {

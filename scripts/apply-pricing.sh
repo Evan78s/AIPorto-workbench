@@ -180,6 +180,27 @@ WHERE k.status = 'active' AND p.code IN ('starter', 'standard', 'pro')
   AND k.daily_token_limit < p.daily_token_limit
 ORDER BY k.tenant_id;
 
+\echo '--- ⑤ 存量升级合并待修复（应为空；非空请跑 bash scripts/fix-upgrade-merge.sh）---'
+\echo '    订阅档位低于「已付最高档」= 重复购买后没合并；多把 active Key = 旧逻辑重复发 Key。'
+WITH target AS (
+    SELECT DISTINCT ON (o.tenant_id)
+           o.tenant_id, p.id AS plan_id, p.price_per_month, p.monthly_token_limit
+    FROM orders o
+    JOIN plans p ON p.id = o.plan_id
+    WHERE o.status = 'paid' AND o.tenant_id IS NOT NULL
+    ORDER BY o.tenant_id, p.price_per_month DESC, p.monthly_token_limit DESC, o.created_at DESC
+)
+SELECT t.tenant_id, COALESCE(cur.code, '-') AS current_plan, tp.code AS target_plan,
+       (SELECT count(*) FROM api_keys k WHERE k.tenant_id = t.tenant_id AND k.status = 'active') AS active_keys
+FROM target t
+JOIN plans tp ON tp.id = t.plan_id
+LEFT JOIN subscriptions s ON s.tenant_id = t.tenant_id AND s.status = 'active'
+LEFT JOIN plans cur ON cur.id = s.plan_id
+WHERE cur.price_per_month IS NULL
+   OR t.price_per_month > cur.price_per_month
+   OR (t.price_per_month = cur.price_per_month AND t.monthly_token_limit > cur.monthly_token_limit)
+ORDER BY t.tenant_id;
+
 \echo '--- 三档套餐当前值 ---'
 SELECT code, name, monthly_token_limit, daily_token_limit, rpm_limit, concurrency_limit, price_per_month, currency
 FROM plans WHERE code IN ('starter', 'standard', 'pro') ORDER BY code;

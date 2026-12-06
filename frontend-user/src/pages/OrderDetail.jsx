@@ -4,19 +4,24 @@ import { userAPI } from '../api'
 import { QRCodeSVG } from 'qrcode.react'
 
 const STATUS = { pending: '待支付', paid: '已支付', cancelled: '已取消', failed: '失败', refunded: '已退款' }
+const num = (n) => Number(n || 0).toLocaleString('zh-CN')
+const money = (n) => '¥' + Number(n || 0).toFixed(2)
+const pct = (r) => (Number(r || 0) * 100).toFixed(1) + '%'
 
 export default function OrderDetail() {
   const { no } = useParams()
   const location = useLocation()
   const fresh = location.state?.fresh
-  const [order, setOrder] = useState(fresh || null)
+  // 下单响应不含 status / created_at：先补一个 pending 默认值，避免跳转到本页那一瞬间
+  // 二维码 / 转账信息因状态缺失而不显示；随后立即用订单详情接口覆盖为完整字段。
+  const [order, setOrder] = useState(fresh ? { ...fresh, status: 'pending' } : null)
   const [error, setError] = useState('')
   const [credentials, setCredentials] = useState(null)
 
   function refresh() {
     userAPI.order(no).then(setOrder).catch((e) => setError(e.message))
   }
-  useEffect(() => { if (!fresh) refresh() }, [no])
+  useEffect(() => { refresh() }, [no])
 
   async function take() {
     setError('')
@@ -46,6 +51,11 @@ export default function OrderDetail() {
   }
   const qrCode = order.qr_code || pay.qr_code
   const bankInfo = order.bank_info || pay.bank_info
+  // 升级单没有新凭据：credentials_status=merged 或 order_kind=upgrade 都按合并展示。
+  const isUpgrade = order.order_kind === 'upgrade' || order.credentials_status === 'merged'
+  const up = order.upgrade || null
+  const monthlyAvailable = up ? Math.round(Number(up.to_monthly || 0) * Number(up.effective_ratio || 0)) : 0
+  const minRatioApplied = up && Number(up.effective_ratio) > Number(up.remaining_ratio) + 0.0001
 
   return (
     <div>
@@ -55,6 +65,7 @@ export default function OrderDetail() {
 
       <div className="card">
         <div className="kv"><span>订单号</span><code>{order.order_no}</code></div>
+        <div className="kv"><span>订单类型</span><span>{isUpgrade ? '升级补差价（合并到原套餐）' : '首次购买'}</span></div>
         <div className="kv"><span>套餐</span><strong>{order.plan}</strong></div>
         <div className="kv"><span>金额</span><strong>¥{Number(order.amount).toFixed(2)} {order.currency}</strong></div>
         <div className="kv"><span>状态</span><span className={`badge ${order.status === 'paid' ? 'ok' : ''}`}>{STATUS[order.status] || order.status}</span></div>
@@ -62,6 +73,14 @@ export default function OrderDetail() {
         <div className="kv"><span>下单时间</span><span>{order.created_at}</span></div>
         {order.paid_at && <div className="kv"><span>支付时间</span><span>{order.paid_at}</span></div>}
       </div>
+
+      {order.status === 'pending' && isUpgrade && (
+        <div className="card notice">
+          <p className="muted" style={{ margin: 0 }}>
+            这是一笔<strong>升级补差价</strong>订单：支付成功后直接合并到当前套餐，<strong>沿用原 API Key</strong>，不会另发新 Key，也不需要领取新凭据。原有应用配置无需改动。
+          </p>
+        </div>
+      )}
 
       {order.status === 'pending' && order.channel === 'wechat' && qrCode && (
         <div className="card">
@@ -85,7 +104,35 @@ export default function OrderDetail() {
         <div className="card"><button className="secondary danger" onClick={cancel}>取消订单</button></div>
       )}
 
-      {order.status === 'paid' && (
+      {order.status === 'paid' && (isUpgrade ? (
+        <div className="card">
+          <h2>升级已合并 · 沿用原 API Key</h2>
+          <p className="muted">
+            这笔订单是<strong>升级补差价</strong>，支付成功后直接合并到原套餐：<strong>沿用原来的 API Key</strong>，没有生成新 Key，也无需领取新凭据。原有应用配置不用改，额度已按新套餐抬高。
+          </p>
+          {up && (
+            <div className="upgrade-detail" style={{ marginTop: 14 }}>
+              <h3>{up.from_plan_name} → {up.to_plan_name}</h3>
+              <div className="kv"><span>套餐档差（全额）</span><span>{money(up.full_price_diff)}</span></div>
+              <div className="kv"><span>本月已用 / 剩余比例</span><span>{num(up.used_credits)} 点 · 剩余 {pct(up.remaining_ratio)}</span></div>
+              <div className="kv"><span>本次计费比例</span><span>{pct(up.effective_ratio)}</span></div>
+              <div className="kv"><span>实付补差价</span><strong>{money(up.amount_due || order.amount)}</strong></div>
+              <div className="kv"><span>升级后本月可用</span><span>{num(monthlyAvailable)} 点</span></div>
+              <div className="kv"><span>次月 1 号起完整额度</span><span>{num(up.to_monthly)} 点</span></div>
+              <div className="kv"><span>当月折算量（计入已用）</span><span>{num(up.guard_offset)} 点</span></div>
+            </div>
+          )}
+          {minRatioApplied && (
+            <div className="upgrade-min-ratio">
+              本月剩余额度不足 10%，按最低 10% 比例计费；多付的部分已同步折算为更多本月可用额度，进度条不会比升级前更满。次月 1 号起恢复完整新套餐额度。
+            </div>
+          )}
+          <p className="muted" style={{ fontSize: 12, marginTop: 12 }}>
+            本月「已用点数」里含升级折算量（不是多扣点数），额度面板会单独标出真实消耗；次月 1 号计数器归零，自动恢复完整{up?.to_plan_name ? '「' + up.to_plan_name + '」' : '新'}套餐额度，无需任何操作。
+          </p>
+          <Link to="/my-plan" className="btn secondary">查看我的套餐与额度 →</Link>
+        </div>
+      ) : (
         <div className="card">
           <h2>你的 API Key</h2>
           {credentials && (
@@ -114,7 +161,7 @@ export default function OrderDetail() {
             </>
           )}
         </div>
-      )}
+      ))}
     </div>
   )
 }

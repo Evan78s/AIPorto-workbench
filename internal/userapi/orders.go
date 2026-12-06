@@ -50,7 +50,9 @@ func (a *API) listChannels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"channels": payment.AvailableChannels(a.providers)})
 }
 
-// createOrder 下单：金额从套餐表读取，不接受前端传入，防止 1 分钱买高配套餐。
+// createOrder 下单：金额一律由服务端按「首次购买全额 / 升级补差价」算，
+// 不接受前端传入，防止 1 分钱买高配套餐。升级单会把计价快照固化进
+// orders.upgrade_meta，支付回调按这份快照开通，不受下单后用量变化影响。
 func (a *API) createOrder(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		PlanID  string          `json:"plan_id"`
@@ -66,19 +68,37 @@ func (a *API) createOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	var price float64
-	var currency, planName string
-	if err := a.pg.QueryRow(ctx,
-		`SELECT price_per_month::float8, currency, name FROM plans WHERE id=$1`, req.PlanID).
-		Scan(&price, &currency, &planName); err != nil {
+
+	// 目标套餐必须可售（与 /user/plans 同口径）。
+	to, err := a.loadPlanQuote(ctx, req.PlanID)
+	if err != nil || to.Price <= 0 {
 		writeJSON(w, 404, map[string]string{"error": "plan not found"})
 		return
 	}
-	amount := fmt.Sprintf("%.2f", price)
+
+	// 并发单限制：已有待支付订单不允许再下第二单。
+	pending, err := a.pendingOrderExists(ctx, userIDFrom(r))
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	if pending {
+		writeJSON(w, 409, map[string]string{"error": "已有待支付订单，请先完成支付或取消后再下单"})
+		return
+	}
+
+	res, err := a.resolveOrder(ctx, userIDFrom(r), to, time.Now())
+	if err != nil {
+		code, msg := orderResolutionError(err)
+		writeJSON(w, code, map[string]string{"error": msg})
+		return
+	}
+
+	amount := fmt.Sprintf("%.2f", res.Amount)
 	no := newOrderNo()
 
 	// 对渠道下单失败要留痕为 failed，便于对账；但失败订单不阻塞重试。
-	create, err := provider.CreateOrder(no, amount, "Aiporto 智港 · "+strings.TrimSpace(planName))
+	create, err := provider.CreateOrder(no, amount, res.Subject)
 	if err != nil {
 		writeJSON(w, 502, map[string]string{"error": "create payment failed: " + err.Error()})
 		return
@@ -88,20 +108,38 @@ func (a *API) createOrder(w http.ResponseWriter, r *http.Request) {
 	payloadJSON, _ := json.Marshal(map[string]string{
 		"payment_url": create.PaymentURL, "qr_code": create.QRCode, "bank_info": create.BankInfo,
 	})
+
+	var metaJSON any
+	if res.Meta != nil {
+		b, err := json.Marshal(res.Meta)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		metaJSON = string(b)
+	}
+
 	_, err = a.pg.Exec(ctx, `
-		INSERT INTO orders(id, order_no, user_id, tenant_id, plan_id, amount, currency, status, payment_channel, external_id, pay_payload)
-		VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9,$10)`,
-		util.NewID(), no, userIDFrom(r), nullableString(tenantID), req.PlanID, amount, currency,
-		string(req.Channel), create.ExternalID, string(payloadJSON))
+		INSERT INTO orders(id, order_no, user_id, tenant_id, plan_id, amount, currency, status,
+		                   payment_channel, external_id, pay_payload, order_kind, upgrade_meta)
+		VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9,$10,$11,$12)`,
+		util.NewID(), no, userIDFrom(r), nullableString(tenantID), req.PlanID, amount, res.Currency,
+		string(req.Channel), create.ExternalID, string(payloadJSON), res.Kind, metaJSON)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, 201, map[string]any{
-		"order_no": no, "amount": amount, "currency": currency,
+
+	out := map[string]any{
+		"order_no": no, "amount": amount, "currency": res.Currency,
 		"channel": req.Channel, "payment_url": create.PaymentURL,
 		"qr_code": create.QRCode, "bank_info": create.BankInfo,
-	})
+		"order_kind": res.Kind,
+	}
+	if res.Meta != nil {
+		out["upgrade"] = res.Meta
+	}
+	writeJSON(w, 201, out)
 }
 
 func nullableString(s string) any {
@@ -112,16 +150,19 @@ func nullableString(s string) any {
 }
 
 type orderView struct {
-	OrderNo    string  `json:"order_no"`
-	Plan       string  `json:"plan"`
-	Amount     float64 `json:"amount"`
-	Currency   string  `json:"currency"`
-	Status     string  `json:"status"`
-	Channel    string  `json:"channel"`
-	CreatedAt  string  `json:"created_at"`
-	PaidAt     string  `json:"paid_at"`
-	PayPayload string  `json:"pay_payload,omitempty"`
-	// credentials_status: available=可领取 / taken=已领取 / missing=未生成，需运营方补发 / pending=未支付
+	OrderNo    string       `json:"order_no"`
+	Plan       string       `json:"plan"`
+	Amount     float64      `json:"amount"`
+	Currency   string       `json:"currency"`
+	Status     string       `json:"status"`
+	Channel    string       `json:"channel"`
+	CreatedAt  string       `json:"created_at"`
+	PaidAt     string       `json:"paid_at"`
+	PayPayload string       `json:"pay_payload,omitempty"`
+	OrderKind  string       `json:"order_kind"`
+	Upgrade    *upgradeMeta `json:"upgrade,omitempty"`
+	// credentials_status: available=可领取 / taken=已领取 / missing=未生成，需运营方补发 /
+	// pending=未支付 / merged=升级单已合并到原 Key，无需领取新凭据
 	CredentialsStatus string `json:"credentials_status"`
 }
 
@@ -129,7 +170,7 @@ func (a *API) listOrders(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.pg.Query(r.Context(), `
 		SELECT o.order_no, COALESCE(p.name,'-'), o.amount::float8, o.currency,
 		       o.status, o.payment_channel, to_char(o.created_at,'YYYY-MM-DD HH24:MI'),
-		       COALESCE(to_char(o.paid_at,'YYYY-MM-DD HH24:MI'),'')
+		       COALESCE(to_char(o.paid_at,'YYYY-MM-DD HH24:MI'),''), o.order_kind
 		FROM orders o LEFT JOIN plans p ON p.id=o.plan_id
 		WHERE o.user_id=$1 ORDER BY o.created_at DESC LIMIT 100`, userIDFrom(r))
 	if err != nil {
@@ -141,9 +182,12 @@ func (a *API) listOrders(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var v orderView
 		if err := rows.Scan(&v.OrderNo, &v.Plan, &v.Amount, &v.Currency, &v.Status,
-			&v.Channel, &v.CreatedAt, &v.PaidAt); err != nil {
+			&v.Channel, &v.CreatedAt, &v.PaidAt, &v.OrderKind); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
+		}
+		if v.OrderKind == "" {
+			v.OrderKind = orderKindPurchase
 		}
 		out = append(out, v)
 	}
@@ -155,23 +199,37 @@ func (a *API) getOrder(w http.ResponseWriter, r *http.Request) {
 	var v orderView
 	var hasPending bool
 	var takenAt *time.Time
+	var metaRaw *string
 	err := a.pg.QueryRow(r.Context(), `
 		SELECT o.order_no, COALESCE(p.name,'-'), o.amount::float8, o.currency,
 		       o.status, o.payment_channel, to_char(o.created_at,'YYYY-MM-DD HH24:MI'),
 		       COALESCE(to_char(o.paid_at,'YYYY-MM-DD HH24:MI'),''), o.pay_payload,
 		       (o.pending_credentials IS NOT NULL AND length(o.pending_credentials) > 0),
-		       o.credentials_taken_at
+		       o.credentials_taken_at, o.order_kind, o.upgrade_meta::text
 		FROM orders o LEFT JOIN plans p ON p.id=o.plan_id
 		WHERE o.order_no=$1 AND o.user_id=$2`, no, userIDFrom(r)).
 		Scan(&v.OrderNo, &v.Plan, &v.Amount, &v.Currency, &v.Status,
-			&v.Channel, &v.CreatedAt, &v.PaidAt, &v.PayPayload, &hasPending, &takenAt)
+			&v.Channel, &v.CreatedAt, &v.PaidAt, &v.PayPayload, &hasPending, &takenAt,
+			&v.OrderKind, &metaRaw)
 	if err != nil {
 		writeJSON(w, 404, map[string]string{"error": "order not found"})
 		return
 	}
+	if v.OrderKind == "" {
+		v.OrderKind = orderKindPurchase
+	}
+	if metaRaw != nil && *metaRaw != "" {
+		var m upgradeMeta
+		if json.Unmarshal([]byte(*metaRaw), &m) == nil {
+			v.Upgrade = &m
+		}
+	}
 	switch {
 	case v.Status != "paid":
 		v.CredentialsStatus = "pending"
+	case v.OrderKind == orderKindUpgrade:
+		// 升级合并：沿用原 API Key，不发放也不领取新凭据。
+		v.CredentialsStatus = "merged"
 	case hasPending:
 		v.CredentialsStatus = "available"
 	case takenAt != nil:
@@ -200,6 +258,13 @@ func (a *API) cancelOrder(w http.ResponseWriter, r *http.Request) {
 }
 
 // 支付成功后调用：事务内 FOR UPDATE 保证回调重复到达也只开通一次。
+//
+// 首次购买（purchase）：全额月费，新建租户 / 订阅 / API Key / 控制台令牌，
+// 明文加密暂存一次供用户领取。
+// 升级合并（upgrade）：沿用原 API Key 与原订阅，只把订阅指到新套餐，并把
+// 该租户所有 active Key 的 RPM / 并发 / 日额度三列同步到新套餐值；
+// 不新建 Key、不新建令牌、不写 pending_credentials（订单详情页显示「已沿用原 Key」）。
+// 月额度由 auth.go 实时 JOIN subscriptions→plans，改 plan_id 后自动抬高。
 func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleToken string, err error) {
 	tx, err := a.pg.Begin(ctx)
 	if err != nil {
@@ -207,12 +272,14 @@ func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleTo
 	}
 	defer tx.Rollback(ctx)
 
-	var userID, tenantID, planID, status string
+	var userID, tenantID, planID, status, orderKind string
 	var granted bool
+	var metaRaw *string
 	err = tx.QueryRow(ctx, `
-		SELECT user_id::text, COALESCE(tenant_id::text,''), plan_id::text, status, granted_key
+		SELECT user_id::text, COALESCE(tenant_id::text,''), plan_id::text, status,
+		       granted_key, order_kind, upgrade_meta::text
 		FROM orders WHERE order_no=$1 FOR UPDATE`, orderNo).
-		Scan(&userID, &tenantID, &planID, &status, &granted)
+		Scan(&userID, &tenantID, &planID, &status, &granted, &orderKind, &metaRaw)
 	if err != nil {
 		return "", "", err
 	}
@@ -220,10 +287,34 @@ func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleTo
 		return "", "", fmt.Errorf("order is not paid")
 	}
 	if granted {
-		return "", "", nil // 幂等：已经开通过，不再重复发 key。
+		// 幂等：已经开通过，不再重复发 key。但升级单的 Redis 护栏与缓存清理
+		// 可能在上次进程退出时未做完，这里补一次（内部自带幂等标记）。
+		if orderKind == orderKindUpgrade && metaRaw != nil && *metaRaw != "" {
+			var m upgradeMeta
+			if json.Unmarshal([]byte(*metaRaw), &m) == nil {
+				_ = a.applyUpgradeSideEffects(ctx, orderNo, tenantID, m)
+			}
+		}
+		return "", "", nil
+	}
+	if orderKind == "" {
+		orderKind = orderKindPurchase
 	}
 
-	if tenantID == "" {
+	var meta *upgradeMeta
+	if orderKind == orderKindUpgrade {
+		if metaRaw == nil || *metaRaw == "" {
+			return "", "", fmt.Errorf("upgrade order missing upgrade_meta: %s", orderNo)
+		}
+		var m upgradeMeta
+		if err := json.Unmarshal([]byte(*metaRaw), &m); err != nil {
+			return "", "", fmt.Errorf("invalid upgrade_meta: %w", err)
+		}
+		meta = &m
+		if tenantID == "" {
+			return "", "", fmt.Errorf("upgrade order missing tenant_id: %s", orderNo)
+		}
+	} else if tenantID == "" {
 		tenantID = util.NewID()
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO tenants(id, name, owner_user_id) VALUES($1,$2,$3)
@@ -237,48 +328,80 @@ func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleTo
 		}
 		tenantID = realID
 	}
-	// 订阅：一个租户一条，存在则升级套餐。
+
+	// 订阅：一个租户一条，改 plan_id 即抬高月额度（auth.go 实时 JOIN）。
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO subscriptions(id, tenant_id, plan_id, status) VALUES($1,$2,$3,'active')
 		ON CONFLICT (tenant_id) DO UPDATE SET plan_id=EXCLUDED.plan_id,
 		    status='active', updated_at=now()`, util.NewID(), tenantID, planID); err != nil {
 		return "", "", err
 	}
-	// 客户 key 与控制台令牌：HMAC 存摘要，明文只返回本次。
-	apiKey = "sk-wb-" + randomHex(16)
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO api_keys(id, tenant_id, name, key_prefix, key_hash, rpm_limit, concurrency_limit, daily_token_limit)
-		SELECT $1, $2, '开通赠送', $3, $4, p.rpm_limit, p.concurrency_limit, p.daily_token_limit
-		FROM plans p WHERE p.id=$5`, util.NewID(), tenantID, apiKey[:12],
-		util.HashKey(a.pepper, apiKey), planID); err != nil {
-		return "", "", err
+
+	description := "套餐开通"
+	if orderKind == orderKindUpgrade {
+		// 升级：同步原 Key 的三个快照列。月额度靠 plan_id JOIN 自动生效，
+		// 但这三列是 api_keys 上的开通快照，不更新就仍卡在旧套餐。
+		if _, err := tx.Exec(ctx, `
+			UPDATE api_keys SET rpm_limit=p.rpm_limit,
+			                   concurrency_limit=p.concurrency_limit,
+			                   daily_token_limit=p.daily_token_limit
+			FROM plans p
+			WHERE api_keys.tenant_id=$1 AND api_keys.status='active' AND p.id=$2`,
+			tenantID, planID); err != nil {
+			return "", "", err
+		}
+		description = "套餐升级补差价"
+		if _, err := tx.Exec(ctx, `
+			UPDATE orders SET tenant_id=$2, granted_key=true,
+			    pending_credentials=NULL, credentials_taken_at=NULL, updated_at=now()
+			WHERE order_no=$1`, orderNo, tenantID); err != nil {
+			return "", "", err
+		}
+	} else {
+		// 首次购买：客户 key 与控制台令牌，HMAC 存摘要，明文只返回本次。
+		apiKey = "sk-wb-" + randomHex(16)
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO api_keys(id, tenant_id, name, key_prefix, key_hash, rpm_limit, concurrency_limit, daily_token_limit)
+			SELECT $1, $2, '开通赠送', $3, $4, p.rpm_limit, p.concurrency_limit, p.daily_token_limit
+			FROM plans p WHERE p.id=$5`, util.NewID(), tenantID, apiKey[:12],
+			util.HashKey(a.pepper, apiKey), planID); err != nil {
+			return "", "", err
+		}
+		consoleToken = "cw-" + randomHex(24)
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO console_tokens(id, tenant_id, token_hash, name)
+			VALUES($1,$2,$3,'开通赠送')`, util.NewID(), tenantID,
+			util.HashKey(a.pepper, "console:"+consoleToken)); err != nil {
+			return "", "", err
+		}
+		credentials, err := util.EncryptKey(a.masterKey, []byte("API_KEY="+apiKey+"\nCONSOLE_TOKEN="+consoleToken))
+		if err != nil {
+			return "", "", err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE orders SET tenant_id=$2, granted_key=true, pending_credentials=$3, updated_at=now()
+			WHERE order_no=$1`, orderNo, tenantID, credentials); err != nil {
+			return "", "", err
+		}
 	}
-	consoleToken = "cw-" + randomHex(24)
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO console_tokens(id, tenant_id, token_hash, name)
-		VALUES($1,$2,$3,'开通赠送')`, util.NewID(), tenantID,
-		util.HashKey(a.pepper, "console:"+consoleToken)); err != nil {
-		return "", "", err
-	}
-	// 明文只加密暂存一次，前端领取后清空；数据库不存明文。
-	credentials, err := util.EncryptKey(a.masterKey, []byte("API_KEY="+apiKey+"\nCONSOLE_TOKEN="+consoleToken))
-	if err != nil {
-		return "", "", err
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE orders SET tenant_id=$2, granted_key=true, pending_credentials=$3, updated_at=now()
-		WHERE order_no=$1`, orderNo, tenantID, credentials); err != nil {
-		return "", "", err
-	}
-	// 流水：reference_id 用订单号，天然幂等。
+
+	// 流水：reference_id 用订单号，天然幂等。升级单 amount 已是补差价。
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO billing_ledger(tenant_id, entry_type, amount, reference_id, description, created_by)
-		VALUES($1,'recharge',(SELECT amount FROM orders WHERE order_no=$2),$2,'套餐开通','user-portal')
-		ON CONFLICT (reference_id) DO NOTHING`, tenantID, orderNo); err != nil {
+		VALUES($1,'recharge',(SELECT amount FROM orders WHERE order_no=$2),$2,$3,'user-portal')
+		ON CONFLICT (reference_id) DO NOTHING`, tenantID, orderNo, description); err != nil {
 		return "", "", err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return "", "", err
+	}
+
+	if meta != nil {
+		// DB 已提交，Redis 副作用失败不能回滚订单，返回错误让支付回调重试，
+		// 重试会走上面的 granted 幂等分支补做（Lua 的 SETNX 保证不重复注入）。
+		if err := a.applyUpgradeSideEffects(ctx, orderNo, tenantID, *meta); err != nil {
+			return apiKey, consoleToken, fmt.Errorf("upgrade granted but redis side effects pending: %w", err)
+		}
 	}
 	return apiKey, consoleToken, nil
 }

@@ -47,6 +47,8 @@ done
 
 容器版命令见 `DEPLOYMENT.md` 第 6 节。看到所有语句执行完、没有 ERROR 即可；这些脚本只新增表/列/索引，不改动已有数据。
 
+后续版本用 `bash scripts/update.sh` 自动补跑迁移。其中 `006_credits.sql` 加点数倍率/额度，`007_upgrade_merge.sql` 给 `orders` 加 `order_kind`（`purchase` / `upgrade`）与 `upgrade_meta`（升级补差价与护栏快照）——**007 只做幂等 DDL，不含业务数据**；存量「重复购买 / 多把 Key」的对齐必须显式跑 `bash scripts/fix-upgrade-merge.sh`，不要写进迁移。
+
 ## 4. 需要你录入的业务数据（没有预置假数据）
 
 | 数据 | 在哪里填 | 说明 |
@@ -58,6 +60,7 @@ done
 | 额度 | 运营后台 →「租户与 key」→ 设置额度 | 会同时更新该租户现有 active key 的限流参数 |
 | 充值 | 运营后台 →「账本流水」→ 手动充值 | 按真实收款填写，流水号用于防重复 |
 | 上游 provider 与 key | `cmd/seed` 或自行录入 | 明文只作为环境变量传入，库里只存密文 |
+| 存量「重复购买 / 多把 Key」对齐 | 服务器执行 `bash scripts/fix-upgrade-merge.sh` | 升级合并上线后**显式执行一次**：默认只读预演，`--apply` 单事务把订阅只升不降至已付最高档、同步存量 Key 的 RPM/并发/日额度；`--verify` 验收。不改订单、不退款、不动 Redis 用量。详见 `PRICING-SETUP.md` §9 |
 
 ## 5. 浏览器里需要填的（不写入代码）
 

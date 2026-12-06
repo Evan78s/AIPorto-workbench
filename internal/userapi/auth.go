@@ -69,8 +69,8 @@ func (a *API) register(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("[userapi] register: verification code sent to %s (expires in %s)", email, codeTTL)
 	writeJSON(w, 200, map[string]any{
-		"email": email,
-		"message": "验证码已发送，5 分钟内有效；验证时需再次提交密码",
+		"email":      email,
+		"message":    "验证码已发送，5 分钟内有效；验证时需再次提交密码",
 		"expires_in": int(codeTTL.Seconds()),
 	})
 }

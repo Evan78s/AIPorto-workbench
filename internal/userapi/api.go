@@ -56,6 +56,7 @@ func (a *API) Mount(r chi.Router) {
 			r.Patch("/profile", a.updateProfile)
 			r.Post("/password", a.changePassword)
 			r.Get("/my-plan", a.myPlan)
+			r.Get("/upgrade/quotes", a.upgradeQuotes)
 			r.Get("/limits", a.userLimits)
 			r.Get("/usage", a.userUsage)
 			r.Get("/usage.csv", a.userUsageCSV)
