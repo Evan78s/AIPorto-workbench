@@ -60,6 +60,7 @@ done
 | 额度 | 运营后台 →「套餐与价格」/「租户与 key」→ 设置额度 | 四个维度（月点数 / 当日点数 / RPM / 并发）**全部账户级**，真源是当前生效套餐 `plans`；`api_keys` 上的三列只是开通快照、不参与鉴权，改套餐即生效，同一账户所有 Key 共用一份额度 |
 | 充值 | 运营后台 →「账本流水」→ 手动充值 | 按真实收款填写，流水号用于防重复 |
 | 上游 provider 与 key | `cmd/seed` 或自行录入 | 明文只作为环境变量传入，库里只存密文 |
+| 通道 Base URL / 真实模型名 | 运营后台 →「简易设置」 | 按量计费端点与订阅套餐端点**不能混用模型名**：套餐端点（`/api/plan/v3` / `/api/coding/v3`）只接受套餐清单内的名称，「真实模型」留空会被拒绝保存；把 `deepseek-flash` 这类按量别名填进去会得到 404 `UnsupportedModel` / `does not support the agent plan feature`。改了真实模型名后必须在「套餐与价格」按新名字补倍率并跑 `bash scripts/apply-pricing.sh --verify` ①（漏配走兜底倍率、用户点数暴涨）。官方明确订阅套餐文本生成模型不可用于对外 API 调用，生产建议用按量端点；详见 `SERVER-INSTALL.md` 排障表 |
 | 存量「多套餐 / 多把 Key」合并 | 服务器执行 `bash scripts/fix-upgrade-merge.sh` | 新口径上线后**显式执行一次**：默认只读预演（列出将被停用的 Key），`--apply` 单事务把订阅只升不降至已付最高档、**只保留最早一把 active Key**、停用其余、清空混着废 Key 的未领取明文；`--verify` 验收。不改订单金额/状态、不退款、不动 Redis 用量、不回填 `period_start`。被清掉明文的用户到 `/keys` 轮换即可。详见 `PRICING-SETUP.md` §9 |
 
 ## 5. 浏览器里需要填的（不写入代码）

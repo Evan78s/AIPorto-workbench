@@ -25,6 +25,24 @@ import (
 
 var errDuplicateName = errors.New("名称已存在")
 
+// isSubscriptionPlanBaseURL 判断上游是否为火山方舟 Agent/Coding Plan 订阅套餐端点。
+// 这类端点按 AFP 积分计费、只接受套餐支持清单里的模型名，且官方明确文本生成模型
+// 不可用于对外 API 调用；与按量计费 /api/v3 不能混用 Key 或模型名。
+func isSubscriptionPlanBaseURL(baseURL string) bool {
+	lower := strings.ToLower(strings.TrimSpace(baseURL))
+	return strings.Contains(lower, "/api/plan") || strings.Contains(lower, "/api/coding")
+}
+
+// subscriptionChannelWarning 保存订阅套餐渠道时给出合规与计费提醒。
+// 真实故障案例：把别名 deepseek-flash 挂在套餐端点上（「真实模型」留空后回退成别名），
+// 上游返回 404 UnsupportedModel / does not support the agent plan feature。
+func subscriptionChannelWarning(baseURL string) string {
+	if !isSubscriptionPlanBaseURL(baseURL) {
+		return ""
+	}
+	return "该通道指向火山方舟 Agent/Coding Plan 订阅套餐端点：官方明确文本生成模型不可用于 API 调用，在非 AI 工具中使用套餐专属 Base URL 与 Key 可能被判定为滥用，导致套餐停用或账号封禁；套餐按 AFP 积分计费、模型清单固定且不支持自动拉取模型。若这是对外售卖的用户通道，请改用按量计费端点（方舟 https://ark.cn-beijing.volces.com/api/v3 或厂商官方地址）并换用按量 Key；若确需保留，请确认「真实模型」在套餐支持清单内，并在「套餐与价格」里按该真实模型名配好倍率——漏配会走兜底倍率、用户点数暴涨。"
+}
+
 type channelView struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -68,6 +86,11 @@ func normalizeChannelReq(req *channelReq) string {
 		return "协议只支持 openai_compatible、openai_compatible_no_v1 或 anthropic_messages"
 	}
 	if req.Model == "" {
+		// 订阅套餐端点不支持自动拉取模型，也不接受按量别名；留空时不能回退成别名，
+		// 否则上游会返回 404 UnsupportedModel（does not support the agent plan feature）。
+		if isSubscriptionPlanBaseURL(req.BaseURL) {
+			return "订阅套餐（Agent/Coding Plan）端点不支持自动拉取模型，也不能把模型别名当作真实模型名：请在「真实模型」里手动填写套餐支持的名称（如 ark-code-latest、deepseek-v4-flash、deepseek-v4.1-flash、glm-5.4），或把 Base URL 改成按量计费端点"
+		}
 		req.Model = req.Alias
 	}
 	if req.Priority == 0 {
@@ -161,7 +184,9 @@ func (a *API) createChannel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, 201, map[string]string{"id": routeID, "status": "created"})
+	writeJSON(w, 201, map[string]string{
+		"id": routeID, "status": "created", "warning": subscriptionChannelWarning(req.BaseURL),
+	})
 }
 
 func (a *API) updateChannel(w http.ResponseWriter, r *http.Request) {
@@ -232,7 +257,9 @@ func (a *API) updateChannel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]string{"status": "updated"})
+	writeJSON(w, 200, map[string]string{
+		"status": "updated", "warning": subscriptionChannelWarning(req.BaseURL),
+	})
 }
 
 func (a *API) activateChannel(w http.ResponseWriter, r *http.Request) {
@@ -433,6 +460,11 @@ func diagnoseUpstreamStatus(status int, body string) string {
 	switch {
 	case status == 401 || status == 403:
 		return "鉴权失败：这把 API Key 对该厂商无效、过期或不属于它。请到该厂商官网重新生成一把 Key，粘贴时不要带 Bearer 前缀或空格。注意：不同厂商的 Key 不能通用——火山方舟的 Key 在 DeepSeek 一定报 401，订阅制套餐还要用专属 Key，不能混用普通方舟 Key。"
+	case status == 404 && (strings.Contains(lower, "unsupportedmodel") ||
+		strings.Contains(lower, "agent plan feature") ||
+		strings.Contains(lower, "coding plan") ||
+		strings.Contains(lower, "82379/2366394")):
+		return "这是火山方舟 Agent/Coding Plan 订阅套餐端点拒绝了模型，不是地址写错、也不是 Key 失效：套餐只接受它支持清单里的模型名，当前「真实模型」不在清单内（典型如 deepseek-flash、deepseek-chat 这类按量别名，会返回 UnsupportedModel / does not support the agent plan feature）。处理：① 把该通道 Base URL 换成按量计费端点（方舟 https://ark.cn-beijing.volces.com/api/v3 或 DeepSeek 官方 https://api.deepseek.com）并换用对应的按量 Key，「真实模型」填该端点真实存在的模型 ID，同时在「套餐与价格」里按新真实模型名配好倍率、用 --verify ① 确认没有漏配；② 或把「真实模型」改成套餐清单内的名称（如 ark-code-latest、deepseek-v4-flash、deepseek-v4.1-flash、glm-5.4）并同步核对倍率。注意：官方明确订阅套餐的文本生成模型不可用于对外 API 调用，用于对外售卖有套餐停用/封号风险，不建议作为生产上游。"
 	case status == 404:
 		return "地址或模型名不对：检查 Base URL（OpenAI 兼容的订阅制方舟用 /api/plan/v3 或 /api/coding/v3，按量计费用 /api/v3；Anthropic 原生用 /api/plan 或 /api/coding，不带 /v3），以及「真实模型名」是否为套餐支持的名称、协议是否与地址配套。当前版本会自动识别 /v1 /v3 /v4 结尾的地址；若仍失败，确认服务器已更新。"
 	case status == 429:

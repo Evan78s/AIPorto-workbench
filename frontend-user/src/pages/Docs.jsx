@@ -170,6 +170,8 @@ curl -N ${endpoint} \\
             <p>检查 Key 是否填写正确、是否带了 <code>Bearer </code> 前缀，以及套餐是否过期。Key 明文只显示一次；遗失可到 <Link to="/keys">API Key 页</Link> 验证登录密码后自助轮换，旧 Key 会立即停用。</p>
             <h3>提示 no route for model？</h3>
             <p>说明 <code>model</code> 填的模型名未配置。到 <Link to="/models">可用模型</Link> 查看可调用的模型名，或联系运营方添加路由。</p>
+            <h3>返回 404，提示 UnsupportedModel / agent plan feature？</h3>
+            <p>这<strong>不是</strong>你的 API Key、额度或模型名填错，也不是网络问题；是运营方把这个模型的上游通道配成了火山方舟订阅套餐端点，但通道里的「真实模型」填了套餐不支持的名称。你这边无需改任何设置，把报错原文（含 <code>UnsupportedModel</code>）和请求时间反馈给运营方核查通道配置即可。</p>
             <h3>提示额度不足 / 429？</h3>
             <p>本月点数、当日点数或 RPM/并发已达上限。四个维度额度都是<strong>账户级</strong>的，所有 Key 共用一份，换 Key 不会增加额度。到 <Link to="/quota">额度用量</Link> 查看实时用量与 429 原因，或到 <Link to="/plans">套餐</Link> 升级。</p>
             <h3>支持流式输出吗？</h3>

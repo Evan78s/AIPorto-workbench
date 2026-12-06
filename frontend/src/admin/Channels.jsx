@@ -23,6 +23,7 @@ export default function Channels() {
   const [busy, setBusy] = useState(false)
   const [testResult, setTestResult] = useState(null)
   const [testingId, setTestingId] = useState(null)
+  const [warnMsg, setWarnMsg] = useState('')
 
   function notify(err) { setOkMsg(''); setMsg(err.message || String(err)) }
   function success(text) {
@@ -34,9 +35,10 @@ export default function Channels() {
 
   async function save(e) {
     e.preventDefault()
-    setBusy(true); setMsg('')
+    setBusy(true); setMsg(''); setWarnMsg('')
     try {
-      await adminAPI.post('/admin/channels', form)
+      const res = await adminAPI.post('/admin/channels', form)
+      setWarnMsg(res?.warning || '')
       setForm(empty)
       await reload()
       success('通道已创建')
@@ -45,11 +47,12 @@ export default function Channels() {
 
   async function saveEdit(e) {
     e.preventDefault()
-    setBusy(true); setMsg('')
+    setBusy(true); setMsg(''); setWarnMsg('')
     try {
       const payload = { ...editing }
       if (!payload.api_key) delete payload.api_key // 留空表示保留原 Key
-      await adminAPI.put(`/admin/channels/${editing.id}`, payload)
+      const res = await adminAPI.put(`/admin/channels/${editing.id}`, payload)
+      setWarnMsg(res?.warning || '')
       setEditing(null); setModels([])
       await reload()
       success('通道已更新')
@@ -103,6 +106,12 @@ export default function Channels() {
       </p>
       {msg && <div className="error" role="alert">{msg}</div>}
       {okMsg && <div className="badge active">{okMsg}</div>}
+      {warnMsg && (
+        <div className="card" style={{ borderLeft: '4px solid #d97706', marginBottom: 12 }}>
+          <strong>配置提醒</strong>
+          <p className="muted" style={{ marginTop: 6, marginBottom: 0 }}>{warnMsg}</p>
+        </div>
+      )}
 
       {testResult && (
         <div className={`card ${testResult.ok ? 'ok-msg' : 'error'}`}>
@@ -208,7 +217,7 @@ export default function Channels() {
             {Object.entries(PROTOCOL_LABELS).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
           </select>
           <input type="password" placeholder="API Key（只写，不回显）" value={form.api_key} onChange={(e) => setForm({ ...form, api_key: e.target.value })} required autoComplete="off" />
-          <input placeholder="真实模型名（留空则同别名）" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} />
+          <input placeholder="真实模型名（按量端点留空同别名；订阅套餐必填）" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} />
           <button type="button" className="secondary" onClick={() => setForm((cur) => ({ ...cur, alias: cur.model }))} disabled={!form.model}>别名同真实模型</button>
           <input type="number" placeholder="优先级" value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })} />
           <button disabled={busy}>{busy ? '保存中…' : '添加通道'}</button>
@@ -216,7 +225,7 @@ export default function Channels() {
         <p className="muted">
           <strong>别名可以与厂商真实模型名完全相同</strong>（如 <code>deepseek-chat</code>、<code>ark-code-latest</code>），建议直接用官方名，用户端看到的就是可辨识的模型名。填好真实模型名后点「别名同真实模型」即可一键同步。
           <br />按量计费的火山方舟填 <code>https://ark.cn-beijing.volces.com/api/v3</code>，创建后点「编辑 → 拉取模型」可带出真实模型名。
-          <br />若用的是 <strong>Agent Plan / Coding Plan 订阅套餐</strong>，Base URL 填 <code>.../api/plan/v3</code> 或 <code>.../api/coding/v3</code>，协议用「标准」即可（系统自动识别 /v3，不再多拼 /v1）。这类套餐<strong>不支持自动拉取</strong>，直接在「真实模型」里手动填套餐内的模型名（如 <code>ark-code-latest</code>）即可。
+          <br />若用的是 <strong>Agent Plan / Coding Plan 订阅套餐</strong>，Base URL 填 <code>.../api/plan/v3</code> 或 <code>.../api/coding/v3</code>，协议用「标准」即可（系统自动识别 /v3，不再多拼 /v1）。这类套餐<strong>不支持自动拉取，「真实模型」必填且必须是套餐清单内的名称</strong>（如 <code>ark-code-latest</code>、<code>deepseek-v4-flash</code>、<code>deepseek-v4.1-flash</code>、<code>glm-5.4</code>）——留空回退成 <code>deepseek-flash</code> 这类按量别名，上游会返回 404 <code>UnsupportedModel</code> / <code>does not support the agent plan feature</code>。<strong>官方明确订阅套餐的文本生成模型不可用于对外 API 调用</strong>，用于对外售卖有套餐停用 / 封号风险，生产环境建议改用按量计费端点；改完真实模型名后，还要在「套餐与价格」按新名字配好倍率（漏配会走兜底倍率、用户点数暴涨）。
           <br /><strong>让 Claude Code 直连网关</strong>：新增一条通道，协议选「Anthropic Messages 原生」，Base URL 填订阅套餐的 Anthropic 端点 <code>https://ark.cn-beijing.volces.com/api/plan</code>（或 <code>.../api/coding</code>，不带 /v3），真实模型手动填 <code>ark-code-latest</code>。网关会纯透传、不做协议转换；用户把 <code>ANTHROPIC_BASE_URL</code> 指向 <code>https://gw.aiporto.net</code> 即可，无需 CC Switch。原生协议没有 <code>/models</code> 端点，请用「测试连接」验证。
         </p>
       </div>

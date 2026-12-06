@@ -111,12 +111,19 @@ func TestChannelAliasMayEqualModelName(t *testing.T) {
 	}
 
 	// 真实模型留空时默认同别名：别名本身就是官方名也要正常工作。
-	blankModel := channelReq{Name: "方舟", Alias: "ark-code-latest", BaseURL: "https://ark.cn-beijing.volces.com/api/plan/v3"}
+	// 用按量端点验证——订阅套餐端点不允许把别名当作真实模型名（见下方断言）。
+	blankModel := channelReq{Name: "官方直连", Alias: "deepseek-chat", BaseURL: "https://api.deepseek.com"}
 	if msg := normalizeChannelReq(&blankModel); msg != "" {
 		t.Fatalf("model defaulting to alias failed: %s", msg)
 	}
 	if blankModel.Model != blankModel.Alias {
 		t.Fatalf("expected model=%q, got %q", blankModel.Alias, blankModel.Model)
+	}
+
+	// 订阅套餐端点不支持自动拉取模型，留空不能回退成别名，否则上游会返回 404 UnsupportedModel。
+	planBlank := channelReq{Name: "方舟套餐", Alias: "ark-code-latest", BaseURL: "https://ark.cn-beijing.volces.com/api/plan/v3"}
+	if msg := normalizeChannelReq(&planBlank); msg == "" {
+		t.Fatal("subscription plan channel must reject blank model instead of falling back to alias")
 	}
 }
 

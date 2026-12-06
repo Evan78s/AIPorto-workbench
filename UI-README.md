@@ -55,6 +55,8 @@
 
 订阅制方舟不支持 `GET /models`，请在后台「真实模型」里手动填 `ark-code-latest` 等套餐内模型名。厂商地址不要填 `/chat/completions`，网关自己会拼路径；改完路由缓存最多 5 秒后生效。
 
+> **订阅套餐端点与按量端点不能混用模型名。** 套餐端点（`/api/plan/v3` / `/api/coding/v3`）只接受套餐支持清单里的模型名；把 `deepseek-flash`、`deepseek-chat` 这类按量别名当作「真实模型」填进去，上游会返回 `404 UnsupportedModel` / `does not support the agent plan feature`（附 `volcengine.com/docs/82379/2366394` 链接），网关原样透传，用户侧表现为「连接失败 404」。这类错误**不是**客户 Key、额度或地址问题。后台「简易设置」在订阅套餐端点的「真实模型」留空时会直接拒绝保存，保存后也会给出合规提醒。改通道时若换了新的真实模型名，务必在「套餐与价格」按该名字配好倍率并跑 `bash scripts/apply-pricing.sh --verify` ①——`internal/routing/routing.go` 按真实模型名关联价格行，漏配会走兜底倍率。官方明确 Agent/Coding Plan 的文本生成模型不可用于对外 API 调用，不建议作为生产上游。
+
 **别名建议直接用厂商官方模型名**（如 `deepseek-chat`、`deepseek-reasoner`、`ark-code-latest`）：这样客户端的 `model` 字段与厂商官方教程完全一致，只需把 Base URL 和 Key 换成 Aiporto 的，所有支持 OpenAI 兼容端点的 Agent 软件都能直接对接。别名只是网关内部路由键，真实模型名仍填在「真实模型」字段。
 
 #### Anthropic Messages 原生协议（Claude Code 直连）

@@ -125,6 +125,8 @@ func TestDiagnoseUpstreamStatus(t *testing.T) {
 	}{
 		{401, `{"error":"invalid api key"}`, "鉴权失败"},
 		{404, `{"error":"model not found"}`, "地址或模型名不对"},
+		{404, `{"error":{"code":"UnsupportedModel","message":"The requested model does not support the agent plan feature. Please refer to the documentation at https://www.volcengine.com/docs/82379/2366394 to select"}}`, "订阅套餐端点拒绝了模型"},
+		{404, `{"error":{"code":"UnsupportedModel","message":"model not support coding plan"}}`, "订阅套餐端点拒绝了模型"},
 		{429, `{"error":"rate limit"}`, "限流"},
 		{503, `{"error":"busy"}`, "上游服务暂时不可用"},
 	}
@@ -133,6 +135,38 @@ func TestDiagnoseUpstreamStatus(t *testing.T) {
 		if !strings.Contains(got, c.want) {
 			t.Errorf("status=%d body=%s got %q, want contains %q", c.status, c.body, got, c.want)
 		}
+	}
+}
+
+// 订阅套餐端点不支持自动拉取模型，留空「真实模型」时绝不能回退成别名，
+// 否则会把 deepseek-flash 这类按量别名发给套餐端点，得到 404 UnsupportedModel。
+func TestNormalizeChannelReqRejectsSubscriptionModelFallback(t *testing.T) {
+	req := channelReq{Name: "方舟套餐", Alias: "deepseek-flash", BaseURL: "https://ark.cn-beijing.volces.com/api/plan/v3"}
+	if msg := normalizeChannelReq(&req); msg == "" {
+		t.Fatal("subscription plan channel with blank model must be rejected")
+	}
+	if req.Model == "deepseek-flash" {
+		t.Fatal("must not fall back to alias for subscription plan")
+	}
+
+	req2 := channelReq{Name: "方舟套餐", Alias: "deepseek-flash", BaseURL: "https://ark.cn-beijing.volces.com/api/plan/v3", Model: "ark-code-latest"}
+	if msg := normalizeChannelReq(&req2); msg != "" {
+		t.Fatalf("explicit subscription model should pass: %s", msg)
+	}
+
+	// 按量端点保持旧行为：留空仍回退别名，避免影响既有配置。
+	req3 := channelReq{Name: "官方直连", Alias: "deepseek-flash", BaseURL: "https://api.deepseek.com"}
+	if msg := normalizeChannelReq(&req3); msg != "" || req3.Model != "deepseek-flash" {
+		t.Fatalf("pay-as-you-go channel should still fall back to alias: msg=%q model=%q", msg, req3.Model)
+	}
+}
+
+func TestSubscriptionChannelWarning(t *testing.T) {
+	if got := subscriptionChannelWarning("https://ark.cn-beijing.volces.com/api/coding/v3"); !strings.Contains(got, "订阅套餐") {
+		t.Fatalf("coding plan should warn about subscription plan: %q", got)
+	}
+	if got := subscriptionChannelWarning("https://ark.cn-beijing.volces.com/api/v3"); got != "" {
+		t.Fatalf("pay-as-you-go endpoint must not warn: %q", got)
 	}
 }
 
