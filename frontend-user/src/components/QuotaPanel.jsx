@@ -200,7 +200,6 @@ export default function QuotaPanel({ compact = false }) {
     <>
       {toolbar}
       {alert}
-      {guardCard}
       <div className="card">
         <div className="plan-head">
           <h2>额度与用量</h2>

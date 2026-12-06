@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Link, NavLink, Navigate, Outlet, Route, Routes } from 'react-router-dom'
+import { Link, NavLink, Navigate, Route, Routes } from 'react-router-dom'
 import { clearSession, loadSession, userAPI } from './api'
+import RouteErrorBoundary from './components/ErrorBoundary'
 import Register from './pages/Register'
 import Login from './pages/Login'
 import Plans from './pages/Plans'
@@ -50,7 +51,7 @@ function PublicShell({ token }) {
           )}
         </nav>
       </header>
-      <main className="content"><Outlet /></main>
+      <main className="content"><RouteErrorBoundary /></main>
       <footer className="footer">Aiporto 智港 · 多租户大模型 API 网关</footer>
     </div>
   )
@@ -120,7 +121,7 @@ function Shell({ onLogout }) {
           </div>
         </nav>
       </header>
-      <main className="content"><Outlet /></main>
+      <main className="content"><RouteErrorBoundary /></main>
       <footer className="footer">Aiporto 智港 · 多租户大模型 API 网关</footer>
     </div>
   )
