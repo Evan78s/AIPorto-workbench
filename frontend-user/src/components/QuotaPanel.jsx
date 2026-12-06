@@ -99,13 +99,13 @@ export default function QuotaPanel({ compact = false }) {
   const plan = data.plan || {}
   const keys = data.keys || []
   const diagnosis = data.diagnosis || []
-  // 点数是内部单位（基准 1 token = 1 点），给限额配一个用户能感知的锚点：
-  // 一次典型对话约 2,000 点，按统一售价 10 元/百万点折合约 ¥0.02。
-  const approxCalls = (credits) => Math.round(Number(credits || 0) / 2000).toLocaleString('zh-CN')
+  // 点数是内部单位（基准 1 token = 10 点），给限额配一个用户能感知的锚点：
+  // 1 元 = 100 万点，一次典型对话约 20,000 点，按统一售价 1 元/百万点折合约 ¥0.02。
+  const approxCalls = (credits) => Math.round(Number(credits || 0) / 20000).toLocaleString('zh-CN')
   const dailyHint = (daily.note || '') + (daily.prehold_typical > 0
     ? ` 当前扣点倍率 ${Number(daily.effective_multiplier || 0).toFixed(4)}（兜底 ${Number(daily.fallback_multiplier || 0).toFixed(4)}）：一次请求仅输出部分就预扣约 ${num(daily.prehold_typical)} 点（输入 token 另计）。`
     : '') + (daily.key_limit > 0
-    ? ` 单 Key 日上限约等于 ${approxCalls(daily.key_limit)} 次典型对话（每次约 2,000 点）。`
+    ? ` 单 Key 日上限约等于 ${approxCalls(daily.key_limit)} 次典型对话（每次约 20,000 点）。`
     : '')
 
   const toolbar = (
@@ -141,7 +141,7 @@ export default function QuotaPanel({ compact = false }) {
         tone={monthly.exhausted ? 'danger' : monthly.unlimited ? 'muted' : ''}
         left={monthly.unlimited ? `已用 ${num(monthly.used)} 点 · 未设置上限` : `${num(monthly.used)} / ${num(monthly.limit)} 点`}
         right={monthly.unlimited ? '不拦截' : `剩余 ${num(monthly.remaining)} 点`}
-        hint={`整个租户共用一份月点数；用尽后所有 Key 都返回 429，次月 1 号重置。${monthly.limit > 0 && !monthly.unlimited ? ` 该额度约等于 ${approxCalls(monthly.limit)} 次典型对话（每次约 2,000 点）。` : ''}`}
+        hint={`整个租户共用一份月点数；用尽后所有 Key 都返回 429，次月 1 号重置。${monthly.limit > 0 && !monthly.unlimited ? ` 该额度约等于 ${approxCalls(monthly.limit)} 次典型对话（每次约 20,000 点）。` : ''}`}
       />
       <Gauge
         label="单日点数（每把 Key 独立）"

@@ -20,7 +20,7 @@ var ErrNoRoute = errors.New("no route for model")
 // routing 包仍独立做一层防御，避免调用方传入 0 / 负数时把兜底退化成「不扣点」。
 const (
 	defaultFallbackMultiplier = config.DefaultPricingFallbackMultiplier
-	defaultBaseCostPer1M      = 8.0
+	defaultBaseCostPer1M      = config.DefaultPricingBaseCostPer1M
 )
 
 type Provider struct {

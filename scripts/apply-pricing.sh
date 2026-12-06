@@ -80,9 +80,9 @@ env_get() {
 # ---- 三档套餐常量：必须与 PRICING-SETUP.md §0 完全一致 ----
 # code|name|monthly_token_limit|daily_token_limit|rpm_limit|concurrency_limit|price_per_month
 PLANS=(
-  "starter|入门版|5000000|200000|30|2|50"
-  "standard|标准版|30000000|1000000|60|4|300"
-  "pro|专业版|100000000|3500000|120|8|1000"
+  "starter|入门版|50000000|2000000|30|2|50"
+  "standard|标准版|300000000|10000000|60|4|300"
+  "pro|专业版|1000000000|35000000|120|8|1000"
 )
 
 # 生成写入事务：BEGIN → 前置断言 → 价格 upsert → 套餐 upsert → COMMIT。
@@ -142,11 +142,11 @@ emit_verify_sql() {
   cat <<'SQL'
 
 \echo '===== 验收自检（只读）====='
-\echo '--- 价格行数 / 最大倍率 / 生效兜底倍率（下限按默认 8，若 .env 改了以后台显示为准）---'
+\echo '--- 价格行数 / 最大倍率 / 生效兜底倍率（下限按默认 80，若 .env 改了以后台显示为准）---'
 SELECT count(*) AS pricing_rows,
        COALESCE(MAX(credit_multiplier), 0) AS max_multiplier,
-       GREATEST(8, COALESCE(MAX(credit_multiplier), 0)) AS effective_fallback_multiplier,
-       GREATEST(20, COALESCE(MAX(credit_multiplier), 0)) * 8 AS fallback_price_per_1m
+       GREATEST(80, COALESCE(MAX(credit_multiplier), 0)) AS effective_fallback_multiplier,
+       GREATEST(80, COALESCE(MAX(credit_multiplier), 0)) * 0.8 AS fallback_price_per_1m
 FROM model_pricing;
 
 \echo '--- ① 未配价格的启用路由（应尽量为空；非空则走兜底倍率，扣点很贵）---'
@@ -168,6 +168,17 @@ SELECT code, name, monthly_token_limit, daily_token_limit, price_per_month
 FROM plans
 WHERE monthly_token_limit <= 0 OR daily_token_limit <= 0
 ORDER BY code;
+
+\echo '--- ④ 存量 Key 日点数仍是旧口径（应为空；非空说明倍率 ×10 后日硬闸会提前 429）---'
+\echo '    api_keys.daily_token_limit 是开通时从 plans 拷贝的快照，改套餐不会自动回写存量 Key。'
+\echo '    若下面有行，需按新口径把这些 Key 的日额度 ×10 后手工 UPDATE，或让客户重新开通。'
+SELECT k.id, k.name, k.daily_token_limit AS key_daily, p.daily_token_limit AS plan_daily
+FROM api_keys k
+JOIN subscriptions s ON s.tenant_id = k.tenant_id
+JOIN plans p ON p.id = s.plan_id
+WHERE k.status = 'active' AND p.code IN ('starter', 'standard', 'pro')
+  AND k.daily_token_limit < p.daily_token_limit
+ORDER BY k.tenant_id;
 
 \echo '--- 三档套餐当前值 ---'
 SELECT code, name, monthly_token_limit, daily_token_limit, rpm_limit, concurrency_limit, price_per_month, currency

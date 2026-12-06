@@ -8,9 +8,9 @@
 BEGIN;
 
 -- ---------- 1. 模型点数倍率 ----------
--- 倍率 = 该模型每 1 个 token 折算多少点，公式 m = max(1.25 × 输入单价, 输出单价) ÷ 8
--- （8 = 每点成本上界，见 PRICING-STRATEGY.md）；基准模型 deepseek-flash = 1。
--- 未在本表配价格的模型由网关按兜底倍率计费（默认 8 起，见 .env 的
+-- 倍率 = 该模型每 1 个 token 折算多少点，公式 m = max(1.25 × 输入单价, 输出单价) ÷ 0.8
+-- （0.8 = 每点成本上界，见 PRICING-STRATEGY.md）；基准模型 deepseek-flash = 10。
+-- 未在本表配价格的模型由网关按兜底倍率计费（默认 80 起，见 .env 的
 -- PRICING_FALLBACK_MULTIPLIER），不再按 1 倍 / 成本 0 处理。
 ALTER TABLE model_pricing
     ADD COLUMN IF NOT EXISTS credit_multiplier NUMERIC(12,6) NOT NULL DEFAULT 1;
@@ -38,7 +38,7 @@ FROM model_pricing mp
 WHERE mp.model = u.model_resolved AND u.input_price_snapshot IS NULL;
 
 -- ---------- 3. 语义注释（列名保持兼容，仅注释与界面口径改为点数） ----------
-COMMENT ON COLUMN plans.monthly_token_limit IS '月度点数额度（语义为点数，1 点 ≈ 基准模型 1 token）';
+COMMENT ON COLUMN plans.monthly_token_limit IS '月度点数额度（语义为点数，基准模型 1 token = 10 点）';
 COMMENT ON COLUMN plans.daily_token_limit   IS '每日点数额度（语义为点数）';
 COMMENT ON COLUMN api_keys.daily_token_limit IS '每日点数额度（语义为点数）';
 

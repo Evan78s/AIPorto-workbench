@@ -196,20 +196,20 @@
 | 环节 | 位置 | 行为 |
 | --- | --- | --- |
 | **一键配置** | `scripts/apply-pricing.sh` | 服务器执行 `--apply`，按 `PRICING-CONFIG.csv` 一次幂等写入 63 行生产价格倍率 + 三档套餐（¥50 / ¥300 / ¥1,000），带单事务、存量订阅保护与验收自检；默认只读预演、`--verify` 只复核。见 `PRICING-SETUP.md` §4 方式三 |
-| 倍率配置 | 后台「套餐与价格」下半页 | 按真实模型名填 `credit_multiplier`，公式 `m = max(1.25 × 输入单价, 输出单价) ÷ PRICING_BASE_COST_PER_1M`（默认 8）。列表的 `suggested_multiplier` 用同一固定基准算出、**保留 6 位小数**（与 `NUMERIC(12,6)`、CSV 一致），可安全「一键采用全部建议倍率」；新建时倍率留空会按兜底倍率保存 |
-| **参考价提取** | 后台「套餐与价格」→「模型路由 · 参考价提取」 | `GET /admin/pricing/route-models` 按 `routing_rules` 的真实模型名去重，关联 `model_pricing` 标出「已配置 / 未配置」，未配置的行后追加兜底扣点提示；上游原价来自编译进后端的内置参考库（`PRICING-CONFIG.csv`，`scripts/gen-pricing-catalog.py` 生成），厂商 `/models` 不返回价格故无法实时抓取。「上浮 20% 参考价」**仅展示**，建议倍率仍按 `W/8`（已含 20% 毛利），再乘 1.2 会双重加价。`POST /admin/pricing/bulk` 单事务只为「尚未配置」的生产模型写入，已配置不覆盖，方舟仅测算与 `qwen-deep-research` 跳过 |
-| 倍率生效 | `routing.routesFor` | 路由缓存 SQL `LEFT JOIN model_pricing`，倍率随候选通道一起返回；非法值（0 / 负 / 非有限）收敛到兜底倍率而非 1 |
-| **未配价格兜底** | `routing.routesSQL` 的 `fb` CTE | 路由放行但价格表无对应真实模型名时，按 `max(PRICING_FALLBACK_MULTIPLIER, 全表最大倍率)` 扣点、按 `生效倍率 × 8` 元/百万 token 写成本快照；**不免费、不亏本、账单不虚高**。后台 `GET /admin/pricing-fallback` 显示当前生效值 |
+| 倍率配置 | 后台「套餐与价格」下半页 | 按真实模型名填 `credit_multiplier`，公式 `m = max(1.25 × 输入单价, 输出单价) ÷ PRICING_BASE_COST_PER_1M`（默认 0.8）。列表的 `suggested_multiplier` 用同一固定基准算出、**保留 6 位小数**（与 `NUMERIC(12,6)`、CSV 一致），可安全「一键采用全部建议倍率」；新建时倍率留空会按兜底倍率保存 |
+| **参考价提取** | 后台「套餐与价格」→「模型路由 · 参考价提取」 | `GET /admin/pricing/route-models` 按 `routing_rules` 的真实模型名去重，关联 `model_pricing` 标出「已配置 / 未配置」，未配置的行后追加兜底扣点提示；上游原价来自编译进后端的内置参考库（`PRICING-CONFIG.csv`，`scripts/gen-pricing-catalog.py` 生成），厂商 `/models` 不返回价格故无法实时抓取。「上浮 20% 参考价」**仅展示**，建议倍率仍按 `W/0.8`（已含 20% 毛利），再乘 1.2 会双重加价。`POST /admin/pricing/bulk` 单事务只为「尚未配置」的生产模型写入，已配置不覆盖，方舟仅测算与 `qwen-deep-research` 跳过 |
+| 倍率生效 | `routing.routesFor` | 路由缓存 SQL `LEFT JOIN model_pricing`，倍率随候选通道一起返回；非法值（0 / 负 / 非有限）收敛到兜底倍率而非低倍率 |
+| **未配价格兜底** | `routing.routesSQL` 的 `fb` CTE | 路由放行但价格表无对应真实模型名时，按 `max(PRICING_FALLBACK_MULTIPLIER, 全表最大倍率)` 扣点、按 `生效倍率 × 0.8` 元/百万 token 写成本快照；**不免费、不亏本、账单不虚高**。后台 `GET /admin/pricing-fallback` 显示当前生效值 |
 | 月度硬闸 | `quota` Redis Lua `gw:cr:month:<tenant>:<YYYYMM>` | 请求前原子预扣点数，用尽返回 `429 quota exceeded: monthly_credits`，次月 1 号 `EXPIREAT` 自动重置；请求结束按真实用量校正 |
 | 每日硬闸 | `gw:cr:day:<key>:<YYYYMMDD>` | 同上，按 key + 日期，零点重置。放行条件是 `已用 + 本次预扣 ≤ 上限`（不是「已用 < 上限」），所以剩余点数不够一次请求时，进度条即使只有 90% 也会返回 `429 daily_credits` |
 | 请求预扣 | `proxy.outputPreEstimate` + `quota.EstimateCredits` | 预扣 =（输入 token 估算 + `min(max_tokens, 4096)`，`max_tokens` 缺省 512）× 该候选倍率，向上取整；请求结束由 `Settle` 按真实用量校正。**故障转移时预扣用首个候选倍率、结算用实际命中倍率**，两者分开传，否则计数器会残留差额 |
-| 预扣诊断 | `/api/user/limits` → `diagnosis` | 用「今日已入账点数 ÷ token」反算**实际扣点倍率**（今日无成功请求才回退到 `max(PRICING_FALLBACK_MULTIPLIER, 价格表最大倍率)`），据此算典型预扣并标出 `daily_blocked` 的 Key。不能直接用兜底倍率估算——价格表导入后它约为 17（= max(8, 全表最大倍率 17)），仍会把正常 1 倍模型误判成「剩余不足一次请求」 |
+| 预扣诊断 | `/api/user/limits` → `diagnosis` | 用「今日已入账点数 ÷ token」反算**实际扣点倍率**（今日无成功请求才回退到 `max(PRICING_FALLBACK_MULTIPLIER, 价格表最大倍率)`），据此算典型预扣并标出 `daily_blocked` 的 Key。不能直接用兜底倍率估算——价格表导入后它约为 170（= max(80, 全表最大倍率 170)），仍会把正常 10 倍模型误判成「剩余不足一次请求」 |
 | 价格快照 | `usage_logs` | 写入 `credits`、`credit_multiplier_snapshot`、`input_price_snapshot`、`output_price_snapshot`；`v_usage_cost` 优先用快照算 cost，**改价/改倍率不重算历史账单** |
 | 余额 | `v_tenant_balance` | 充值/退款/调整 − 已计量费用，只用于展示与告警，不拦调用 |
 
 列名兼容：`plans.monthly_token_limit` / `api_keys.daily_token_limit` 沿用旧名不改（避免动支付回调、租户创建与鉴权缓存），语义已是点数；`auth.Identity` 通过 JOIN `subscriptions + plans` 实时读取月额度，缓存键换成 `gw:auth:v2:*` 让升级前的旧缓存失效。升级迁移还会调用 `scripts/sync-credit-counters.sh`，把当前周期已计量点数以 `SET ... NX` 补齐到 Redis，只初始化缺失键，避免月中升级后额度重新放开。
 
-参考取值与全量倍率表见 `PRICING-STRATEGY.md`（v3）与 `PRICING-CONFIG.csv`：基准 `deepseek-flash` 输入 2.00 / 输出 8.00 / 倍率 **1.0000**，每点成本上界 8 元/百万点、售价 10 元/百万点，三档套餐 500 万 / 3000 万 / 1 亿点对应 **¥50 / ¥300 / ¥1,000**。旧的「3:1 混合价 + ¥19.9 / ¥119 / ¥399」在 Agent 高输出占比下会亏本，已废弃。
+参考取值与全量倍率表见 `PRICING-STRATEGY.md`（v4）与 `PRICING-CONFIG.csv`：基准 `deepseek-flash` 输入 2.00 / 输出 8.00 / 倍率 **10.0000**，每点成本上界 0.8 元/百万点、售价 1 元/百万点（1 元 = 100 万点），三档套餐 5,000 万 / 3 亿 / 10 亿点对应 **¥50 / ¥300 / ¥1,000**。旧的「3:1 混合价 + ¥19.9 / ¥119 / ¥399」在 Agent 高输出占比下会亏本，已废弃。
 
 ## 3. 两条硬约束怎么保证
 

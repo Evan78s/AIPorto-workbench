@@ -780,7 +780,7 @@ func normalizeRequestedMultiplier(m, configured float64) float64 {
 // suggestedMultiplier 按定价方案的「最坏单 token 成本」口径折算建议倍率：
 //
 //	W = max(1.25 × 输入价, 输出价)   // 1.25 覆盖显式缓存创建按输入价 125% 计费
-//	m = W ÷ baseCost                 // baseCost 固定为每点成本上界（默认 8 元/百万点）
+//	m = W ÷ baseCost                 // baseCost 固定为每点成本上界（默认 0.8 元/百万点）
 //
 // 旧的「3:1 混合价 ÷ 全表最便宜混合价」在高输出占比的 Agent 请求下会亏本，
 // 且基准随价格表浮动，加入低价模型后会把全表倍率整体重算。此处改为固定基准，

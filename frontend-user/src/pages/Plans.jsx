@@ -39,7 +39,7 @@ export default function Plans() {
   return (
     <div>
       <h1>选择套餐</h1>
-      <p className="muted">购买后立即开通专属 API Key 与用户中心用量账单。额度按「点数」计：基准模型 1 token = 1 点，更贵的模型按倍率扣更多点，用满即止。作为参照：一次典型对话约 2,000 点（约 ¥0.02），下方已把额度换算成大致可用的对话次数。</p>
+      <p className="muted">购买后立即开通专属 API Key 与用户中心用量账单。额度按「点数」计：基准模型 1 token = 10 点，更贵的模型按倍率扣更多点，用满即止。标准换算为 1 元 = 100 万点。作为参照：一次典型对话约 20,000 点（约 ¥0.02），下方已把额度换算成大致可用的对话次数。</p>
       {error && <p className="error" role="alert">{error}</p>}
       {result && result.bank_info && <div className="card notice"><pre>{result.bank_info}</pre></div>}
 
@@ -47,7 +47,7 @@ export default function Plans() {
         {(plans || []).map((p) => {
           const month = Number(p.monthly_credit_limit ?? p.monthly_token_limit)
           const day = Number(p.daily_token_limit)
-          const approx = (credits) => Math.round(credits / 2000).toLocaleString('zh-CN')
+          const approx = (credits) => Math.round(credits / 20000).toLocaleString('zh-CN')
           return (
             <div key={p.id} className={`card plan ${selected?.id === p.id ? 'selected' : ''}`} onClick={() => setSelected(p)}>
               <h2>{p.name}</h2>

@@ -18,25 +18,29 @@ import (
 const defaultUpstreamHeaderTimeout = 120 * time.Second
 
 const (
-	// defaultPricingBaseCostPer1M 是「每 1 点允许的上游成本上界」，单位元/百万点。
-	// 定价方案用它把最坏单 token 成本 W 折算成倍率：m = W / 8；
-	// 套餐售价按 8 ÷ (1 - 20%) = 10 元/百万点定价。见 PRICING-STRATEGY.md。
-	defaultPricingBaseCostPer1M = 8.0
+	// DefaultPricingBaseCostPer1M 是「每 1 点允许的上游成本上界」，单位元/百万点。
+	// 售价口径固定为 1 元 = 1,000,000 点（1 元/百万点），保底毛利率 20%，
+	// 因此成本上界 = 1 × (1 − 0.20) = 0.8 元/百万点。
+	// 倍率公式 m = W / 0.8，W = max(1.25 × 输入价, 输出价)（元/百万 token）：
+	// 基准模型 deepseek-flash W=8 → m=10，即 1 token = 10 点。
+	// 导出给 consoleapi / routing 共用，避免各处硬编码漂移。见 PRICING-STRATEGY.md。
+	DefaultPricingBaseCostPer1M = 0.8
 
 	// DefaultPricingFallbackMultiplier 是「未在 model_pricing 配价格的模型」的兜底倍率下限。
-	// 取 PRICING-CONFIG.csv 生产 63 行的 P95（约 8），而不是全表最贵值（17）：
-	// 旧值 20 会让漏配的基准模型一次请求预扣 8 万点，日额度瞬间耗尽、页面还显示没用完。
+	// 取 PRICING-CONFIG.csv 生产 63 行的 P95（约 80），而不是全表最贵值（170）：
+	// 旧口径（1 元 = 10 万点）用 8，换算到「1 元 = 100 万点」后整体 ×10。
 	//
 	// 防亏不靠这个下限，而靠 routing.routesSQL 的 GREATEST(该值, 全表最大倍率)：
-	//   价格表未导入（空表）       -> 生效 8，降级期不再一发请求就 429
-	//   价格表已导入（当前最大 17） -> 生效 17，仍覆盖最贵模型，不会亏本
-	//   个别模型漏配               -> 按上述生效值扣点，由 apply-pricing.sh --verify ① 发现
+	//   价格表未导入（空表）          -> 生效 80，降级期不再一发请求就 429
+	//   价格表已导入（当前最大 170）   -> 生效 170，仍覆盖最贵模型，不会亏本
+	//   个别模型漏配                  -> 按上述生效值扣点，由 apply-pricing.sh --verify ① 发现
 	//
 	// 健康态下兜底根本不触发，它只是保险丝；导出给 consoleapi / routing 共用，避免四处漂移。
 	// 可在 .env 用 PRICING_FALLBACK_MULTIPLIER 覆盖，改后需重启网关。
-	DefaultPricingFallbackMultiplier = 8.0
+	DefaultPricingFallbackMultiplier = 80.0
 
 	// 包内别名：config_test.go 沿用小写名，避免测试与默认值脱钩。
+	defaultPricingBaseCostPer1M      = DefaultPricingBaseCostPer1M
 	defaultPricingFallbackMultiplier = DefaultPricingFallbackMultiplier
 )
 

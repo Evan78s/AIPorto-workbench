@@ -84,10 +84,10 @@ func TestPricingCatalogLookup(t *testing.T) {
 	}
 }
 
-// 上浮 20% 只能进展示字段，绝不能进倍数：m = W/8 本身已含 20% 毛利率，
+// 上浮 20% 只能进展示字段，绝不能进倍数：m = W/0.8 本身已含 20% 毛利率，
 // 再乘 1.2 会让客户点数平白多消耗 20%（双重加价）。
 func TestPricingCatalogMarkupIsDisplayOnly(t *testing.T) {
-	const baseCost = 8.0
+	const baseCost = 0.8
 	fallback := config.DefaultPricingFallbackMultiplier
 	if pricingCatalogMarkup != 1.2 {
 		t.Fatalf("markup = %v, want 1.2", pricingCatalogMarkup)
@@ -100,15 +100,15 @@ func TestPricingCatalogMarkupIsDisplayOnly(t *testing.T) {
 	if got := entry["markup_20_output"].(float64); math.Abs(got-9.6) > 1e-9 {
 		t.Errorf("上浮 20%% 输出参考价 = %v, want 9.6", got)
 	}
-	if got := entry["suggested_multiplier"].(float64); math.Abs(got-1.0) > 1e-9 {
-		t.Errorf("建议倍率被上浮价污染：= %v, want 1.0（W/8，用上游原价）", got)
+	if got := entry["suggested_multiplier"].(float64); math.Abs(got-10.0) > 1e-9 {
+		t.Errorf("建议倍率被上浮价污染：= %v, want 10.0（W/0.8，用上游原价）", got)
 	}
 	// 明确断言「误用上浮价」会得到不同结果，防止有人把 markup 接进公式后测试仍通过。
-	if marked := suggestedMultiplier(2*pricingCatalogMarkup, 8*pricingCatalogMarkup, baseCost, fallback); math.Abs(marked-1.0) < 1e-9 {
+	if marked := suggestedMultiplier(2*pricingCatalogMarkup, 8*pricingCatalogMarkup, baseCost, fallback); math.Abs(marked-10.0) < 1e-9 {
 		t.Error("上浮价算出的倍率竟与原价相同，本测试失去防护意义")
 	}
 
-	// 参考库无记录：不能给出偏低的 1 倍，必须退回兜底，让运营手工填写。
+	// 参考库无记录：不能给出偏低的倍率，必须退回兜底，让运营手工填写。
 	missing := buildPricingRouteEntry("my-private-model", nil, nil, true,
 		configuredPriceRow{}, false, baseCost, fallback)
 	if missing["reference"] != nil {
@@ -127,12 +127,13 @@ func TestPricingCatalogMarkupIsDisplayOnly(t *testing.T) {
 }
 
 func TestPricingBaseCost(t *testing.T) {
-	if got := pricingBaseCost(config.Config{PricingBaseCostPer1M: 8}); got != 8 {
-		t.Errorf("default base cost = %v, want 8", got)
+	def := config.DefaultPricingBaseCostPer1M
+	if got := pricingBaseCost(config.Config{PricingBaseCostPer1M: def}); got != def {
+		t.Errorf("default base cost = %v, want %v", got, def)
 	}
 	for _, bad := range []float64{0, -1, math.NaN(), math.Inf(1)} {
-		if got := pricingBaseCost(config.Config{PricingBaseCostPer1M: bad}); got != 8 {
-			t.Errorf("bad base cost %v = %v, want 8", bad, got)
+		if got := pricingBaseCost(config.Config{PricingBaseCostPer1M: bad}); got != def {
+			t.Errorf("bad base cost %v = %v, want %v", bad, got, def)
 		}
 	}
 	if got := pricingBaseCost(config.Config{PricingBaseCostPer1M: 6.5}); got != 6.5 {
@@ -163,9 +164,9 @@ func TestGroupPricingRoutes(t *testing.T) {
 }
 
 // 一键提取的四条安全规则：不覆盖已配置、跳过仅测算、跳过参考库缺失、
-// 且倍率按上游原价 W/8 算（不受上浮 20% 影响）。
+// 且倍率按上游原价 W/0.8 算（不受上浮 20% 影响）。
 func TestSelectBulkPricingItems(t *testing.T) {
-	const baseCost = 8.0
+	const baseCost = 0.8
 	fallback := config.DefaultPricingFallbackMultiplier
 	routes := []pricingRouteRow{
 		{model: "deepseek-flash", alias: "ds", provider: "p1", enabled: true},
@@ -174,17 +175,17 @@ func TestSelectBulkPricingItems(t *testing.T) {
 		{model: "my-private-model", alias: "c", provider: "p4", enabled: true},
 		{model: "qwen-plus", alias: "q", provider: "p5", enabled: true},
 	}
-	configured := map[string]configuredPriceRow{"qwen-plus": {in: 4.8, out: 64, mult: 8}}
+	configured := map[string]configuredPriceRow{"qwen-plus": {in: 4.8, out: 64, mult: 80}}
 
 	items, skipped := selectBulkPricingItems(routes, configured, nil, true, false, baseCost, fallback)
 	if len(items) != 2 || len(skipped) != 3 {
 		t.Fatalf("默认应保存 2 个、跳过 3 个，实际 saved=%d skipped=%d", len(items), len(skipped))
 	}
-	if items[0].model != "deepseek-flash" || math.Abs(items[0].mult-1.0) > 1e-9 {
-		t.Errorf("基准模型倍率 = %v, want 1.0", items[0].mult)
+	if items[0].model != "deepseek-flash" || math.Abs(items[0].mult-10.0) > 1e-9 {
+		t.Errorf("基准模型倍率 = %v, want 10.0", items[0].mult)
 	}
-	if items[1].model != "kimi-k3.1-pro-prime" || math.Abs(items[1].mult-17.0) > 1e-9 {
-		t.Errorf("最贵模型倍率 = %v, want 17.0", items[1].mult)
+	if items[1].model != "kimi-k3.1-pro-prime" || math.Abs(items[1].mult-170.0) > 1e-9 {
+		t.Errorf("最贵模型倍率 = %v, want 170.0", items[1].mult)
 	}
 	if math.Abs(items[0].in-2.0) > 1e-9 || math.Abs(items[0].out-8.0) > 1e-9 {
 		t.Error("写入价格必须是上游原价，不能用上浮 20% 展示价")

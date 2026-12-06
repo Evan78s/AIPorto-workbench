@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"aiporto/internal/config"
 	"aiporto/internal/quota"
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
@@ -437,12 +438,14 @@ func (a *API) userLimits(w http.ResponseWriter, r *http.Request) {
 	}
 	fallbackMult := math.Max(a.cfg.PricingFallbackMultiplier, maxConfiguredMult)
 	if math.IsNaN(fallbackMult) || math.IsInf(fallbackMult, 0) || fallbackMult <= 0 {
-		fallbackMult = 1
+		// 极端降级（.env 配了非法值且价格表为空）也必须按默认兜底估算，
+		// 不能用 1 倍：新口径下 1 倍会把预扣严重低估，漏报「剩余不足一次请求」。
+		fallbackMult = config.DefaultPricingFallbackMultiplier
 	}
 
 	// 用「今日已入账点数 / 今日已入账 token」反算真实扣点倍率。
-	// 兜底倍率在价格表导入后约为 17（= max(8, 全表最大倍率 17)），拿它估算
-	// 预扣会把正常 1 倍模型误判成「剩余不足一次请求」。只有今日还没有成功
+	// 兜底倍率在价格表导入后约为 170（= max(80, 全表最大倍率 170)），拿它估算
+	// 预扣会把正常 10 倍模型误判成「剩余不足一次请求」。只有今日还没有成功
 	// 入账的请求时才回退到兜底倍率（保守估计）。
 	todayCredits, todayTokens := 0.0, 0.0
 	for _, k := range keyRows {

@@ -13,8 +13,8 @@ export default function Plans() {
   const plans = useFetch(() => adminAPI.get('/admin/plans'), [])
   const pricing = useFetch(() => adminAPI.get('/admin/pricing'), [])
   const fallback = useFetch(() => adminAPI.get('/admin/pricing-fallback'), [])
-  const fbMult = Number(fallback.data?.effective_multiplier || 8)
-  const baseCost = Number(fallback.data?.base_cost_per_1m || 8)
+  const fbMult = Number(fallback.data?.effective_multiplier || 80)
+  const baseCost = Number(fallback.data?.base_cost_per_1m || 0.8)
   const fbPrice = Number(fallback.data?.fallback_price_per_1m || fbMult * baseCost)
   const [price, setPrice] = useState(emptyPrice)
   const [plan, setPlan] = useState(emptyPlan)
@@ -67,7 +67,7 @@ export default function Plans() {
     } catch (err) { setMsg(err.message) } finally { setApplying(false) }
   }
 
-  // 把内置参考库的上游原价与 W/8 建议倍率填进上方表单，由运营核对后再保存。
+  // 把内置参考库的上游原价与 W/0.8 建议倍率填进上方表单，由运营核对后再保存。
   function fillFromRoute(row) {
     const ref = row.reference
     if (!ref) { setRouteMsg('该模型不在内置参考库，请在上方表单手工填写价格'); return }
@@ -112,7 +112,7 @@ export default function Plans() {
       return
     }
     if (!window.confirm(
-      `将按内置参考库（PRICING-CONFIG.csv）为 ${pending.length} 个尚未配置的路由模型保存上游原价与 W/8 建议倍率。\n` +
+      `将按内置参考库（PRICING-CONFIG.csv）为 ${pending.length} 个尚未配置的路由模型保存上游原价与 W/0.8 建议倍率。\n` +
       '已配置的价格不会被覆盖；方舟 Medium 仅测算与 qwen-deep-research 会跳过。\n确认继续？'
     )) return
     setExtracting(true)
@@ -189,7 +189,7 @@ export default function Plans() {
       <div className="notice" style={{ marginBottom: 16 }}>
         <strong>点数制说明：</strong>套餐额度单位是「点数」，不是原始 token。
         每次调用扣点 =（输入 + 输出 token）× 该模型的<strong>点数倍率</strong>；
-        以 deepseek-flash 为基准（倍率 1.0000）；更便宜的模型低于 1，更贵的模型高于 1（如 deepseek-v4-pro = 3.3750），消耗更快。
+        以 deepseek-flash 为基准（倍率 10.0000）；更便宜的模型低于 10，更贵的模型高于 10（如 deepseek-v4-pro = 33.7500），消耗更快。
         月度点数用尽会由网关直接返回 429，不再只展示不拦，因此多厂商不同价也不会亏。
       </div>
       <div className="card">
@@ -210,7 +210,7 @@ export default function Plans() {
             <span className="field-label">每月点数额度 <em>必填</em></span>
             <span className="field-hint">一个月内累计可消耗的点数，用完后网关返回 429，次月 1 号自动重置</span>
             <input type="number" min="1" value={plan.monthly_token_limit} onChange={(e) => setPlan({ ...plan, monthly_token_limit: e.target.value })} required />
-            <span className="field-example">示例 1000000 = 100 万点（基准模型约等于 100 万 token）</span>
+            <span className="field-example">示例 50000000 = 5000 万点（基准模型约等于 500 万 token）</span>
           </label>
           <label className="field">
             <span className="field-label">RPM（每分钟请求数）<em>必填</em></span>
@@ -228,7 +228,7 @@ export default function Plans() {
             <span className="field-label">每日点数额度 <em>必填</em></span>
             <span className="field-hint">单日最大点数，防止一天把月额度耗光，每天零点重置</span>
             <input type="number" min="1" value={plan.daily_token_limit} onChange={(e) => setPlan({ ...plan, daily_token_limit: e.target.value })} required />
-            <span className="field-example">示例 100000 = 每天 10 万点</span>
+            <span className="field-example">示例 2000000 = 每天 200 万点</span>
           </label>
           <label className="field">
             <span className="field-label">月费（元）<em>必填</em></span>
@@ -299,7 +299,7 @@ export default function Plans() {
           模型名必须是路由里的<strong>真实模型名</strong>（usage_logs.model_resolved），不是别名；填别名不会报错，只会静默匹配不上。
           <strong>点数倍率</strong>决定该模型每 1 个 token 扣多少点，按
           <code> max(1.25 × 输入单价, 输出单价) ÷ {baseCost}</code> 填写（与下方「建议倍率」列一致）。
-          新建时倍率<strong>留空会按兜底倍率保存</strong>，不要为图省事统一填 1。
+          新建时倍率<strong>留空会按兜底倍率保存</strong>，不要为图省事把所有模型填成同一个倍率。
         </p>
         {fallback.error ? (
           <p className="muted">兜底配置读取失败：{fallback.error}。网关侧仍会按 .env 的兜底倍率扣点，请确认网关已升级。</p>
@@ -308,7 +308,7 @@ export default function Plans() {
             <strong>未配价格兜底（已生效）：</strong>凡是路由已放行、但这里没有价格行的模型（含删除价格后），
             一律按 <strong>{fbMult.toFixed(4)} 倍</strong>扣点，并按 <strong>{fbPrice.toFixed(2)} 元/百万 token</strong> 记成本，
             <strong>不会免费、也不会把成本记成 0</strong>。
-            生效倍率 = max(配置下限 {Number(fallback.data?.configured_minimum || 8).toFixed(4)}，
+            生效倍率 = max(配置下限 {Number(fallback.data?.configured_minimum || 80).toFixed(4)}，
             已配置模型最大倍率 {Number(fallback.data?.max_configured_multiplier || 0).toFixed(4)})，上架更贵模型会自动抬升。
             可在服务器 .env 用 <code>PRICING_FALLBACK_MULTIPLIER</code> / <code>PRICING_BASE_COST_PER_1M</code> 调整，改后重启网关生效。
           </p>

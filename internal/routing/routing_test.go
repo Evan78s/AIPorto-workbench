@@ -30,7 +30,7 @@ func TestRoutesSQLLoadsCreditMetadata(t *testing.T) {
 }
 
 func TestNormalizeMultiplier(t *testing.T) {
-	const fallback = 20.0
+	const fallback = 80.0
 	cases := []struct {
 		name     string
 		in, want float64
@@ -50,7 +50,7 @@ func TestNormalizeMultiplier(t *testing.T) {
 }
 
 func TestNormalizePrice(t *testing.T) {
-	const fallbackPrice = 160.0
+	const fallbackPrice = 64.0
 	cases := []struct {
 		name     string
 		in, want float64

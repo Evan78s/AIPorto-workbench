@@ -27,7 +27,7 @@ type pricingCatalogEntry struct {
 }
 
 // pricingCatalogMarkup 仅用于「上浮 20% 参考价」的展示，不参与倍率计算。
-// 现有 m = W / 8 已含 20% 毛利率（售价 10 = 8 / 0.8），再乘 1.2 会双重加价，
+// 现有 m = W / 0.8 已含 20% 毛利率（成本上界 0.8、售价 1 元/百万点），再乘 1.2 会双重加价，
 // 让客户点数平白多消耗 20%。此处只把「原价 ×1.2」作为参考价并列展示。
 const pricingCatalogMarkup = 1.2
 
@@ -36,7 +36,7 @@ const pricingCatalogMarkup = 1.2
 func pricingBaseCost(cfg config.Config) float64 {
 	base := cfg.PricingBaseCostPer1M
 	if base <= 0 || math.IsNaN(base) || math.IsInf(base, 0) {
-		return 8
+		return config.DefaultPricingBaseCostPer1M
 	}
 	return base
 }
@@ -180,14 +180,14 @@ func buildPricingRouteEntry(model string, aliases, providers []string, enabled b
 	entry["reference"] = ref
 	entry["markup_20_input"] = roundPricing6(ref.InputPricePer1M * pricingCatalogMarkup)
 	entry["markup_20_output"] = roundPricing6(ref.OutputPricePer1M * pricingCatalogMarkup)
-	// 用上游原价按 W/8 算，不用上浮价：m = W/8 本身已含 20% 毛利率。
+	// 用上游原价按 W/0.8 算，不用上浮价：m = W/0.8 本身已含 20% 毛利率。
 	entry["suggested_multiplier"] = suggestedMultiplier(ref.InputPricePer1M, ref.OutputPricePer1M, baseCost, fallback)
 	return entry
 }
 
 // pricingRouteModels 给后台「模型价格与点数倍率」页提供按路由模型对齐的视图：
 // 列出真实模型名、别名/厂商、内置参考库的上游原价、上浮 20% 参考价（仅展示）、
-// W/8 建议倍率，以及该模型是否已在 model_pricing 保存价格。
+// W/0.8 建议倍率，以及该模型是否已在 model_pricing 保存价格。
 // 参考价来自编译进二进制的内置库，不依赖运行时读取 CSV，也不调用上游 /models
 // （厂商该端点只返回模型名，不返回价格）。
 func (a *API) pricingRouteModels(w http.ResponseWriter, r *http.Request) {
@@ -227,7 +227,7 @@ type bulkPricingItem struct {
 //  3. 参考库无此模型时跳过，绝不按 1 倍或 0 价写入；
 //  4. 方舟仅测算 / 超高价模型默认跳过。
 //
-// 倍率一律用上游原价按 W/8 计算，不使用上浮 20% 的展示价。
+// 倍率一律用上游原价按 W/0.8 计算，不使用上浮 20% 的展示价。
 func selectBulkPricingItems(routeRows []pricingRouteRow, configured map[string]configuredPriceRow,
 	requested map[string]bool, onlyUnconfigured, includeNonProduction bool,
 	baseCost, fallback float64) ([]bulkPricingItem, []map[string]string) {
@@ -260,7 +260,7 @@ func selectBulkPricingItems(routeRows []pricingRouteRow, configured map[string]c
 }
 
 // bulkPricingFromCatalog 是「一键提取各模型价格」的后端实现：把内置参考库里
-// 核对过的上游原价，按 W/8 建议倍率单事务写入 model_pricing。
+// 核对过的上游原价，按 W/0.8 建议倍率单事务写入 model_pricing。
 // 默认只处理「尚未配置的路由模型」，已配置的不覆盖，避免误改运营手工调过的价格；
 // 方舟仅测算与 qwen-deep-research 默认跳过，需显式 include_non_production 才写入。
 func (a *API) bulkPricingFromCatalog(w http.ResponseWriter, r *http.Request) {

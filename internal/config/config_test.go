@@ -63,10 +63,10 @@ func TestPricingFallbackDefaults(t *testing.T) {
 			defaultPricingFallbackMultiplier, defaultPricingBaseCostPer1M)
 	}
 	// 默认是温和兜底（≈P95），防亏不靠它本身：routing 的 GREATEST(配置值, 全表最大倍率)
-	// 会在价格表导入后自动抬到最贵模型（当前 17），健康态下兜底根本不触发。
+	// 会在价格表导入后自动抬到最贵模型（当前 170），健康态下兜底根本不触发。
 	// 这里只守住「有限正数且不过度惩罚」的边界，见 credits_test.go 的防亏断言。
-	if c.PricingFallbackMultiplier <= 0 || c.PricingFallbackMultiplier > 16 {
-		t.Fatalf("default fallback multiplier %v should be a mild positive value (<=16)", c.PricingFallbackMultiplier)
+	if c.PricingFallbackMultiplier <= 0 || c.PricingFallbackMultiplier > 100 {
+		t.Fatalf("default fallback multiplier %v should be a mild positive value (<=100)", c.PricingFallbackMultiplier)
 	}
 }
 
@@ -84,13 +84,13 @@ func TestPricingFallbackEnvOverride(t *testing.T) {
 func TestPricingFallbackRejectsInvalidValues(t *testing.T) {
 	for _, v := range []string{"0", "-1", "NaN", "Inf", "+Inf", "-Inf", "1001"} {
 		t.Run("multiplier="+v, func(t *testing.T) {
-			setPricingTestEnv(t, v, "8")
+			setPricingTestEnv(t, v, "0.8")
 			if _, err := Load(); err == nil {
 				t.Fatalf("PRICING_FALLBACK_MULTIPLIER=%q must be rejected", v)
 			}
 		})
 		t.Run("base="+v, func(t *testing.T) {
-			setPricingTestEnv(t, "20", v)
+			setPricingTestEnv(t, "80", v)
 			if _, err := Load(); err == nil {
 				t.Fatalf("PRICING_BASE_COST_PER_1M=%q must be rejected", v)
 			}
