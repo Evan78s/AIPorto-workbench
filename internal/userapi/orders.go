@@ -287,7 +287,7 @@ func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleTo
 		return "", "", fmt.Errorf("order is not paid")
 	}
 	if granted {
-		// 幂等：已经开通过，不再重复发 key。但升级单的 Redis 护栏与缓存清理
+		// 幂等：已经开通过，不再重复发 key。但升级单的鉴权缓存清理与幂等标记
 		// 可能在上次进程退出时未做完，这里补一次（内部自带幂等标记）。
 		if orderKind == orderKindUpgrade && metaRaw != nil && *metaRaw != "" {
 			var m upgradeMeta
@@ -330,10 +330,14 @@ func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleTo
 	}
 
 	// 订阅：一个租户一条，改 plan_id 即抬高月额度（auth.go 实时 JOIN）。
+	// period_start 以支付开通时刻为准：新购开启首个计费周期，升级则重开一个
+	// 完整周期。quota.CreditPeriod 按此锚点派生月计数器 key，换 key 即用量归零、
+	// 给完整新套餐额度；存量订阅未被本次下单触及，period_start 仍为 NULL。
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO subscriptions(id, tenant_id, plan_id, status) VALUES($1,$2,$3,'active')
+		INSERT INTO subscriptions(id, tenant_id, plan_id, status, period_start)
+		VALUES($1,$2,$3,'active',now())
 		ON CONFLICT (tenant_id) DO UPDATE SET plan_id=EXCLUDED.plan_id,
-		    status='active', updated_at=now()`, util.NewID(), tenantID, planID); err != nil {
+		    status='active', period_start=now(), updated_at=now()`, util.NewID(), tenantID, planID); err != nil {
 		return "", "", err
 	}
 

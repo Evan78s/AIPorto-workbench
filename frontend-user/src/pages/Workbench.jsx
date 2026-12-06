@@ -282,7 +282,7 @@ Model:         ${modelAlias}`
           </div>
         )}
         <p className="muted" style={{ marginTop: 12 }}>
-          点数 = token × 模型倍率；不同模型扣点速度不同。<strong>单日点数每日零点重置（按每把 Key 独立）、本月点数次月 1 号重置</strong>，用尽后调用返回 429。
+          点数 = token × 模型倍率；不同模型扣点速度不同。<strong>单日点数每日零点重置（按每把 Key 独立）、月点数按计费周期重置</strong>（新购 / 升级后从支付日算起，存量套餐仍为次月 1 号），用尽后调用返回 429。
           <Link to="/quota">查看四维度完整额度与每把 Key 明细 →</Link>　需要更多额度？<Link to="/plans">查看套餐 →</Link>
         </p>
       </div>

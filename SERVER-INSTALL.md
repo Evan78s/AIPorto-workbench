@@ -369,9 +369,9 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/api/admin/tenants
 | SSE 一次性返回全部内容 | 中间有代理缓冲了。确认用了 `curl -N`；若经过 nginx，确认 `proxy_buffering off` |
 | 费用一直显示 0 | 后台「套餐与价格」没录模型价格，或价格里的模型名和真实模型名不一致。新版本会按兜底倍率扣点、按兜底价记成本，**不会再显示 0**；若仍为 0，说明网关未升级到含兜底的版本。可在「套餐与价格」页查看生效兜底倍率 |
 | 升级后报 `relation ... does not exist` | 老数据卷没补迁移，执行 `DEPLOYMENT.md` 第 6 节 |
-| 用户再买一次套餐又发了一把 Key / 订阅没升档 | 旧版本逻辑。先 `bash scripts/update.sh` 升级到含 `007_upgrade_merge.sql` 的版本，再按第 9 步跑 `scripts/fix-upgrade-merge.sh` 对齐存量；新订单从此是「升级补差价、沿用原 Key」 |
+| 用户再买一次套餐又发了一把 Key / 订阅没升档 | 旧版本逻辑。先 `bash scripts/update.sh` 升级到含 `007_upgrade_merge.sql` / `008_billing_period.sql` 的版本，再按第 9 步跑 `scripts/fix-upgrade-merge.sh` 对齐存量；新订单从此是「按新套餐全价减旧套餐剩余价值补差价、沿用原 Key、支付起算完整计费周期」 |
 | 升级单在后台点「补发密钥」被拒 | 预期行为：升级合并不发新 Key，接口对 `order_kind=upgrade` 返回 409；请让用户在「我的套餐」自助轮换 |
-| 升级后「本月已用」点数突然变大 | 不是多扣点数，是按已用比例补差价的「升级折算量」；用户端 `/quota` 会单独拆出真实消耗并说明，次月 1 号自动恢复完整额度 |
+| 升级后 `/quota` 月点数没有清零 | 新版升级在支付时刻写入 `subscriptions.period_start=now()`，月计数器按新周期换 key，支付成功后月用量应清零并立即获得完整新套餐额度，「周期重置」显示支付时刻 + 1 个日历月。若仍显示旧用量：确认 `008_billing_period.sql` 已执行、鉴权缓存前缀已是 `gw:auth:v3:*`，并让用户刷新页面。存量订阅（`period_start=NULL`）仍按自然月次月 1 号重置，属预期 |
 | 客户 key 明文找不到了 | 无法找回，只能在后台重新签发一把 |
 
 ---

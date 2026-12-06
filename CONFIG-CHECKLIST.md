@@ -47,7 +47,7 @@ done
 
 容器版命令见 `DEPLOYMENT.md` 第 6 节。看到所有语句执行完、没有 ERROR 即可；这些脚本只新增表/列/索引，不改动已有数据。
 
-后续版本用 `bash scripts/update.sh` 自动补跑迁移。其中 `006_credits.sql` 加点数倍率/额度，`007_upgrade_merge.sql` 给 `orders` 加 `order_kind`（`purchase` / `upgrade`）与 `upgrade_meta`（升级补差价与护栏快照）——**007 只做幂等 DDL，不含业务数据**；存量「重复购买 / 多把 Key」的对齐必须显式跑 `bash scripts/fix-upgrade-merge.sh`，不要写进迁移。
+后续版本用 `bash scripts/update.sh` 自动补跑迁移。其中 `006_credits.sql` 加点数倍率/额度，`007_upgrade_merge.sql` 给 `orders` 加 `order_kind`（`purchase` / `upgrade`）与 `upgrade_meta`（升级补差价快照），`008_billing_period.sql` 给 `subscriptions` 加 `period_start`（计费周期锚点）——**007 / 008 都只做幂等 DDL，不含业务数据、不回填存量**（回填 `period_start` 会把存量用户当月已用点数清零，存量订阅必须保持 `NULL` 继续按自然月）；存量「重复购买 / 多把 Key」的对齐必须显式跑 `bash scripts/fix-upgrade-merge.sh`，不要写进迁移。
 
 ## 4. 需要你录入的业务数据（没有预置假数据）
 

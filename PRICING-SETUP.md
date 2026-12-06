@@ -77,7 +77,7 @@
 ### 2.4 注意事项
 
 - **额度填 0 等于不限制**，这是 Lua 的设计，不是“额度为 0”。新套餐务必填正数。
-- 日点数用尽：次日 0 点恢复；月点数用尽：次月 1 号恢复。项目按 **UTC** 计算周期。
+- 日点数用尽：次日 0 点（UTC）恢复；月点数用尽：当前计费周期结束时恢复。存量套餐按自然月（次月 1 号 UTC）；新购 / 升级套餐从支付时刻起算整月、按日历月推进，周期结束自动重置（见 §9.1）。项目按 **UTC** 计算周期。
 - 用尽后网关返回 `429`，不会放行，也不会额外扣钱。
 - 套餐 `code` 是订阅关联键，**已有人在用的套餐不要改 code**。
 - 如果已经有存量订阅，涨价建议新建套餐 code，老用户到期后再迁移，不要原地改价。
@@ -419,15 +419,16 @@ LIMIT 20;
 - [ ] 用户端「额度用量」的**当前扣点倍率**接近该模型应有倍率（基准 `deepseek-flash` 约 10）；若显示 80 或更高，说明该模型真实名没匹配上价格行、走了兜底，用 `--verify` ① 定位
 - [ ] 用测试 Key 发一次典型 Agent 请求成功；日额度剩余大于一次预扣（当前扣点倍率 × 4096 + 输入 token 估算）时不会误报 `daily_credits`
 - [ ] `migrations/007_upgrade_merge.sql` 已执行（`orders.order_kind` / `upgrade_meta` 列存在）
+- [ ] `migrations/008_billing_period.sql` 已执行（`subscriptions.period_start` 列存在；存量订阅应为 `NULL`，未被回填）
 - [ ] `bash scripts/fix-upgrade-merge.sh --verify` 的 ①/③ 为空，② 已知悉（默认保留多把 Key）
 - [ ] `bash scripts/apply-pricing.sh --verify` 第 ⑤ 项「存量升级合并待修复」为空
-- [ ] 测试账号升级：报价是补差价、支付后沿用原 Key、订单详情显示「已合并」、`/quota` 出现「升级折算量」说明
+- [ ] 测试账号升级：报价为「新套餐全价 − 旧套餐剩余价值抵扣」且下单后金额不再随用量变化、支付后沿用原 Key、订单详情显示「已合并」、`/quota` 支付后月用量清零并显示新的「周期重置」时间
 
 > **常见误判：进度条 91% 却返回 `429 daily_credits`。** 网关放行条件是「已用 + 本次请求预扣 ≤ 上限」，不是「已用 < 上限」；预扣按（输入 token 估算 + 最多 4096 输出 token）× 模型倍率计算。旧口径工单的典型症状是「今日 4,527 tokens 却扣了 90,540 点，正好 20 倍」——那是价格表未导入、走了当时的 20 倍兜底；换算到新口径，同一场景会按 200 倍兜底扣 905,400 点、专业版日额度 35,000,000 点，比例关系不变，诊断逻辑同样适用。处理顺序：① 按 §4 方式三导入价格表，并用 `--verify` ① 确认「未配价格的启用路由」为空；② 按 §0 把日额度调到套餐对应值（专业版 35,000,000），**并检查 `--verify` ④ 存量 Key 日点数是否仍为旧口径**（`api_keys.daily_token_limit` 是开通时拷贝的快照，不会随套餐自动更新）；③ 让用户等零点重置或换一把还有额度的 Key。用户端额度页现在会按今日实际扣点倍率估算预扣，把「剩余不足一次请求」标红并给出这条诊断。注意：**兜底倍率显示 170 左右是正常的**（= `max(80, 全表最大倍率 170)`），它高不代表漏配；要看「当前扣点倍率」和 `--verify` ①。
 
 ---
 
-## 9. 套餐升级合并与存量修复（migrations/007 起）
+## 9. 套餐升级合并与存量修复（migrations/007、008 起）
 
 ### 9.1 业务口径与公式
 
@@ -435,32 +436,36 @@ LIMIT 20;
 
 | 项 | 首次购买 | 升级合并 |
 | --- | --- | --- |
-| 实收 | 全额月费 | 按本月剩余点数比例补差价 |
+| 实收 | 全额月费 | 新套餐全价 − 旧套餐剩余价值抵扣 |
 | API Key | 新发一把 + 控制台令牌 | **沿用原 Key**，不发新凭据 |
-| 本月已用量 | 从 0 开始 | **继承**，只抬高上限 |
-| 下月额度 | 完整新档 | 完整新档（月计数器按 `YYYYMM` 自动归零） |
+| 计费周期 | 从支付时刻起算整月 | 从支付时刻**重新**起算整月 |
+| 月点数 | 支付后给完整新档额度 | 支付后**清零**、立即给完整新档额度 |
 | 跨级 | — | 允许（starter → pro 一次到位） |
 
-下单时把结果固化进 `orders.upgrade_meta`，支付回调按这份快照执行（不重新读用量，避免「下单 → 支付」之间继续消耗导致金额与额度漂移）：
+下单时把结果固化进 `orders.upgrade_meta`，支付回调按这份快照执行（不重新读用量，避免「下单 → 支付」之间继续消耗导致金额漂移）：
 
 ```
-r   = (L_old − U) / L_old              本月剩余比例，U = 本月已用点数
-eff = max(r, 0.1)                     最低计费比例，防买断制套利
-补差价 = (P_new − P_old) × eff
-guardOffset = round(L_new × (1 − eff)) − U   注入当月月计数器的折算量
-升级后进度条   = (U + guardOffset) / L_new = 1 − eff
-升级后本月可用 = eff × L_new
+r         = (L_old − U) / L_old            旧套餐本周期剩余比例，U = 已用点数
+residual  = roundMoney(P_old × r)          旧套餐剩余价值抵扣（按分舍入）
+amountDue = roundMoney(P_new − residual)   实付补差价
 ```
 
-`guardOffset` 只加不减。它**不碰鉴权热路径、不碰 Lua 硬闸**，而是升级成功后向 `gw:cr:month:<tenantID>:<YYYYMM>` 执行 `INCRBY`，因此展示与硬闸同源；折算量同时累加到 `gw:upgrade:guard:<tenantID>:<YYYYMM>` 留痕，供 `/api/user/limits` 的 `upgrade_guard` 把「本月已用」拆成 `guard_offset + real_used`，避免用户把绝对数字跳变当成凭空多扣点数。回调重试靠 `SETNX gw:upgrade:applied:<orderNo>` 幂等；升级后主动 `DEL gw:auth:v2:<key_hash>*`，让 60 秒鉴权缓存内的新额度立即生效。只在下单与支付同月时注入 offset，跨月支付由 `YYYYMM` 分区自然恢复完整额度。
+例：¥49 套餐已用 68.9%（剩 31.1%），`residual = 49 × 0.311 = 15.239 → ¥15.24`，升到 ¥150 档实付 `150 − 15.24 = ¥134.76`。`roundMoney` 用 `math.Round(v*100+1e-9)/100`，与支付回调 `normalizeAmount` 的 `%.2f` 同口径，避免 `amount mismatch`。
 
-**为什么有 10% 下限**：套餐是买断制（一次付费永久生效、月额度每月重置）。若旧档已用 98%，`r=0.02`，补差价只需几元，而护栏只在当月生效、下月即恢复完整高档额度，等于花几毛钱永久升档。`minUpgradeRatio=0.1` 仅在剩余 < 10% 的极端情况下生效；正常升级严格按剩余点数折算，多付的比例同步多给额度（进度条只会更宽松，不会更满）。运营可在 `internal/userapi/upgrade.go` 调整该常量：`0` = 完全按用户公式、`1` = 一律收全额档差。前端报价、订单详情与额度页都会透明展示这条规则。
+**新公式天然防套利，不需要护栏**：`r → 1`（刚开通就升级）时实付等于档差；`r → 0`（旧套餐快用满）时抵扣趋近 0、实付趋近新套餐全价。旧版的 `minUpgradeRatio=0.1` 下限、`eff=max(r, 0.1)`、`guardOffset` 折算量注入，以及 `/api/user/limits` 的 `upgrade_guard` 字段**全部移除**。
+
+**支付起算完整周期**：`migrations/008_billing_period.sql` 给 `subscriptions` 加 `period_start TIMESTAMPTZ`，新购 / 升级在 `grantOrder` 开通时写入 `period_start=now()`。`internal/quota/period.go` 的 `CreditPeriod(tenantID, periodStart, now)` 是硬闸、额度页、升级报价三处共用的周期派生函数：
+
+- `period_start IS NULL`（存量订阅）→ 沿用自然月 `gw:cr:month:<tenantID>:<YYYYMM>`，次月 1 号自动换 key 归零，**行为零变化**；
+- 非 NULL → `gw:cr:cycle:<tenantID>:<当前周期起点Unix>`，按日历月推进、月末 clamp（1/31 → 2/28 → 3/31，始终以原始锚点为基准不累积漂移），周期结束自动换 key，用量自然归零，无需 `DEL` 旧计数器。
+
+因此升级成功后**不再注入任何折算量**：换 key 即清零。升级副作用只做两件事——`DEL gw:auth:v3:<key_hash>` 清鉴权缓存（前缀从 v2 升到 v3，因为 `auth.Identity` 新增 `PeriodStartUnix`，换前缀可避免旧缓存反序列化后周期字段缺失）、`SETNX gw:upgrade:applied:<orderNo>` 幂等。
 
 同档 / 降级 / 币种不一致由 `GET /api/user/upgrade/quotes` 标为 `unavailable` 并给出原因；后台 `AdminReissueCredentials` 对升级单返回 409，避免误发新 Key 破坏「沿用原 Key」。
 
 ### 9.2 存量修复脚本
 
-`migrations/007_upgrade_merge.sql` **只做幂等 DDL**（`orders.order_kind` / `upgrade_meta` / 索引），不写业务数据 —— `update.sh` 每次重跑全部迁移，业务修复不能放进去。上线前若已有用户「重复购买、手里多把 Key、订阅还停在旧档」，显式执行：
+`migrations/007_upgrade_merge.sql` 与 `008_billing_period.sql` **只做幂等 DDL**（`orders.order_kind` / `upgrade_meta` / 索引、`subscriptions.period_start`），不写业务数据 —— `update.sh` 每次重跑全部迁移，业务修复不能放进去；**008 尤其不能回填 `period_start`**，回填会把存量用户当月已用点数清零。上线前若已有用户「重复购买、手里多把 Key、订阅还停在旧档」，显式执行：
 
 ```bash
 # 1. 只读预演：打印将受影响的租户清单 + 将执行的 SQL，不写库
@@ -480,16 +485,18 @@ bash scripts/fix-upgrade-merge.sh --apply --keep-key-limits
 
 脚本以「该租户所有 `paid` 订单里月费最高、其次月点数最高的套餐」为目标档，**只升不降**地对齐 `subscriptions.plan_id`，并把该租户所有 active Key 的 `rpm_limit` / `concurrency_limit` / `daily_token_limit` 同步成目标档值（硬闸读 `api_keys` 快照，改 `plans` 不会自动回写存量 Key，顺带解决 `--verify` ④ 的日点数旧口径）。全部幂等，可重复执行。
 
-红线：**不改 orders**（不退款、不补收款、不把历史全额订单伪装成补差价单，存量订单保持 `order_kind='purchase'`）、不轮换 Key 明文、不动 `pending_credentials` / `console_tokens`、不动 Redis 用量计数器。
+脚本**不触碰 `subscriptions.period_start`**：存量订阅保持 `NULL` → 继续按自然月计费，只有本次支付开通的新订单 / 升级单才会写入支付锚点（见 §9.1）。
+
+红线：**不改 orders**（不退款、不补收款、不把历史全额订单伪装成补差价单，存量订单保持 `order_kind='purchase'`）、不轮换 Key 明文、不动 `pending_credentials` / `console_tokens`、不动 Redis 用量计数器、**不回填 `period_start`**。
 
 `bash scripts/apply-pricing.sh --verify` 的第 ⑤ 项会检查「订阅档位低于已付最高档 / 多把 active Key」是否还有残留。
 
 ### 9.3 上线顺序
 
-1. `bash scripts/update.sh`（自动执行 `007_upgrade_merge.sql`）。
+1. `bash scripts/update.sh`（自动执行 `007_upgrade_merge.sql` 与 `008_billing_period.sql`，`migrate-all.sh` 用 `migrations/*.sql` glob，会自动带上 008）。
 2. `bash scripts/fix-upgrade-merge.sh`（预演看清单）→ `--apply` → `--verify`。
 3. `bash scripts/apply-pricing.sh`（预演）→ `--apply` → `--verify`，重点看 ① 未配价格的启用路由、④ 存量 Key 日点数、⑤ 存量升级合并残留。
-4. 用已购 starter 的测试账号选 standard：确认报价是补差价、支付后 Key 不变、订单详情显示「已合并」、`/quota` 出现「升级折算量」说明，且次月 1 号恢复完整额度。
+4. 用已购 starter 的测试账号选 standard：确认报价是「新套餐全价 − 旧套餐剩余价值抵扣」且金额下单后不再随用量变化、支付后 Key 不变、订单详情显示「已合并」、`/quota` 支付后月用量清零且「周期重置」显示为支付时刻 + 1 个日历月。
 
 ---
 

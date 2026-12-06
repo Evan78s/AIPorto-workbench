@@ -154,8 +154,8 @@
 | GET | `/api/user/usage?days=` | 用户中心用量与账单：本月总览（含点数）、按天、按模型、充值记录；从登录会话推导租户 |
 | GET | `/api/user/usage.csv?days=` | 用户中心按天用量 CSV 导出（含 `credits` 列） |
 | GET | `/api/user/models` | 可调用的全部模型（别名/真实模型/厂商/优先级），与网关 `/v1/models` 同口径 |
-| GET | `/api/user/upgrade/quotes` | 所有可售套餐的实付报价：已有 active 订阅时高于当前档的显示 `order_kind=upgrade` + 补差价明细（原价档差 / 剩余比例 / 计费比例 / 本月可用 / 次月完整额度），同档或降级标 `unavailable` 并给原因；首次购买显示全额月费 |
-| POST | `/api/user/orders` | 下单（服务端判定首次购买 / 升级合并，金额由服务端算出，不接受前端传入；升级单把补差价与护栏快照固化进 `orders.upgrade_meta`） |
+| GET | `/api/user/upgrade/quotes` | 所有可售套餐的实付报价：已有 active 订阅时高于当前档的显示 `order_kind=upgrade` + 补差价明细（新套餐全价 / 旧套餐剩余价值抵扣 / 剩余比例 / 实付补差价 / 升级后完整额度），同档或降级标 `unavailable` 并给原因；首次购买显示全额月费。另返回 `billing_period_start` / `monthly_reset_at` / `period_anchored`，供 `/plans` 展示当前计费周期 |
+| POST | `/api/user/orders` | 下单（服务端判定首次购买 / 升级合并，金额由服务端算出，不接受前端传入；升级单把旧/新套餐、已用点数、剩余比例、剩余价值抵扣与实付金额固化进 `orders.upgrade_meta`，支付回调按快照执行、不重读用量） |
 | GET | `/api/user/orders` | 我的订单（含 `order_kind`：首次购买 / 升级补差价） |
 | GET | `/api/user/orders/{order_no}` | 订单详情（含支付二维码/转账信息；升级单返回 `order_kind=upgrade` / `credentials_status=merged` 与 `upgrade` 快照，不显示「领取密钥」） |
 | POST | `/api/user/orders/{order_no}/cancel` | 取消待支付订单 |
@@ -201,19 +201,19 @@
 | **参考价提取** | 后台「套餐与价格」→「模型路由 · 参考价提取」 | `GET /admin/pricing/route-models` 按 `routing_rules` 的真实模型名去重，关联 `model_pricing` 标出「已配置 / 未配置」，未配置的行后追加兜底扣点提示；上游原价来自编译进后端的内置参考库（`PRICING-CONFIG.csv`，`scripts/gen-pricing-catalog.py` 生成），厂商 `/models` 不返回价格故无法实时抓取。「上浮 20% 参考价」**仅展示**，建议倍率仍按 `W/0.8`（已含 20% 毛利），再乘 1.2 会双重加价。`POST /admin/pricing/bulk` 单事务只为「尚未配置」的生产模型写入，已配置不覆盖，方舟仅测算与 `qwen-deep-research` 跳过 |
 | 倍率生效 | `routing.routesFor` | 路由缓存 SQL `LEFT JOIN model_pricing`，倍率随候选通道一起返回；非法值（0 / 负 / 非有限）收敛到兜底倍率而非低倍率 |
 | **未配价格兜底** | `routing.routesSQL` 的 `fb` CTE | 路由放行但价格表无对应真实模型名时，按 `max(PRICING_FALLBACK_MULTIPLIER, 全表最大倍率)` 扣点、按 `生效倍率 × 0.8` 元/百万 token 写成本快照；**不免费、不亏本、账单不虚高**。后台 `GET /admin/pricing-fallback` 显示当前生效值 |
-| 月度硬闸 | `quota` Redis Lua `gw:cr:month:<tenant>:<YYYYMM>` | 请求前原子预扣点数，用尽返回 `429 quota exceeded: monthly_credits`，次月 1 号 `EXPIREAT` 自动重置；请求结束按真实用量校正 |
+| 月度硬闸 | `quota` Redis Lua `gw:cr:month:<tenant>:<YYYYMM>`（存量）/ `gw:cr:cycle:<tenant>:<periodStartUnix>`（新购 · 升级） | 请求前原子预扣点数，用尽返回 `429 quota exceeded: monthly_credits`，**周期结束自动换 key 归零、无需 `DEL`**；请求结束按真实用量校正。周期由 `quota.CreditPeriod` 按 `subscriptions.period_start` 派生：`NULL` 走自然月次月 1 号 `EXPIREAT`，非 NULL 从支付时刻按日历月推进（月末 clamp） |
 | 每日硬闸 | `gw:cr:day:<key>:<YYYYMMDD>` | 同上，按 key + 日期，零点重置。放行条件是 `已用 + 本次预扣 ≤ 上限`（不是「已用 < 上限」），所以剩余点数不够一次请求时，进度条即使只有 90% 也会返回 `429 daily_credits` |
 | 请求预扣 | `proxy.outputPreEstimate` + `quota.EstimateCredits` | 预扣 =（输入 token 估算 + `min(max_tokens, 4096)`，`max_tokens` 缺省 512）× 该候选倍率，向上取整；请求结束由 `Settle` 按真实用量校正。**故障转移时预扣用首个候选倍率、结算用实际命中倍率**，两者分开传，否则计数器会残留差额 |
 | 预扣诊断 | `/api/user/limits` → `diagnosis` | 用「今日已入账点数 ÷ token」反算**实际扣点倍率**（今日无成功请求才回退到 `max(PRICING_FALLBACK_MULTIPLIER, 价格表最大倍率)`），据此算典型预扣并标出 `daily_blocked` 的 Key。不能直接用兜底倍率估算——价格表导入后它约为 170（= max(80, 全表最大倍率 170)），仍会把正常 10 倍模型误判成「剩余不足一次请求」 |
 | 价格快照 | `usage_logs` | 写入 `credits`、`credit_multiplier_snapshot`、`input_price_snapshot`、`output_price_snapshot`；`v_usage_cost` 优先用快照算 cost，**改价/改倍率不重算历史账单** |
 | 余额 | `v_tenant_balance` | 充值/退款/调整 − 已计量费用，只用于展示与告警，不拦调用 |
-| **升级合并护栏** | `internal/userapi/upgrade_effects.go` Redis Lua | 升级单支付成功后 `SETNX gw:upgrade:applied:<orderNo>` 幂等，向当月 `gw:cr:month:<tenant>:<YYYYMM>` `INCRBY guardOffset`，并向 `gw:upgrade:guard:<tenant>:<YYYYMM>` 累加留痕；使「付 eff 比例档差、拿 eff 比例新增额度」，进度条与升级前连续，次月换月分区自动恢复完整额度。随后 `DEL gw:auth:v2:<key_hash>*` 让鉴权缓存立即生效。`/api/user/limits` 的 `upgrade_guard` 把「本月已用」拆成 `guard_offset + real_used` 并给出诊断文案；详见 `PRICING-SETUP.md` §9 |
+| **升级副作用** | `internal/userapi/upgrade_effects.go` | 升级单支付成功后 `SETNX gw:upgrade:applied:<orderNo>` 幂等、`DEL gw:auth:v3:<key_hash>` 清鉴权缓存；**不再向月计数器注入任何折算量**——支付时刻写入 `subscriptions.period_start=now()` 后，月计数器按新周期换 key，用量自然归零并给完整新套餐额度。详见 `PRICING-SETUP.md` §9 |
 
-列名兼容：`plans.monthly_token_limit` / `api_keys.daily_token_limit` 沿用旧名不改（避免动支付回调、租户创建与鉴权缓存），语义已是点数；`auth.Identity` 通过 JOIN `subscriptions + plans` 实时读取月额度，缓存键换成 `gw:auth:v2:*` 让升级前的旧缓存失效。升级迁移还会调用 `scripts/sync-credit-counters.sh`，把当前周期已计量点数以 `SET ... NX` 补齐到 Redis，只初始化缺失键，避免月中升级后额度重新放开。
+列名兼容：`plans.monthly_token_limit` / `api_keys.daily_token_limit` 沿用旧名不改（避免动支付回调、租户创建与鉴权缓存），语义已是点数；`auth.Identity` 通过 JOIN `subscriptions + plans` 实时读取月额度，并带出 `subscriptions.period_start`（`PeriodStartUnix`）。缓存键换成 `gw:auth:v3:*`（v2 缓存不含周期字段，必须换前缀避免旧缓存反序列化后周期缺失）；新购 / 升级支付成功后主动 `DEL gw:auth:v3:<key_hash>` 让新周期立即生效。`scripts/migrate-all.sh` 仍会调用 `scripts/sync-credit-counters.sh`，把当前周期已计量点数以 `SET ... NX` 补齐到 Redis，只初始化缺失键。
 
 参考取值与全量倍率表见 `PRICING-STRATEGY.md`（v4）与 `PRICING-CONFIG.csv`：基准 `deepseek-flash` 输入 2.00 / 输出 8.00 / 倍率 **10.0000**，每点成本上界 0.8 元/百万点、售价 1 元/百万点（1 元 = 100 万点），三档套餐 5,000 万 / 3 亿 / 10 亿点对应 **¥50 / ¥300 / ¥1,000**。旧的「3:1 混合价 + ¥19.9 / ¥119 / ¥399」在 Agent 高输出占比下会亏本，已废弃。
 
-套餐升级合并的补差价公式、10% 最低计费比例、护栏折算量与存量修复脚本见 `PRICING-SETUP.md` §9 与 `USER-PORTAL.md`「套餐升级合并」；用户端 `/plans` 的补差价报价来自 `/api/user/upgrade/quotes`，`/quota` 会单独展示 `upgrade_guard`。
+套餐升级合并的补差价公式（**新套餐全价 − 旧套餐剩余价值抵扣**）、支付起算完整计费周期（`migrations/008_billing_period.sql`）与存量修复脚本见 `PRICING-SETUP.md` §9 与 `USER-PORTAL.md`「套餐升级合并」；用户端 `/plans` 的补差价报价来自 `/api/user/upgrade/quotes`，`/quota` 的「周期重置」显示当前周期结束时间。旧版 10% 最低计费比例、护栏折算量与 `upgrade_guard` 字段已移除。
 
 ## 3. 两条硬约束怎么保证
 

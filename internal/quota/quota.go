@@ -207,13 +207,13 @@ func New(rdb redis.UniversalClient) *Limiter {
 func (l *Limiter) Acquire(ctx context.Context, id auth.Identity, reqID string, estimate int, multiplier float64) (Decision, error) {
 	now := time.Now()
 	midnight := nextMidnight(now)
-	monthReset := nextMonthStart(now)
+	monthKey, monthReset := creditPeriodForIdentity(id, now)
 	estCredits := EstimateCredits(estimate, multiplier)
 	keys := []string{
 		RPMKey(id.KeyID),
 		ConcKey(id.KeyID),
 		CreditDayKey(id.KeyID, now),
-		CreditMonthKey(id.TenantID, now),
+		monthKey,
 	}
 	args := []any{id.RpmLimit, id.ConcurrencyLimit, id.DailyTokenLimit, reqID,
 		now.UnixMilli(), estCredits, midnight, id.MonthlyCreditLimit, monthReset}
@@ -240,11 +240,11 @@ func (l *Limiter) Acquire(ctx context.Context, id auth.Identity, reqID string, e
 func (l *Limiter) Settle(ctx context.Context, id auth.Identity, reqID string, estimate, actual int, holdMultiplier, actualMultiplier float64) {
 	now := time.Now()
 	midnight := nextMidnight(now)
-	monthReset := nextMonthStart(now)
+	monthKey, monthReset := creditPeriodForIdentity(id, now)
 	keys := []string{
 		CreditDayKey(id.KeyID, now),
 		ConcKey(id.KeyID),
-		CreditMonthKey(id.TenantID, now),
+		monthKey,
 	}
 	holdCredits, actCredits := settleCredits(estimate, actual, holdMultiplier, actualMultiplier)
 	args := []any{reqID, holdCredits, actCredits, midnight, monthReset}
@@ -258,5 +258,4 @@ func settleCredits(estimate, actual int, holdMultiplier, actualMultiplier float6
 	return EstimateCredits(estimate, holdMultiplier), EstimateCredits(actual, actualMultiplier)
 }
 
-func nextMidnight(t time.Time) int64   { return NextMidnight(t).Unix() }
-func nextMonthStart(t time.Time) int64 { return NextMonthStart(t).Unix() }
+func nextMidnight(t time.Time) int64 { return NextMidnight(t).Unix() }

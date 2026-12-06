@@ -1,22 +1,23 @@
 package userapi
 
-// 套餐升级合并：按「本月剩余点数比例」补差价，并用一道护栏保证
-// 「付多少比例的档差、就拿多少比例的新增额度」，防止把旧套餐用满后
-// 花几毛钱升级、立刻拿到完整新套餐额度。
+// 套餐升级合并：用户付「新套餐全价 − 旧套餐剩余价值」，升级后从支付时刻
+// 起算一个完整计费周期，月用量清零、拿完整新套餐额度、沿用原 API Key。
 //
-// 护栏不碰鉴权热路径、不碰 Lua 硬闸：升级成功时往当月 Redis 月计数器
-// gw:cr:month:<tenantID>:<YYYYMM> 注入一个折算量 guardOffset，使
-// 硬闸读到的 used 变大，等价于把本月有效上限压到「按付费比例给」。
-// 月计数器 key 带 YYYYMM 且 EXPIREAT 到下月初，下个自然月自动恢复完整
-// 新套餐额度，无需到期日字段、无需定时任务、无需清理逻辑。
+// 旧套餐剩余价值按「当前计费周期剩余点数比例」折算：
+//   r          = (L_old − U) / L_old，clamp 到 [0,1]
+//   residual   = roundMoney(P_old × r)          旧套餐剩余价值抵扣
+//   amountDue  = roundMoney(P_new − residual)   本次实付补差价
 //
-// 护栏等式（这是不重演「进度条没满却 429」的关键）：
-//   设 旧月额度 L_old、新月额度 L_new、本月真实已用 U、剩余比例 r=(L_old-U)/L_old
-//   补差价       = (新价-旧价) × r
-//   guardOffset  = L_new × (1-r) - U = U × (L_new-L_old) / L_old
-//   升级后进度条 = (U + guardOffset) / L_new = 1-r = U / L_old = 升级前进度条
-//   升级后本月可用 = L_new - (U+guardOffset) = r × L_new
-// 即进度条百分比与升级前严格一致，可用绝对点数按 r 放大，展示与硬闸同源。
+// 例：¥49 档剩余 31.1% → 抵扣 15.24 元，升到 ¥150 档补 ¥134.76。
+// r→0（旧套餐用满）时补差价趋近新套餐全价，等于重新买一个月；
+// r→1（刚买未用）时等于档差 P_new − P_old。因此天然不存在
+// 「把旧套餐用满后几毛钱永久升档」的套利：不再需要最低计费比例，
+// 也不需要往月计数器注入折算量的护栏（旧护栏与 upgrade_guard 已移除）。
+//
+// 金额在下单时按当时的已用点数固化进 orders.upgrade_meta，支付回调按快照
+// 执行、不重读用量，保证用户看到的报价与实付一致；新计费周期的起点则以
+// 支付时刻为准，写入 subscriptions.period_start，由 quota.CreditPeriod
+// 派生月计数器 key，到期自动换 key，无需定时任务。
 
 import (
 	"context"
@@ -33,15 +34,6 @@ import (
 const (
 	orderKindPurchase = "purchase"
 	orderKindUpgrade  = "upgrade"
-
-	// minUpgradeRatio 是补差价的「最低计费比例」，防止把旧套餐几乎用满后
-	// 近乎免费升级：套餐是买断制（一次付费永久生效、月额度每月重置），
-	// 若 r→0 时补差价≈0，而护栏只在当月生效、下月恢复完整新套餐额度，
-	// 就等于花几毛钱永久升到高档。因此计费与额度都按 max(剩余比例, 0.1)。
-	// 该下限仅在「本月剩余额度 < 10%」的极端情况生效，正常升级严格按剩余
-	// 点数折算；多付的部分同步多给额度（进度条只会更宽松，不会更满）。
-	// 运营可改此常量：0 = 完全按用户公式，不设防；1 = 一律收全额档差。
-	minUpgradeRatio = 0.1
 )
 
 var (
@@ -64,7 +56,9 @@ type planQuote struct {
 }
 
 // upgradeMeta 固化在 orders.upgrade_meta：下单时算好，支付回调按这份快照执行。
-// 绝不重新读取用量，避免「下单 → 支付」之间用户继续消耗点数导致金额与额度漂移。
+// 绝不重新读取用量，避免「下单 → 支付」之间用户继续消耗点数导致金额漂移。
+// 旧版字段 effective_ratio / full_price_diff / guard_offset / effective_month
+// 已随护栏移除；存量订单 JSON 里若还带这些字段，反序列化时会被忽略。
 type upgradeMeta struct {
 	FromPlanID      string  `json:"from_plan_id"`
 	FromPlanCode    string  `json:"from_plan_code"`
@@ -79,20 +73,19 @@ type upgradeMeta struct {
 	UsedCredits     int64   `json:"used_credits"`
 	UsedSource      string  `json:"used_source"`
 	RemainingRatio  float64 `json:"remaining_ratio"`
-	EffectiveRatio  float64 `json:"effective_ratio"`
-	FullPriceDiff   float64 `json:"full_price_diff"`
+	ResidualCredit  float64 `json:"residual_credit"`
+	FullPrice       float64 `json:"full_price"`
 	AmountDue       float64 `json:"amount_due"`
-	GuardOffset     int64   `json:"guard_offset"`
-	EffectiveMonth  string  `json:"effective_month"`
 	Currency        string  `json:"currency"`
 	FromDailyLimit  int64   `json:"from_daily_limit"`
 	ToDailyLimit    int64   `json:"to_daily_limit"`
 	OriginalKeyNote string  `json:"original_key_note"`
 }
 
-// computeUpgrade 是纯函数：给定新旧套餐、本月已用点数、当前时间，算出
-// 补差价金额（元，精确到分）与护栏 offset（点数）。不访问 DB / Redis。
-func computeUpgrade(from, to planQuote, usedCredits int64, minRatio float64, now time.Time) (upgradeMeta, error) {
+// computeUpgrade 是纯函数：给定新旧套餐与当前周期已用点数，算出
+// 「新套餐全价 − 旧套餐剩余价值」的补差价金额（元，精确到分）。
+// 不访问 DB / Redis，也不读时钟；周期起点由支付时刻另行记录。
+func computeUpgrade(from, to planQuote, usedCredits int64) (upgradeMeta, error) {
 	if from.Monthly <= 0 || to.Monthly <= 0 {
 		return upgradeMeta{}, ErrUpgradeBadLimits
 	}
@@ -116,32 +109,13 @@ func computeUpgrade(from, to planQuote, usedCredits int64, minRatio float64, now
 	if r > 1 {
 		r = 1
 	}
-	if minRatio < 0 {
-		minRatio = 0
-	}
-	if minRatio > 1 {
-		minRatio = 1
-	}
-	eff := r
-	if minRatio > eff {
-		eff = minRatio
-	}
 
-	fullDiff := roundMoney(to.Price - from.Price)
-	amountDue := roundMoney(fullDiff * eff)
-
-	// 护栏 offset：让升级后 (U + D) / L_new = 1 - eff，即本月可用 = eff × L_new。
-	// 用 L_new*(1-eff) - U 计算，避免 U×(L_new-L_old) 的先乘溢出。
-	// 先在 float 域 clamp 再转 int64，避免 float→int 越界的实现定义行为。
-	d := math.Round(float64(to.Monthly)*(1-eff)) - float64(used)
-	var guard int64
-	switch {
-	case d <= 0:
-		guard = 0 // 只加不减：负 offset 等于凭空退回点数，不做（eff=1 时也为 0）
-	case d >= float64(math.MaxInt64):
-		guard = math.MaxInt64
-	default:
-		guard = int64(d)
+	residual := roundMoney(from.Price * r)
+	fullPrice := roundMoney(to.Price)
+	amountDue := roundMoney(fullPrice - residual)
+	// 价格表异常时不允许出现负金额（支付回调会因 amount mismatch 拒绝）。
+	if amountDue < 0 {
+		amountDue = 0
 	}
 
 	currency := from.Currency
@@ -153,21 +127,13 @@ func computeUpgrade(from, to planQuote, usedCredits int64, minRatio float64, now
 		FromPrice: from.Price, FromMonthly: from.Monthly,
 		ToPlanID: to.ID, ToPlanCode: to.Code, ToPlanName: to.Name,
 		ToPrice: to.Price, ToMonthly: to.Monthly,
-		UsedCredits: used, RemainingRatio: r, EffectiveRatio: eff,
-		FullPriceDiff: fullDiff, AmountDue: amountDue,
-		GuardOffset: guard, EffectiveMonth: now.Format("200601"),
+		UsedCredits: used, RemainingRatio: r,
+		ResidualCredit: residual, FullPrice: fullPrice, AmountDue: amountDue,
 		Currency:        currency,
 		FromDailyLimit:  from.Daily,
 		ToDailyLimit:    to.Daily,
-		OriginalKeyNote: "沿用原 API Key，仅合并提升套餐额度，不发放新 Key",
+		OriginalKeyNote: "沿用原 API Key，从支付时刻起算完整新套餐周期，不发放新 Key",
 	}, nil
-}
-
-// guardApplies 只有「下单与支付落在同一自然月」时才注入护栏。
-// 跨月支付时当月计数器已换 key、从 0 开始，再注入上月算出的 offset
-// 会把折扣错误地扣到新月，反而少给额度。网关本地时区与 Redis 月 key 同源。
-func guardApplies(m upgradeMeta, now time.Time) bool {
-	return m.GuardOffset > 0 && m.EffectiveMonth != "" && m.EffectiveMonth == now.Format("200601")
 }
 
 // roundMoney 稳健地舍入到分。直接 math.Round(v*100) 会被浮点表示坑到：
@@ -181,12 +147,36 @@ func roundMoney(v float64) float64 {
 	return math.Round(v*100+1e-9) / 100
 }
 
-// monthUsedCredits 读「本月已用点数」用于补差价核算。
-// 优先读网关硬闸同源的 Redis 月计数器；Redis 不可用时降级到 usage_logs
+// subscriptionPeriodStart 读当前订阅的计费周期锚点；NULL（存量订阅）返回零值，
+// quota.CreditPeriod 会据此沿用自然月，保证存量用户行为完全不变。
+func (a *API) subscriptionPeriodStart(ctx context.Context, tenantID string) (time.Time, error) {
+	if tenantID == "" {
+		return time.Time{}, nil
+	}
+	var ps *time.Time
+	if err := a.pg.QueryRow(ctx, `
+		SELECT period_start FROM subscriptions
+		WHERE tenant_id=$1 AND status='active'`, tenantID).Scan(&ps); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return time.Time{}, nil
+		}
+		return time.Time{}, err
+	}
+	if ps == nil {
+		return time.Time{}, nil
+	}
+	return *ps, nil
+}
+
+// monthUsedCredits 读「当前计费周期已用点数」用于补差价核算。
+// 优先读网关硬闸同源的 Redis 计数器；Redis 不可用时降级到 usage_logs
 // 账单口径，与额度页 readLimitCounters 的降级策略一致。
+// 周期 key 与硬闸共用 quota.CreditPeriod，避免「展示的已用」与 429 判定错位。
 func (a *API) monthUsedCredits(ctx context.Context, tenantID string, now time.Time) (int64, string) {
+	anchor, _ := a.subscriptionPeriodStart(ctx, tenantID)
+	monthKey, periodStart, _ := quota.CreditPeriod(tenantID, anchor, now)
 	if a.rdb != nil {
-		v, err := a.rdb.Get(ctx, quota.CreditMonthKey(tenantID, now)).Int64()
+		v, err := a.rdb.Get(ctx, monthKey).Int64()
 		if err == nil {
 			if v < 0 {
 				v = 0
@@ -199,7 +189,6 @@ func (a *API) monthUsedCredits(ctx context.Context, tenantID string, now time.Ti
 			return 0, "redis"
 		}
 	}
-	periodStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
 	var v float64
 	if err := a.pg.QueryRow(ctx, `
 		SELECT COALESCE(SUM(credits), 0)::float8

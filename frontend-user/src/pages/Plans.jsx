@@ -66,13 +66,13 @@ export default function Plans() {
   return (
     <div>
       <h1>选择套餐</h1>
-      <p className="muted">购买后立即开通专属 API Key 与用户中心用量账单。额度按「点数」计：基准模型 1 token = 10 点，更贵的模型按倍率扣更多点，用满即止。标准换算为 1 元 = 100 万点。作为参照：一次典型对话约 20,000 点（约 ¥0.02），下方已把额度换算成大致可用的对话次数。已有生效套餐的用户再选更高档会自动按「升级合并」处理：沿用原 API Key、按本月剩余点数比例补差价、本月已用量继承，次月 1 号恢复完整新套餐额度。</p>
+      <p className="muted">购买后立即开通专属 API Key 与用户中心用量账单。额度按「点数」计：基准模型 1 token = 10 点，更贵的模型按倍率扣更多点，用满即止。标准换算为 1 元 = 100 万点。作为参照：一次典型对话约 20,000 点（约 ¥0.02），下方已把额度换算成大致可用的对话次数。已有生效套餐的用户再选更高档会自动按「升级合并」处理：沿用原 API Key，用旧套餐剩余价值抵扣后按新套餐全价补差价；支付成功后从该时刻起算一个完整计费周期，月用量清零并立即获得完整新套餐额度。</p>
 
       {activeQuote && (
         <div className="card notice">
           <strong>当前套餐：{activeQuote.current_plan.name}（{money(activeQuote.current_plan.price)}/月）</strong>
           <p className="muted" style={{ margin: '6px 0 0' }}>
-            选择更高档套餐即<strong>升级补差价</strong>，不会另外开通一份新套餐：<strong>沿用原 API Key</strong>，不发新 Key、不需重新领取凭据；本月按已用比例折算，额度合并、只抬高上限；次月 1 号自动恢复完整新套餐额度。
+            选择更高档套餐即<strong>升级补差价</strong>，不会另外开通一份新套餐：<strong>沿用原 API Key</strong>，不发新 Key、不需重新领取凭据。补差价 = 新套餐全价 − 旧套餐剩余价值抵扣；支付后从该时刻起算完整新周期，月用量清零、立即获得完整新套餐额度。
           </p>
         </div>
       )}
@@ -100,10 +100,10 @@ export default function Plans() {
                 </div>
               )}
               <h2>{p.name}</h2>
-              <div className="price">{money(payable(p))}<small>{upgrade ? ' 补差价 / 本月' : '/月'}</small></div>
+              <div className="price">{money(payable(p))}<small>{upgrade ? ' 补差价（一次性）' : '/月'}</small></div>
               {upgrade && (
                 <div className="plan-price-orig muted">
-                  原价 {money(p.price_per_month)}/月 · 按本月剩余 {pct(q.upgrade?.remaining_ratio)} 折算
+                  新套餐 {money(p.price_per_month)}/月 · 抵扣旧套餐剩余价值 {money(q.upgrade?.residual_credit)}（剩余 {pct(q.upgrade?.remaining_ratio)}）
                 </div>
               )}
               {unavailable && <p className="upgrade-reason muted">{q.reason}</p>}
@@ -125,22 +125,15 @@ export default function Plans() {
           {isUpgrade(selected) && up && (
             <>
               <div className="upgrade-detail">
-                <h3>升级合并明细（{up.from_name} → {up.to_name}）</h3>
-                <div className="kv"><span>套餐档差（全额）</span><span>{money(up.full_price_diff)}</span></div>
-                <div className="kv"><span>本月已用 / 剩余比例</span><span>{num(selectedQuote.used_credits)} 点 · 剩余 {pct(up.remaining_ratio)}</span></div>
-                <div className="kv"><span>本次计费比例</span><span>{pct(up.effective_ratio)}</span></div>
-                <div className="kv"><span>实付补差价</span><strong>{money(up.amount_due)}</strong></div>
-                <div className="kv"><span>升级后本月可用</span><span>{num(up.monthly_available)} 点</span></div>
-                <div className="kv"><span>次月 1 号起完整额度</span><span>{num(up.next_month_full)} 点</span></div>
-                <div className="kv"><span>当月折算量（计入已用）</span><span>{num(up.guard_offset)} 点</span></div>
+                <h3>升级结算明细（{up.from_name} → {up.to_name}）</h3>
+                <div className="kv"><span>新套餐全价</span><span>{money(up.full_price)}/月</span></div>
+                <div className="kv"><span>旧套餐剩余价值抵扣</span><span>− {money(up.residual_credit)}（当前剩余 {pct(up.remaining_ratio)}）</span></div>
+                <div className="kv"><span>当前周期已用点数</span><span>{num(selectedQuote.used_credits)} 点</span></div>
+                <div className="kv"><span>实付补差价</span><strong>{money(up.amount_due || selectedQuote.amount)}</strong></div>
+                <div className="kv"><span>升级后完整额度</span><span>{num(up.full_monthly_limit)} 点 / 周期</span></div>
               </div>
-              {Number(up.effective_ratio) > Number(up.remaining_ratio) + 0.0001 && (
-                <div className="upgrade-min-ratio">
-                  本月剩余额度不足 10%，为避免「把旧套餐用满后近乎免费永久升档」，按最低 10% 比例计费；多付的部分已同步折算为更多本月可用额度，进度条不会比升级前更满。次月 1 号起仍恢复完整新套餐额度。
-                </div>
-              )}
               <p className="muted" style={{ fontSize: 12, marginTop: 12 }}>
-                支付成功后<strong>沿用原 API Key</strong>、不另发新 Key、不需要重新领取凭据；本月已用量继承、只抬高上限。{up.note}
+                支付成功后<strong>沿用原 API Key</strong>、不另发新 Key、不需要重新领取凭据；从支付时刻起算一个完整计费周期，月用量清零、立即获得完整新套餐额度，周期结束自动重置。金额已按下单时的剩余点数锁定，支付期间继续调用不会改价。{up.note}
               </p>
             </>
           )}

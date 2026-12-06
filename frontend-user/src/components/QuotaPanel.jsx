@@ -99,7 +99,6 @@ export default function QuotaPanel({ compact = false }) {
   const plan = data.plan || {}
   const keys = data.keys || []
   const diagnosis = data.diagnosis || []
-  const guard = data.upgrade_guard || {}
   // 点数是内部单位（基准 1 token = 10 点），给限额配一个用户能感知的锚点：
   // 1 元 = 100 万点，一次典型对话约 20,000 点，按统一售价 1 元/百万点折合约 ¥0.02。
   const approxCalls = (credits) => Math.round(Number(credits || 0) / 20000).toLocaleString('zh-CN')
@@ -133,19 +132,6 @@ export default function QuotaPanel({ compact = false }) {
     </div>
   )
 
-  // 升级合并会往月计数器注入折算量，使进度条与升级前连续；绝对「已用」数字会跳变。
-  // 单独拆出「折算量 / 真实消耗」，否则用户会误以为凭空多扣了点数。
-  const guardCard = guard.active && (
-    <div className="card quota-guard">
-      <h2>本月已用含「升级折算量」</h2>
-      <div className="kv"><span>升级折算量（不是多扣点数）</span><strong>{num(guard.guard_offset)} 点</strong></div>
-      <div className="kv"><span>真实调用消耗约</span><span>{num(guard.real_used)} 点</span></div>
-      <div className="kv"><span>本月已用（含折算）</span><span>{num(monthly.used)} 点</span></div>
-      <div className="kv"><span>次月 1 号起完整额度</span><span>{num(guard.next_month_full)} 点</span></div>
-      <p className="quota-footnote muted" style={{ marginTop: 10 }}>{guard.note}</p>
-    </div>
-  )
-
   const gauges = (
     <div className="quota-grid">
       <Gauge
@@ -155,7 +141,7 @@ export default function QuotaPanel({ compact = false }) {
         tone={monthly.exhausted ? 'danger' : monthly.unlimited ? 'muted' : ''}
         left={monthly.unlimited ? `已用 ${num(monthly.used)} 点 · 未设置上限` : `${num(monthly.used)} / ${num(monthly.limit)} 点`}
         right={monthly.unlimited ? '不拦截' : `剩余 ${num(monthly.remaining)} 点`}
-        hint={`整个租户共用一份月点数；用尽后所有 Key 都返回 429，次月 1 号重置。${monthly.limit > 0 && !monthly.unlimited ? ` 该额度约等于 ${approxCalls(monthly.limit)} 次典型对话（每次约 20,000 点）。` : ''}${guard.active ? ' 本月已用含升级折算量，详见下方「升级折算」说明。' : ''}`}
+        hint={`整个租户共用一份月点数；用尽后所有 Key 都返回 429，计费周期结束时自动重置（新购 / 升级后从支付日算起，存量套餐仍为次月 1 号）。${monthly.limit > 0 && !monthly.unlimited ? ` 该额度约等于 ${approxCalls(monthly.limit)} 次典型对话（每次约 20,000 点）。` : ''}`}
       />
       <Gauge
         label="单日点数（每把 Key 独立）"
@@ -194,7 +180,6 @@ export default function QuotaPanel({ compact = false }) {
       <>
         {toolbar}
         {alert}
-        {guardCard}
         <div className="card">
           <div className="plan-head">
             <h2>额度与用量</h2>
@@ -203,7 +188,7 @@ export default function QuotaPanel({ compact = false }) {
           </div>
           {gauges}
           <p className="quota-footnote muted" style={{ margin: '14px 0 0' }}>
-            每日重置：{data.daily_reset_beijing}（还有 {countdown(data.daily_reset_in_seconds)}） · 每月重置：{data.monthly_reset_beijing} · 套餐：{plan.name || '未设置'}
+            每日重置：{data.daily_reset_beijing}（还有 {countdown(data.daily_reset_in_seconds)}） · 周期重置：{data.monthly_reset_beijing} · 套餐：{plan.name || '未设置'}
           </p>
           <p className="quota-footnote muted" style={{ margin: '6px 0 0' }}>{data.source_note}</p>
         </div>
@@ -234,7 +219,7 @@ export default function QuotaPanel({ compact = false }) {
             <div className="muted">还有 {countdown(data.daily_reset_in_seconds)}</div>
           </div>
           <div className="stat">
-            <div className="stat-label">每月额度重置</div>
+            <div className="stat-label">计费周期额度重置</div>
             <div className="stat-value">{data.monthly_reset_beijing}</div>
             <div className="muted">月点数归零</div>
           </div>

@@ -19,7 +19,7 @@ export default function Overview() {
       </div>
       <div className="card" style={{ marginTop: 18 }}>
         <div className="muted">套餐：{o.plan || '—'} · 每月 {formatNumber(o.monthly_credit_limit ?? o.monthly_token_limit)} 点 · 本月实际 {formatNumber(o.month_tokens)} tokens · 今日 {formatNumber(o.today_tokens)} tokens</div>
-        <div className="muted" style={{ marginTop: 6 }}>点数 = token × 模型倍率；月度点数是网关真正会拦截的硬闸，用尽返回 429，次月 1 号重置。</div>
+        <div className="muted" style={{ marginTop: 6 }}>点数 = token × 模型倍率；月度点数是网关真正会拦截的硬闸，用尽返回 429，按计费周期重置（新购 / 升级后从支付日算起，存量套餐仍为次月 1 号）。</div>
       </div>
       <div className="card"><LineChart points={daily.data || []} field="credits" title="近 30 天点数（套餐额度口径）" /></div>
       <div className="card"><LineChart points={daily.data || []} title="近 30 天原始 token" /></div>

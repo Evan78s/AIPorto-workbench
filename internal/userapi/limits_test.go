@@ -294,7 +294,7 @@ func TestDiagnoseUserLimits(t *testing.T) {
 	exhausted.Monthly = newLimitGauge(100, 100)
 	exhausted.Daily.ExhaustedKeys = 1
 	if got := diagnoseUserLimits(exhausted); len(got) != 2 ||
-		!strings.Contains(got[0], "本月点数已用尽") || !strings.Contains(got[1], "当日点数已用尽") {
+		!strings.Contains(got[0], "本计费周期点数已用尽") || !strings.Contains(got[1], "当日点数已用尽") {
 		t.Errorf("monthly+daily exhaustion diagnosis = %v", got)
 	}
 

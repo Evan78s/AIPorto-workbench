@@ -26,7 +26,9 @@ type orderResolution struct {
 }
 
 // resolveOrder 判定对目标套餐 to 应走首次购买还是升级合并，并算出实收金额。
-// 首次购买：全额月费、发新 Key。升级合并：按本月剩余点数比例补差价、沿用原 Key。
+// 首次购买：全额月费、发新 Key。
+// 升级合并：新套餐全价 − 旧套餐剩余价值抵扣，沿用原 Key；金额在下单时按
+// 当时的已用点数固化，支付后从该时刻起算一个完整计费周期。
 func (a *API) resolveOrder(ctx context.Context, userID string, to planQuote, now time.Time) (orderResolution, error) {
 	res := orderResolution{Currency: to.Currency, Subject: "Aiporto 智港 · " + to.Name}
 	if res.Currency == "" {
@@ -52,7 +54,7 @@ func (a *API) resolveOrder(ctx context.Context, userID string, to planQuote, now
 
 	used, source := a.monthUsedCredits(ctx, tenantID, now)
 	res.UsedSource = source
-	m, err := computeUpgrade(from, to, used, minUpgradeRatio, now)
+	m, err := computeUpgrade(from, to, used)
 	if err != nil {
 		return res, err
 	}
@@ -137,29 +139,32 @@ func (a *API) upgradeQuotes(w http.ResponseWriter, r *http.Request) {
 		if res.Meta != nil {
 			m := res.Meta
 			q["upgrade"] = map[string]any{
-				"full_price_diff": m.FullPriceDiff,
-				"remaining_ratio": m.RemainingRatio,
-				"effective_ratio": m.EffectiveRatio,
-				"guard_offset":    m.GuardOffset,
-				"from_monthly":    m.FromMonthly,
-				"to_monthly":      m.ToMonthly,
-				"from_name":       m.FromPlanName,
-				"to_name":         m.ToPlanName,
-				"amount_due":      m.AmountDue,
-				// 升级后当月可用 = eff × L_new；下月 1 号起恢复完整 L_new。
-				"monthly_available": int64(float64(m.ToMonthly) * m.EffectiveRatio),
-				"next_month_full":   m.ToMonthly,
-				"note":              "沿用原 API Key，额度合并；本月按已用比例折算，次月 1 号自动恢复完整新套餐额度",
+				"full_price":         m.FullPrice,
+				"residual_credit":    m.ResidualCredit,
+				"from_price":         m.FromPrice,
+				"remaining_ratio":    m.RemainingRatio,
+				"from_monthly":       m.FromMonthly,
+				"to_monthly":         m.ToMonthly,
+				"from_name":          m.FromPlanName,
+				"to_name":            m.ToPlanName,
+				"amount_due":         m.AmountDue,
+				"full_monthly_limit": m.ToMonthly,
+				"note":               "沿用原 API Key；旧套餐剩余价值抵扣后按新套餐全价补差，支付成功后从该时刻起算完整一个月、月用量清零并给完整新套餐额度",
 			}
 		}
 		out = append(out, q)
 	}
 
-	periodStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+	// 当前订阅的计费周期（升级前的周期）：存量订阅为自然月，新购/升级过的
+	// 订阅按 period_start 锚点推进。升级后的新周期起点无法预知，以支付时刻为准。
+	tenantID := a.tenantIDForUser(ctx, userID)
+	anchor, _ := a.subscriptionPeriodStart(ctx, tenantID)
+	_, periodStart, periodEnd := quota.CreditPeriod(tenantID, anchor, now)
 	writeJSON(w, 200, map[string]any{
 		"quotes":               out,
 		"billing_period_start": periodStart.Format(time.RFC3339),
-		"monthly_reset_at":     quota.NextMonthStart(now).Format(time.RFC3339),
+		"monthly_reset_at":     periodEnd.Format(time.RFC3339),
+		"period_anchored":      !anchor.IsZero(),
 		"server_time":          now.Format(time.RFC3339),
 	})
 }

@@ -19,7 +19,9 @@
 #   * 不改 orders：不退款、不补收款、不把历史全额订单伪装成 upgrade 补差价单；
 #     migrations/007 给存量订单的默认 order_kind='purchase' 保持原样，订单详情页如实显示。
 #   * 不轮换 / 不重发 API Key 明文，不动 pending_credentials、console_tokens。
-#   * 不动 Redis 计数器（gw:cr:* / gw:rpm:* / gw:conc:* / 升级护栏 key），不改已用量。
+#   * 不动 Redis 计数器（gw:cr:* / gw:rpm:* / gw:conc:*）与鉴权缓存，不改已用量。
+#   * 不回填 subscriptions.period_start：存量订阅保持 NULL，继续按自然月计费
+#     （见 migrations/008_billing_period.sql；回填会把当月已用点数清零）。
 #   * 不写 migrations/：update.sh 每次重跑迁移，业务数据修复只能显式执行。
 #
 # 用法（在服务器项目根目录执行）：

@@ -248,7 +248,7 @@ export default function Plans() {
           </label>
           <label className="field">
             <span className="field-label">每月点数额度 <em>必填</em></span>
-            <span className="field-hint">一个月内累计可消耗的点数，用完后网关返回 429，次月 1 号自动重置</span>
+            <span className="field-hint">一个计费周期内累计可消耗的点数，用完后网关返回 429，周期结束自动重置（新购 / 升级从支付日算起，存量套餐仍为次月 1 号）</span>
             <input type="number" min="1" value={plan.monthly_token_limit} onChange={(e) => setPlan({ ...plan, monthly_token_limit: e.target.value })} required />
             <span className="field-example">示例 50000000 = 5000 万点（基准模型约等于 500 万 token）</span>
           </label>

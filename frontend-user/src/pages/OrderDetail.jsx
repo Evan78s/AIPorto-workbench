@@ -54,8 +54,6 @@ export default function OrderDetail() {
   // 升级单没有新凭据：credentials_status=merged 或 order_kind=upgrade 都按合并展示。
   const isUpgrade = order.order_kind === 'upgrade' || order.credentials_status === 'merged'
   const up = order.upgrade || null
-  const monthlyAvailable = up ? Math.round(Number(up.to_monthly || 0) * Number(up.effective_ratio || 0)) : 0
-  const minRatioApplied = up && Number(up.effective_ratio) > Number(up.remaining_ratio) + 0.0001
 
   return (
     <div>
@@ -108,27 +106,20 @@ export default function OrderDetail() {
         <div className="card">
           <h2>升级已合并 · 沿用原 API Key</h2>
           <p className="muted">
-            这笔订单是<strong>升级补差价</strong>，支付成功后直接合并到原套餐：<strong>沿用原来的 API Key</strong>，没有生成新 Key，也无需领取新凭据。原有应用配置不用改，额度已按新套餐抬高。
+            这笔订单是<strong>升级补差价</strong>，支付成功后直接合并到原套餐：<strong>沿用原来的 API Key</strong>，没有生成新 Key，也无需领取新凭据。原有应用配置不用改；从支付时刻起算一个完整计费周期，月用量清零并立即获得完整新套餐额度。
           </p>
           {up && (
             <div className="upgrade-detail" style={{ marginTop: 14 }}>
               <h3>{up.from_plan_name} → {up.to_plan_name}</h3>
-              <div className="kv"><span>套餐档差（全额）</span><span>{money(up.full_price_diff)}</span></div>
-              <div className="kv"><span>本月已用 / 剩余比例</span><span>{num(up.used_credits)} 点 · 剩余 {pct(up.remaining_ratio)}</span></div>
-              <div className="kv"><span>本次计费比例</span><span>{pct(up.effective_ratio)}</span></div>
+              <div className="kv"><span>新套餐全价</span><span>{money(up.full_price || up.to_price)}/月</span></div>
+              <div className="kv"><span>旧套餐剩余价值抵扣</span><span>− {money(up.residual_credit)}（当时剩余 {pct(up.remaining_ratio)}）</span></div>
+              <div className="kv"><span>下单时已用点数</span><span>{num(up.used_credits)} 点</span></div>
               <div className="kv"><span>实付补差价</span><strong>{money(up.amount_due || order.amount)}</strong></div>
-              <div className="kv"><span>升级后本月可用</span><span>{num(monthlyAvailable)} 点</span></div>
-              <div className="kv"><span>次月 1 号起完整额度</span><span>{num(up.to_monthly)} 点</span></div>
-              <div className="kv"><span>当月折算量（计入已用）</span><span>{num(up.guard_offset)} 点</span></div>
-            </div>
-          )}
-          {minRatioApplied && (
-            <div className="upgrade-min-ratio">
-              本月剩余额度不足 10%，按最低 10% 比例计费；多付的部分已同步折算为更多本月可用额度，进度条不会比升级前更满。次月 1 号起恢复完整新套餐额度。
+              <div className="kv"><span>升级后完整额度</span><span>{num(up.to_monthly)} 点 / 周期</span></div>
             </div>
           )}
           <p className="muted" style={{ fontSize: 12, marginTop: 12 }}>
-            本月「已用点数」里含升级折算量（不是多扣点数），额度面板会单独标出真实消耗；次月 1 号计数器归零，自动恢复完整{up?.to_plan_name ? '「' + up.to_plan_name + '」' : '新'}套餐额度，无需任何操作。
+            新周期从本单支付时刻起算，按日历月推进；周期结束时月点数自动重置为新套餐完整额度，无需任何操作。{up?.note}
           </p>
           <Link to="/my-plan" className="btn secondary">查看我的套餐与额度 →</Link>
         </div>

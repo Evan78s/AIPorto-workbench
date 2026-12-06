@@ -47,14 +47,14 @@ func TestNextMonthStart(t *testing.T) {
 		{"leap year", time.Date(2028, 2, 20, 8, 0, 0, 0, loc), time.Date(2028, 3, 1, 0, 0, 0, 0, loc)},
 	}
 	for _, tc := range cases {
-		if got := nextMonthStart(tc.at); got != tc.want.Unix() {
-			t.Errorf("%s: nextMonthStart = %d (%s), want %d", tc.name, got,
+		if got := NextMonthStart(tc.at).Unix(); got != tc.want.Unix() {
+			t.Errorf("%s: NextMonthStart = %d (%s), want %d", tc.name, got,
 				time.Unix(got, 0).In(loc).Format(time.RFC3339), tc.want.Unix())
 		}
 	}
 	// 日重置点必须在同一天的次日零点，且早于月重置点（非月末时）。
 	at := time.Date(2026, 12, 3, 12, 0, 0, 0, loc)
-	if nextMidnight(at) >= nextMonthStart(at) {
+	if nextMidnight(at) >= NextMonthStart(at).Unix() {
 		t.Fatal("daily reset must happen before monthly reset")
 	}
 }
