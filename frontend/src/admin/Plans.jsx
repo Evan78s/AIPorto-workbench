@@ -2,6 +2,24 @@ import { Fragment, useState } from 'react'
 import { adminAPI, formatNumber } from '../api'
 import { useFetch } from '../components/useFetch'
 
+// 火山方舟「按量计费 /api/v3」官方模型价格页。与内置参考库里 8 行
+// 「方舟 Medium（仅测算）」的 Agent Plan / Coding Plan AFP 折算价不是同一口径。
+const ARK_OFFICIAL_PRICING_URL = 'https://docs.volcengine.com/docs/ark/model-pricing?lang=zh'
+// 2026-12-06 核对的静态快照，单位 元/M token。统一取高峰时段 / 最高输入长度分段 /
+// 缓存未命中的贵列，与上方表单「取忙时 / 最高档 / 缓存未命中」的填法一致。
+// 只列官方页明确给出、且能对上仓库路由真实模型名的型号；上游调价以官方页为准。
+const ARK_PAYG_REFERENCE = [
+  { model: 'doubao-seed-2.0-mini', official: 'Doubao-Seed-2.0-mini · 输入 (128,256] K', input: 0.80, output: 8.00 },
+  { model: 'doubao-seed-2.1-lite', official: 'Doubao-Seed-2.1-lite · 输入 [0,1024] K', input: 0.80, output: 2.70 },
+  { model: 'doubao-seed-2.1-pro', official: 'Doubao-Seed-2.1-pro · 输入 [0,1024] K', input: 6.00, output: 30.00 },
+  { model: 'doubao-seed-evolving', official: 'Doubao-Seed-Evolving · 输入 [0,1024] K', input: 6.00, output: 30.00 },
+  { model: 'glm-5.4', official: 'GLM-5.4', input: 8.00, output: 28.00 },
+  { model: 'kimi-k3.1-pro', official: 'Kimi-K3.1-Pro', input: 13.00, output: 68.00 },
+  { model: 'deepseek-v4.1-flash', official: 'DeepSeek-V4.1-Flash · 高峰时段', input: 2.00, output: 8.00 },
+  { model: 'deepseek-v4.1-flash-economy', official: 'DeepSeek-V4.1-Flash 经济版 · 高峰时段', input: 1.60, output: 6.40 },
+  { model: 'deepseek-v4-pro', official: 'DeepSeek-V4-Pro 正式版', input: 9.00, output: 27.00 },
+]
+
 // 倍率留空：由后端收敛到兜底倍率，而不是危险的默认 1 倍。
 const emptyPrice = { model: '', input_price_per_1m: '', output_price_per_1m: '', credit_multiplier: '', currency: 'CNY' }
 const emptyPlan = {
@@ -81,6 +99,28 @@ export default function Plans() {
     })
     setMsg('')
     setRouteMsg(`已把 ${row.model} 的参考价填入上方表单，核对后点「保存价格」`)
+    document.getElementById('price-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }
+
+  // 与后端 suggestedMultiplier 同口径：round(max(1.25 × 入, 出) ÷ baseCost, 6)。
+  const arkSuggested = (i, o) => {
+    const cost = baseCost > 0 ? baseCost : 0.8
+    const w = Math.max(1.25 * i, o)
+    return w > 0 ? Math.round(w / cost * 1e6) / 1e6 : fbMult
+  }
+
+  // 方舟按量官方价速查 → 只填入表单、不写库，由运营核对真实模型名后保存。
+  function fillOfficial(row) {
+    setEditingPrice(null)
+    setPrice({
+      model: row.model,
+      input_price_per_1m: String(row.input),
+      output_price_per_1m: String(row.output),
+      credit_multiplier: String(arkSuggested(row.input, row.output)),
+      currency: 'CNY',
+    })
+    setMsg('')
+    setRouteMsg(`已把 ${row.model} 的方舟按量官方价填入上方表单，核对真实模型名后点「保存价格」`)
     document.getElementById('price-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }
 
@@ -349,6 +389,48 @@ export default function Plans() {
             {editingPrice && <button type="button" className="secondary" style={{ width: 'auto' }} onClick={() => { setEditingPrice(null); setPrice(emptyPrice) }}>取消编辑</button>}
           </div>
         </form>
+      </div>
+
+      <div className="card table-wrap">
+        <h2>上游官方价格参考 · 火山方舟（按量计费）</h2>
+        <p className="muted" style={{ marginTop: 0, lineHeight: 1.8 }}>
+          官方价格页：<a href={ARK_OFFICIAL_PRICING_URL} target="_blank" rel="noreferrer">{ARK_OFFICIAL_PRICING_URL}</a>
+          （核对日期 2026-12-06，单位 元/M token）。这是 <code>/api/v3</code> <strong>按 token 后付费</strong>的报价，
+          同一型号会因<strong>输入长度分段、高峰 / 空闲时段、缓存命中、在线推理常规 / 低延迟 / 低优 / 批量推理</strong>而不同；
+          下方速查表统一按「高峰时段 / 最高输入长度档 / 缓存未命中」的<strong>贵列</strong>取值，
+          与上方表单「取忙时 / 最高档 / 缓存未命中」的填法一致。这是静态快照，上游调价后以官方页为准；
+          分段计费要按<strong>整个请求</strong>所属区间的单价计，不要混用低档价。
+        </p>
+        <p className="muted" style={{ borderLeft: '3px solid #dc2626', paddingLeft: 12, lineHeight: 1.8 }}>
+          <strong>别把订阅套餐折算价当按量价。</strong>内置参考库里标「方舟 Medium（仅测算）」的 8 行来自
+          Agent Plan / Coding Plan 的 AFP 抵扣折算，<strong>不是这个官方页的报价</strong>；官方明确这类订阅套餐的文本生成模型
+          不可用于 API 调用、且有共享限流，所以「一键提取」会跳过它们。
+          例如 <code>doubao-seed-2.0-mini</code> 订阅折算 0.05 / 0.05，按量最高档是 0.80 / 8.00（建议倍率 10.000000），相差 128 倍；
+          <code>doubao-seed-2.1-pro</code> 0.50 / 0.50 → 6.00 / 30.00（37.500000），相差 48 倍。
+          若生产通道用的是方舟按量版，请按官方页或下方速查表在上方表单配置，套用订阅折算价会让倍率严重偏低、直接亏穿 20% 毛利底线。
+          <code>kimi-k3.1-pro</code> / <code>deepseek-v4.1-flash</code> 等生产行本就按按量 / 百炼就高值配置，与官方页一致。
+        </p>
+        <table>
+          <thead>
+            <tr><th>真实模型名</th><th>官方页型号 / 取值档</th><th>按量原价（入 / 出）</th><th>建议倍率</th><th>操作</th></tr>
+          </thead>
+          <tbody>
+            {ARK_PAYG_REFERENCE.map((row) => (
+              <tr key={row.model}>
+                <td><code>{row.model}</code></td>
+                <td className="muted">{row.official}</td>
+                <td>{fmt2(row.input)} / {fmt2(row.output)}</td>
+                <td><strong>{arkSuggested(row.input, row.output).toFixed(6)}</strong></td>
+                <td><button type="button" className="secondary" onClick={() => fillOfficial(row)}>填入表单</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="muted" style={{ marginBottom: 0, fontSize: 12, lineHeight: 1.8 }}>
+          「填入表单」只把按量原价与建议倍率带进上方「模型价格与点数倍率」表单，<strong>不会写库</strong>；
+          确认模型名与路由里的真实模型名一致后再点「保存价格」。官方页未逐条列出的型号（如 <code>glm-5.3</code>、
+          <code>deepseek-v4-flash</code>）请按同系列官方价或实际上游账单手工填写，内置参考库已有就高值，不要覆盖成更低价。
+        </p>
       </div>
 
       <div className="card table-wrap">

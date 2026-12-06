@@ -434,15 +434,18 @@ WHERE created_at > now() - interval '7 days';
 
 ## 10. 附录
 
-### 10.1 价格来源（核对日期 2026-12-03）
+### 10.1 价格来源（核对日期 2026-12-03；方舟按量价 2026-12-06 补核）
 
 | 来源 | 链接 |
 |---|---|
 | DeepSeek 官方模型与价格 | https://api-docs.deepseek.com/zh-cn/quick_start/pricing/ |
+| 火山方舟 **按量计费 /api/v3** 模型价格（官方） | https://docs.volcengine.com/docs/ark/model-pricing?lang=zh |
 | 火山方舟 Agent Plan 个人版套餐概览 | https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-plan-overview |
 | 火山方舟 AFP 积分抵扣规则 | https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-afp-credits-billing-rules |
 | 阿里云百炼 · 模型调用价格 | https://docs.bailian.console.aliyun.com/zh/model-studio/model-pricing |
 | 阿里云百炼 · 上下文缓存 | https://docs.bailian.console.aliyun.com/zh/model-studio/context-cache |
+
+> **方舟两种价格不要混用**：上面的「按量计费模型价格」是 `/api/v3` 按 token 后付费的官方报价（元/M token，含输入长度分段、高峰 / 空闲时段、缓存命中、在线推理常规 / 低延迟 / 低优 / 批量推理），**才是可对外销售的生产上游口径**；而 §4 表格里的「方舟 Medium（仅测算）」是 Agent Plan / Coding Plan 订阅套餐按 AFP 抵扣折算出来的内部测算价，两者相差可达 97–128 倍（例：`doubao-seed-2.0-mini` 订阅折算 0.05/0.05，按量最高档 0.80/8.00）。本方案的生产行一律按「按量 / 百炼就高」配置，订阅折算行只作测算、不导入生产。后台「套餐与价格 → 上游官方价格参考」也挂了这份按量价速查，填价时统一取高峰 / 最高输入长度档 / 缓存未命中的贵列。
 
 ### 10.2 未纳入的模型
 
