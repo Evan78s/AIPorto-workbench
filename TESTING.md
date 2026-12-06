@@ -1,6 +1,8 @@
 # Aiporto Workbench MVP 自测清单
 
-以下 8 个场景必须全部验证。`<KEY>` 指种子命令打印的 `CUSTOMER_KEY_PLAINTEXT`，`<KEY_ID>` 指 `api_keys.id`，`gw:tok:<KEY_ID>:<YYYYMMDD>` 中的日期为当天本地日期。
+以下 8 个场景必须全部验证。`<KEY>` 指种子命令打印的 `CUSTOMER_KEY_PLAINTEXT`，`<KEY_ID>` 指 `api_keys.id`，日期为当天本地日期。
+
+> **口径提示（2026-12-06 起）**：网关已是**点数制 + 账户级（租户级）额度**，四个维度计数器都按 `<TENANT_ID>` 分区，不再按 `<KEY_ID>`：日 `gw:cr:day2:<TENANT_ID>:<YYYYMMDD>`、RPM `gw:rpm2:<TENANT_ID>`、并发 `gw:conc2:<TENANT_ID>`、月 `gw:cr:month:<TENANT_ID>:<YYYYMM>` / `gw:cr:cycle:<TENANT_ID>:<周期起点Unix>`。额度数值来自当前生效套餐 `plans`（`auth.go` 实时 JOIN），`api_keys` 三列只是开通快照、不参与鉴权；一个账户只保留一把 active Key，所有 Key 共用一份额度。下文是 MVP token 制的历史清单，键名与错误码已按现行实现标注，验证时以括号中的新口径为准；历史错误码 `quota exceeded: tokens` 对应现在的 `quota exceeded: daily_credits`。
 
 ---
 
@@ -57,7 +59,7 @@
 **预期结果**
 1. 前两个请求正常。
 2. 第三个返回 429，响应体含 `quota exceeded: rpm`。
-3. `Retry-After` 是 1–60 之间的整数，且与 Redis `TTL gw:rpm:<KEY_ID>` 接近。
+3. `Retry-After` 是 1–60 之间的整数，且与 Redis `TTL gw:rpm2:<TENANT_ID>` 接近。
 
 ---
 
@@ -70,23 +72,23 @@
 
 **预期结果**
 1. 两个并发请求中只有一个成功，另一个 429，响应体含 `quota exceeded: concurrency`。
-2. 429 请求的预扣被回滚：`gw:rpm:<KEY_ID>` 不会重复计入该请求。
+2. 429 请求的预扣被回滚：`gw:rpm2:<TENANT_ID>` 不会重复计入该请求。
 3. 第一个请求结束后，新请求可以成功（ZSET 中的 member 已被 `Settle` 移除）。
-4. 手动在 Redis `ZADD gw:conc:<KEY_ID> <很久以前的时间戳> stale-id` 模拟残留，新请求不会被这个残留卡住（1 小时自动清理）。
+4. 手动在 Redis `ZADD gw:conc2:<TENANT_ID> <很久以前的时间戳> stale-id` 模拟残留，新请求不会被这个残留卡住（1 小时自动清理）。
 
 ---
 
-## 6. 单日 token 上限与预扣校正
+## 6. 单日点数上限与预扣校正（MVP 原文为 token 制）
 
 **步骤**
 1. 种子时 `-daily-tokens 100`。
 2. 发一个 `max_tokens: 4096` 的请求。
 3. 观察请求期间和结束后的 Redis 计数。
-4. 删掉 `gw:tok:<KEY_ID>:<YYYYMMDD>` 模拟跨日重置后再请求。
+4. 删掉 `gw:cr:day2:<TENANT_ID>:<YYYYMMDD>` 模拟跨日重置后再请求。
 
 **预期结果**
-1. 预扣超过 100 时被 429，响应体含 `quota exceeded: tokens`，且 `Retry-After` 指向当天结束前的秒数。
-2. 额度充足时：请求进行中 `GET gw:tok:<KEY_ID>:<YYYYMMDD>` 是预扣值（输入估算 + max_tokens）；请求结束后变为 `usage_logs` 中该请求的 `prompt_tokens + completion_tokens`。
+1. 预扣超过 100 时被 429，响应体含 `quota exceeded: daily_credits`，且 `Retry-After` 指向当天结束前的秒数。
+2. 额度充足时：请求进行中 `GET gw:cr:day2:<TENANT_ID>:<YYYYMMDD>` 是预扣值（输入估算 + max_tokens）；请求结束后变为 `usage_logs` 中该请求的 `prompt_tokens + completion_tokens`。
 3. 预扣失败后并发与 RPM 都被回滚，不留下"占位泄漏"。
 4. 删除日 key 后重新可请求，新 key 自动带次日午夜过期时间。
 

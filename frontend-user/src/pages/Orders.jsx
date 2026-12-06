@@ -14,6 +14,9 @@ export default function Orders() {
   return (
     <div>
       <h1>我的订单</h1>
+      <p className="muted">
+        这里只是<strong>购买记录</strong>：一个账户始终只有一个生效套餐，升级与降级都合并到同一份订阅、沿用同一把 <Link to="/keys">API Key</Link>，不会因下单而多出套餐或 Key。
+      </p>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="card table-wrap">
         <table>
@@ -24,11 +27,13 @@ export default function Orders() {
                 <td><code>{o.order_no}</code></td>
                 <td>{o.order_kind === 'upgrade'
                   ? <span className="badge ok">升级补差价</span>
-                  : <span className="badge">首次购买</span>}</td>
+                  : o.order_kind === 'downgrade'
+                    ? <span className="badge">降级 · 下周期生效</span>
+                    : <span className="badge">首次购买</span>}</td>
                 <td>{o.plan}</td>
                 <td>¥{Number(o.amount).toFixed(2)} {o.currency}</td>
                 <td><span className={`badge ${o.status === 'paid' ? 'ok' : ''}`}>{STATUS[o.status] || o.status}</span></td>
-                <td>{o.channel}</td>
+                <td>{o.channel || (o.order_kind === 'downgrade' ? '无需支付' : '—')}</td>
                 <td>{o.created_at}</td>
                 <td><Link to={'/orders/' + encodeURIComponent(o.order_no)}>详情</Link></td>
               </tr>

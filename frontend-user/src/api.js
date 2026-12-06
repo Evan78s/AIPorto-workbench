@@ -81,6 +81,9 @@ export const userAPI = {
   downloadUsageCSV: (days = 30) => downloadAuthorizedCSV('/user/usage.csv?days=' + encodeURIComponent(days), 'aiporto-usage.csv'),
   models: () => call('/user/models', { auth: true }),
   keys: () => call('/user/keys', { auth: true }),
+  // 全局「API Key」页：判断是否有待领取的一次性明文、直接领取（无需订单号）。
+  keysClaimable: () => call('/user/keys/claimable', { auth: true }),
+  claimKey: () => call('/user/keys/claim', { method: 'POST', auth: true }),
   createKey: (password, name) => call('/user/keys', { method: 'POST', auth: true, body: { password, name } }),
   rotateKey: (password) => call('/user/keys/rotate', { method: 'POST', auth: true, body: { password } }),
   config: () => call('/user/config'),

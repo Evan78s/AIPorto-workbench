@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"aiporto/internal/billing"
 	"aiporto/internal/util"
 )
 
@@ -109,7 +110,7 @@ func (a *API) myPlan(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(p.price_per_month,0)::float8, COALESCE(p.currency,'CNY'),
 		       COALESCE(s.status,'none')
 		FROM subscriptions s
-		LEFT JOIN plans p ON p.id=s.plan_id
+		LEFT JOIN plans p ON p.id=`+billing.EffectivePlanIDExpr+`
 		WHERE s.tenant_id=$1`, tenantID).
 		Scan(&planName, &planCode, &monthlyLimit, &rpmLimit, &concLimit, &dailyLimit, &price, &currency, &status)
 	if err != nil {
@@ -259,7 +260,9 @@ func (a *API) keyInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"keys": keys})
 }
 
-// createKey 让已购买套餐的用户自助创建额外 Key（多设备/多应用分开管理）。
+// createKey 只在「账户一把 Key 都没有」时兜底创建一把。
+// 一个账户只保留一把 API Key：多把 Key 会让额度看起来各自不同，也与
+// 「升级 / 降级沿用原 Key」冲突。已有 Key 时请到「API Key」页轮换。
 // 校验登录密码 + 生效订阅，限额从套餐读取，明文只返回一次。
 func (a *API) createKey(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -295,7 +298,7 @@ func (a *API) createKey(w http.ResponseWriter, r *http.Request) {
 	var daily int64
 	if err := a.pg.QueryRow(ctx, `
 		SELECT p.rpm_limit, p.concurrency_limit, p.daily_token_limit
-		FROM subscriptions s JOIN plans p ON p.id=s.plan_id
+		FROM subscriptions s JOIN plans p ON p.id=`+billing.EffectivePlanIDExpr+`
 		WHERE s.tenant_id=$1 AND s.status='active'`, tenantID).
 		Scan(&rpm, &conc, &daily); err != nil {
 		writeJSON(w, 403, map[string]string{"error": "没有生效的套餐，请先购买后再创建 Key"})
@@ -303,8 +306,8 @@ func (a *API) createKey(w http.ResponseWriter, r *http.Request) {
 	}
 	var activeCount int
 	_ = a.pg.QueryRow(ctx, `SELECT COUNT(*)::int FROM api_keys WHERE tenant_id=$1 AND status='active'`, tenantID).Scan(&activeCount)
-	if activeCount >= 20 {
-		writeJSON(w, 400, map[string]string{"error": "单个账号最多保留 20 把有效 Key，请先轮换或联系运营方"})
+	if activeCount >= 1 {
+		writeJSON(w, 409, map[string]string{"error": "一个账户只保留一把 API Key；如需更换请到「API Key」页轮换"})
 		return
 	}
 	name := strings.TrimSpace(req.Name)
@@ -326,7 +329,9 @@ func (a *API) createKey(w http.ResponseWriter, r *http.Request) {
 }
 
 // rotateKey 用户自助轮换 API Key：验证登录密码后停用当前所有 active key，
-// 按最近一条 key 的限额签发新 key。明文只返回这一次，数据库只存 HMAC 摘要。
+// 按「当前生效套餐」的额度签发新 key（不继承旧 Key 的开通快照，否则轮换后
+// 仍停留在旧套餐值）。明文只返回这一次，数据库只存 HMAC 摘要。
+// 一个账户轮换前后始终只有一把 active Key。
 func (a *API) rotateKey(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Password string `json:"password"`
@@ -364,11 +369,13 @@ func (a *API) rotateKey(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 	var rpm, conc int
 	var daily int64
+	// 额度数值从当前生效套餐读取，不再从「最近一把旧 Key」继承快照。
 	if err := tx.QueryRow(ctx, `
-		SELECT rpm_limit, concurrency_limit, daily_token_limit FROM api_keys
-		WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 1`, tenantID).
+		SELECT p.rpm_limit, p.concurrency_limit, p.daily_token_limit
+		FROM subscriptions s JOIN plans p ON p.id=`+billing.EffectivePlanIDExpr+`
+		WHERE s.tenant_id=$1 AND s.status='active'`, tenantID).
 		Scan(&rpm, &conc, &daily); err != nil {
-		writeJSON(w, 400, map[string]string{"error": "没有可轮换的 Key，请先购买套餐"})
+		writeJSON(w, 400, map[string]string{"error": "没有生效的套餐，请先购买套餐"})
 		return
 	}
 	if _, err := tx.Exec(ctx, `

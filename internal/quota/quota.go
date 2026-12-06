@@ -46,11 +46,16 @@ func EstimateCredits(tokens int, multiplier float64) int {
 // 点数键前缀与旧版 gw:tok:*（token 计数）刻意不同，升级瞬间不会把两种口径混在一起。
 // 键前缀与生成函数导出给 internal/userapi 复用：用户端的「额度与用量」必须
 // 与网关硬闸读同一批 Redis key，否则展示的已用量会和 429 判定对不上。
+//
+// 额度归属：月点数本来就是租户级；日 / RPM / 并发原先按 KeyID 分区，导致
+// 同一租户多把 Key 各自一份额度、数值还可能不同，日额度更被放大成 N 份。
+// 现在四个维度统一按 tenantID 分区，一个账户只有一份额度。前缀加 2 与旧的
+// 按 Key 计数器区分，避免切换瞬间把两种口径混读；旧键会在 TTL 内自然过期。
 const (
-	CreditDayKeyPrefix   = "gw:cr:day:"
+	CreditDayKeyPrefix   = "gw:cr:day2:"
 	CreditMonthKeyPrefix = "gw:cr:month:"
-	RPMKeyPrefix         = "gw:rpm:"
-	ConcKeyPrefix        = "gw:conc:"
+	RPMKeyPrefix         = "gw:rpm2:"
+	ConcKeyPrefix        = "gw:conc2:"
 )
 
 // 内部别名：保留旧包名引用，避免改动 Lua 与既有测试。
@@ -59,9 +64,9 @@ const (
 	creditMonthKeyPrefix = CreditMonthKeyPrefix
 )
 
-// CreditDayKey 按「KeyID + 网关容器本地时区的日期」分区，与 Acquire/Settle 完全一致。
-func CreditDayKey(keyID string, t time.Time) string {
-	return fmt.Sprintf(CreditDayKeyPrefix+"%s:%s", keyID, t.Format("20060102"))
+// CreditDayKey 按「租户 ID + 网关容器本地时区的日期」分区，与 Acquire/Settle 完全一致。
+func CreditDayKey(tenantID string, t time.Time) string {
+	return fmt.Sprintf(CreditDayKeyPrefix+"%s:%s", tenantID, t.Format("20060102"))
 }
 
 // CreditMonthKey 按「租户 ID + 网关容器本地时区的月份」分区，是租户级硬闸。
@@ -69,8 +74,9 @@ func CreditMonthKey(tenantID string, t time.Time) string {
 	return fmt.Sprintf(CreditMonthKeyPrefix+"%s:%s", tenantID, t.Format("200601"))
 }
 
-func RPMKey(keyID string) string  { return RPMKeyPrefix + keyID }
-func ConcKey(keyID string) string { return ConcKeyPrefix + keyID }
+// RPMKey / ConcKey 同样按租户 ID 分区，与 Acquire/Settle 完全一致。
+func RPMKey(tenantID string) string  { return RPMKeyPrefix + tenantID }
+func ConcKey(tenantID string) string { return ConcKeyPrefix + tenantID }
 
 // NextMidnight / NextMonthStart 按网关容器的本地时区计算重置点，
 // 与 Lua 里的 EXPIREAT 时间一致，供用户端展示「什么时候恢复」。
@@ -210,9 +216,9 @@ func (l *Limiter) Acquire(ctx context.Context, id auth.Identity, reqID string, e
 	monthKey, monthReset := creditPeriodForIdentity(id, now)
 	estCredits := EstimateCredits(estimate, multiplier)
 	keys := []string{
-		RPMKey(id.KeyID),
-		ConcKey(id.KeyID),
-		CreditDayKey(id.KeyID, now),
+		RPMKey(id.TenantID),
+		ConcKey(id.TenantID),
+		CreditDayKey(id.TenantID, now),
 		monthKey,
 	}
 	args := []any{id.RpmLimit, id.ConcurrencyLimit, id.DailyTokenLimit, reqID,
@@ -242,8 +248,8 @@ func (l *Limiter) Settle(ctx context.Context, id auth.Identity, reqID string, es
 	midnight := nextMidnight(now)
 	monthKey, monthReset := creditPeriodForIdentity(id, now)
 	keys := []string{
-		CreditDayKey(id.KeyID, now),
-		ConcKey(id.KeyID),
+		CreditDayKey(id.TenantID, now),
+		ConcKey(id.TenantID),
 		monthKey,
 	}
 	holdCredits, actCredits := settleCredits(estimate, actual, holdMultiplier, actualMultiplier)

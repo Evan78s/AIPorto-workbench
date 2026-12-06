@@ -149,20 +149,22 @@
 | --- | --- | --- |
 | POST | `/api/user/logout` | 登出 |
 | GET | `/api/user/me` | 当前用户与套餐 |
-| GET | `/api/user/my-plan` | 套餐点数额度、本月点数/token、剩余点数 |
-| GET | `/api/user/limits` | 用户中心额度面板：月/日点数、RPM、并发四维度限额与实时用量、每把 Key 明细、重置时间、429 诊断；直接读 `gw:cr:* / gw:rpm:* / gw:conc:*` 硬闸计数器，Redis 不可用时降级到 `usage_logs` 并标 `source=ledger`。另返回 `effective_multiplier`（实际扣点倍率）/ `fallback_multiplier` / `prehold_min` / `prehold_typical` / `blocked_keys`，用于诊断「进度条未满但剩余不足一次预扣」的 `429 daily_credits`。限额取 `api_keys` 实际值（套餐表只是开通模板）；所有查询由登录会话推导租户 |
+| GET | `/api/user/my-plan` | 套餐点数额度、本月点数/token、剩余点数（供 `/workbench` 展示套餐概览） |
+| GET | `/api/user/limits` | 用户中心额度面板：月/日点数、RPM、并发**四个维度全部账户级**限额与实时用量、Key 状态、重置时间、429 诊断；直接读 `gw:cr:*`（月/日）、`gw:rpm2:*`、`gw:conc2:*` 硬闸计数器，Redis 不可用时降级到 `usage_logs` 并标 `source=ledger`。另返回 `effective_multiplier`（实际扣点倍率）/ `fallback_multiplier` / `prehold_min` / `prehold_typical` / `blocked_keys`，用于诊断「进度条未满但剩余不足一次预扣」的 `429 daily_credits`。**限额取 `plans`（唯一真源），与 `auth.go` 鉴权同源**；所有查询由登录会话推导租户 |
 | GET | `/api/user/usage?days=` | 用户中心用量与账单：本月总览（含点数）、按天、按模型、充值记录；从登录会话推导租户 |
 | GET | `/api/user/usage.csv?days=` | 用户中心按天用量 CSV 导出（含 `credits` 列） |
 | GET | `/api/user/models` | 可调用的全部模型（别名/真实模型/厂商/优先级），与网关 `/v1/models` 同口径 |
-| GET | `/api/user/upgrade/quotes` | 所有可售套餐的实付报价：已有 active 订阅时高于当前档的显示 `order_kind=upgrade` + 补差价明细（新套餐全价 / 旧套餐剩余价值抵扣 / 剩余比例 / 实付补差价 / 升级后完整额度），同档或降级标 `unavailable` 并给原因；首次购买显示全额月费。另返回 `billing_period_start` / `monthly_reset_at` / `period_anchored`，供 `/plans` 展示当前计费周期 |
-| POST | `/api/user/orders` | 下单（服务端判定首次购买 / 升级合并，金额由服务端算出，不接受前端传入；升级单把旧/新套餐、已用点数、剩余比例、剩余价值抵扣与实付金额固化进 `orders.upgrade_meta`，支付回调按快照执行、不重读用量） |
-| GET | `/api/user/orders` | 我的订单（含 `order_kind`：首次购买 / 升级补差价） |
-| GET | `/api/user/orders/{order_no}` | 订单详情（含支付二维码/转账信息；升级单返回 `order_kind=upgrade` / `credentials_status=merged` 与 `upgrade` 快照，不显示「领取密钥」） |
+| GET | `/api/user/upgrade/quotes` | 所有可售套餐的实付报价：高于当前档 `order_kind=upgrade` + 补差价明细，低于当前档 `order_kind=downgrade` + `downgrade.effective_at` / `note`（0 元、下周期生效），同档 / 币种不一致标 `unavailable`；首次购买全额月费。另返回 `billing_period_start` / `monthly_reset_at` / `period_anchored` |
+| POST | `/api/user/orders` | 下单（服务端判定 `purchase` / `upgrade` / `downgrade`，金额由服务端算出，不接受前端传入；降级 0 元、不走支付渠道，落单即 `paid` 并写 `subscriptions.pending_plan_id` / `pending_effective_at`；升级把计价快照固化进 `orders.upgrade_meta`） |
+| GET | `/api/user/orders` | 我的订单（含 `order_kind`：purchase / upgrade / downgrade；纯购买记录） |
+| GET | `/api/user/orders/{order_no}` | 订单详情（含支付二维码/转账信息；套餐变更单 `credentials_status=merged`，不显示「领取密钥」，改为引导 `/keys`） |
 | POST | `/api/user/orders/{order_no}/cancel` | 取消待支付订单 |
-| POST | `/api/user/orders/{order_no}/credentials` | 领取一次性明文 API Key；不再向用户返回 `cw-` 控制台令牌 |
+| POST | `/api/user/orders/{order_no}/credentials` | 兼容存量订单的一次性明文领取（新「API Key」页不用，走 `/keys/claim`）；不返回 `cw-` 控制台令牌 |
 | GET | `/api/user/keys` | 当前用户 Key 列表（前缀/状态/本月用量/最近使用） |
-| POST | `/api/user/keys` | 验证密码后自助创建新 Key，明文只返回一次 |
-| POST | `/api/user/keys/rotate` | 验证密码后自助轮换 API Key，旧 Key 立即停用 |
+| GET | `/api/user/keys/claimable` | 是否有待领取的一次性明文 `{claimable, count}` |
+| POST | `/api/user/keys/claim` | **全局领取**一次性明文（无需订单号），取完立即清空 `pending_credentials` |
+| POST | `/api/user/keys` | 验证密码后**兜底创建**一把 Key（账户已有 active Key 返回 409），明文只返回一次 |
+| POST | `/api/user/keys/rotate` | 验证密码后轮换：停用所有 active Key、按当前生效套餐额度签发一把新 Key，并清空未领取旧凭据 |
 
 运营后台新增（复用双因素鉴权）：
 
@@ -202,18 +204,20 @@
 | 倍率生效 | `routing.routesFor` | 路由缓存 SQL `LEFT JOIN model_pricing`，倍率随候选通道一起返回；非法值（0 / 负 / 非有限）收敛到兜底倍率而非低倍率 |
 | **未配价格兜底** | `routing.routesSQL` 的 `fb` CTE | 路由放行但价格表无对应真实模型名时，按 `max(PRICING_FALLBACK_MULTIPLIER, 全表最大倍率)` 扣点、按 `生效倍率 × 0.8` 元/百万 token 写成本快照；**不免费、不亏本、账单不虚高**。后台 `GET /admin/pricing-fallback` 显示当前生效值 |
 | 月度硬闸 | `quota` Redis Lua `gw:cr:month:<tenant>:<YYYYMM>`（存量）/ `gw:cr:cycle:<tenant>:<periodStartUnix>`（新购 · 升级） | 请求前原子预扣点数，用尽返回 `429 quota exceeded: monthly_credits`，**周期结束自动换 key 归零、无需 `DEL`**；请求结束按真实用量校正。周期由 `quota.CreditPeriod` 按 `subscriptions.period_start` 派生：`NULL` 走自然月次月 1 号 `EXPIREAT`，非 NULL 从支付时刻按日历月推进（月末 clamp） |
-| 每日硬闸 | `gw:cr:day:<key>:<YYYYMMDD>` | 同上，按 key + 日期，零点重置。放行条件是 `已用 + 本次预扣 ≤ 上限`（不是「已用 < 上限」），所以剩余点数不够一次请求时，进度条即使只有 90% 也会返回 `429 daily_credits` |
+| 每日硬闸 | `gw:cr:day2:<tenant>:<YYYYMMDD>` | **账户级**：按 tenantID + 日期，零点重置。放行条件是 `已用 + 本次预扣 ≤ 上限`（不是「已用 < 上限」），所以剩余点数不够一次请求时，进度条即使只有 90% 也会返回 `429 daily_credits`。前缀带 `2` 是为了切换瞬间不与旧按 Key 计数混读 |
+| RPM / 并发硬闸 | `gw:rpm2:<tenant>` / `gw:conc2:<tenant>` | 同为**账户级**：同一账户所有 Key 共用一个 60 秒滚动窗口与一个并发集合，不再按 `<keyID>` 拆成 N 份。四个维度额度都由 `auth.go` 实时 JOIN `subscriptions → plans` 读取，`api_keys` 三列快照不参与鉴权 |
 | 请求预扣 | `proxy.outputPreEstimate` + `quota.EstimateCredits` | 预扣 =（输入 token 估算 + `min(max_tokens, 4096)`，`max_tokens` 缺省 512）× 该候选倍率，向上取整；请求结束由 `Settle` 按真实用量校正。**故障转移时预扣用首个候选倍率、结算用实际命中倍率**，两者分开传，否则计数器会残留差额 |
-| 预扣诊断 | `/api/user/limits` → `diagnosis` | 用「今日已入账点数 ÷ token」反算**实际扣点倍率**（今日无成功请求才回退到 `max(PRICING_FALLBACK_MULTIPLIER, 价格表最大倍率)`），据此算典型预扣并标出 `daily_blocked` 的 Key。不能直接用兜底倍率估算——价格表导入后它约为 170（= max(80, 全表最大倍率 170)），仍会把正常 10 倍模型误判成「剩余不足一次请求」 |
+| 预扣诊断 | `/api/user/limits` → `diagnosis` | 用「今日已入账点数 ÷ token」反算**实际扣点倍率**（今日无成功请求才回退到 `max(PRICING_FALLBACK_MULTIPLIER, 价格表最大倍率)`），据此算典型预扣并标出账户 `daily_blocked`（已用尽 / 剩余不足一次请求）。不能直接用兜底倍率估算——价格表导入后它约为 170（= max(80, 全表最大倍率 170)），仍会把正常 10 倍模型误判成「剩余不足一次请求」。四个维度都按账户汇总，不再逐把 Key 判定 |
 | 价格快照 | `usage_logs` | 写入 `credits`、`credit_multiplier_snapshot`、`input_price_snapshot`、`output_price_snapshot`；`v_usage_cost` 优先用快照算 cost，**改价/改倍率不重算历史账单** |
 | 余额 | `v_tenant_balance` | 充值/退款/调整 − 已计量费用，只用于展示与告警，不拦调用 |
-| **升级副作用** | `internal/userapi/upgrade_effects.go` | 升级单支付成功后 `SETNX gw:upgrade:applied:<orderNo>` 幂等、`DEL gw:auth:v3:<key_hash>` 清鉴权缓存；**不再向月计数器注入任何折算量**——支付时刻写入 `subscriptions.period_start=now()` 后，月计数器按新周期换 key，用量自然归零并给完整新套餐额度。详见 `PRICING-SETUP.md` §9 |
+| **升级副作用** | `internal/userapi/upgrade_effects.go` | 升级单支付成功后 `SETNX gw:upgrade:applied:<orderNo>` 幂等、`DEL gw:auth:v4:<key_hash>` 清鉴权缓存；**不再向月计数器注入任何折算量**——支付时刻写入 `subscriptions.period_start=now()` 后，月计数器按新周期换 key，用量自然归零并给完整新套餐额度。降级单不重开周期、不清零用量、不写 `billing_ledger` 的 0 元流水，只写 `pending_plan_id` / `pending_effective_at`。详见 `PRICING-SETUP.md` §9 |
+| **生效套餐表达式** | `internal/billing/planexpr.go` → `EffectivePlanIDExpr` | 网关鉴权、用户端 `myPlan` / `limits` / `upgradeQuotes` / `createKey` / `rotateKey` 共用：`pending_plan_id` 且 `now() >= pending_effective_at` 时用低档，否则用 `s.plan_id`。这是「降级下周期生效」的唯一判定口径 |
 
-列名兼容：`plans.monthly_token_limit` / `api_keys.daily_token_limit` 沿用旧名不改（避免动支付回调、租户创建与鉴权缓存），语义已是点数；`auth.Identity` 通过 JOIN `subscriptions + plans` 实时读取月额度，并带出 `subscriptions.period_start`（`PeriodStartUnix`）。缓存键换成 `gw:auth:v3:*`（v2 缓存不含周期字段，必须换前缀避免旧缓存反序列化后周期缺失）；新购 / 升级支付成功后主动 `DEL gw:auth:v3:<key_hash>` 让新周期立即生效。`scripts/migrate-all.sh` 仍会调用 `scripts/sync-credit-counters.sh`，把当前周期已计量点数以 `SET ... NX` 补齐到 Redis，只初始化缺失键。
+列名兼容：`plans.monthly_token_limit` / `api_keys.daily_token_limit` 沿用旧名不改（避免动支付回调与租户创建），语义已是点数；但 **`api_keys` 的 `rpm_limit` / `concurrency_limit` / `daily_token_limit` 三列只是开通快照，不再参与鉴权**——四个维度额度全部由 `auth.go` 实时 JOIN `subscriptions → plans` 读取，计数器按 `tenantID` 分区。`auth.Identity` 带出 `TenantID`（计数器分区）与 `subscriptions.period_start`（`PeriodStartUnix`）。缓存键升到 `gw:auth:v4:*`（v3 缓存存的是按 Key 的快照额度，必须换前缀）；新购 / 升级支付成功后主动 `DEL gw:auth:v4:<key_hash>` 让新周期立即生效。`scripts/migrate-all.sh` 仍会调用 `scripts/sync-credit-counters.sh`，把当前周期已计量点数以 `SET ... NX` 补齐到 Redis，只初始化缺失键。
 
 参考取值与全量倍率表见 `PRICING-STRATEGY.md`（v4）与 `PRICING-CONFIG.csv`：基准 `deepseek-flash` 输入 2.00 / 输出 8.00 / 倍率 **10.0000**，每点成本上界 0.8 元/百万点、售价 1 元/百万点（1 元 = 100 万点），三档套餐 5,000 万 / 3 亿 / 10 亿点对应 **¥50 / ¥300 / ¥1,000**。旧的「3:1 混合价 + ¥19.9 / ¥119 / ¥399」在 Agent 高输出占比下会亏本，已废弃。
 
-套餐升级合并的补差价公式（**新套餐全价 − 旧套餐剩余价值抵扣**）、支付起算完整计费周期（`migrations/008_billing_period.sql`）与存量修复脚本见 `PRICING-SETUP.md` §9 与 `USER-PORTAL.md`「套餐升级合并」；用户端 `/plans` 的补差价报价来自 `/api/user/upgrade/quotes`，`/quota` 的「周期重置」显示当前周期结束时间。旧版 10% 最低计费比例、护栏折算量与 `upgrade_guard` 字段已移除。
+套餐变更口径：升级补差价（**新套餐全价 − 旧套餐剩余价值抵扣**）、降级下周期生效（`migrations/009_downgrade.sql` 新增 `subscriptions.pending_plan_id` / `pending_effective_at` 并放宽 `orders.order_kind_check`）、支付起算完整计费周期（`migrations/008_billing_period.sql`）与存量单 Key 合并脚本见 `PRICING-SETUP.md` §9 与 `USER-PORTAL.md`「唯一套餐 + 全局 API Key 页」。用户端主导航收敛为 5 个（`/workbench` / `/plans` / `/quota` / `/keys` / `/usage`），`/my-plan` 砍掉并重定向到 `/quota`；订单详情不再领取 Key，改引导到 `/keys`。`/plans` 的升降级报价来自 `/api/user/upgrade/quotes`，`/quota` 的「周期重置」显示当前周期结束时间。旧版 10% 最低计费比例、护栏折算量与 `upgrade_guard` 字段已移除。
 
 ## 3. 两条硬约束怎么保证
 

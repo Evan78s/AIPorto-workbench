@@ -312,21 +312,21 @@ docker compose -f docker-compose.prod.yaml down
 
 如果你是在旧版本（只有 MVP）的数据卷上升级，需要手动补三个迁移，命令见 `DEPLOYMENT.md` 第 6 节。
 
-**升级到含「套餐升级合并」的版本后（`007_upgrade_merge.sql`）**，定价与存量数据按顺序显式处理一次（不要写进迁移，迁移每次 `update.sh` 都会重跑）：
+**升级到含「唯一套餐 + 单把 Key + 降级」的版本后（`007` / `008` / `009`）**，定价与存量数据按顺序显式处理一次（不要写进迁移，迁移每次 `update.sh` 都会重跑）：
 
 ```bash
-# 1. 对齐历史存量：重复购买后订阅没升档、手里多把 Key 的用户
-bash scripts/fix-upgrade-merge.sh          # 只读预演，先看清单
-bash scripts/fix-upgrade-merge.sh --apply  # 单事务写入
-bash scripts/fix-upgrade-merge.sh --verify # 验收
+# 1. 合并历史存量：多套餐 / 多把 Key 各自一份额度的用户
+bash scripts/fix-upgrade-merge.sh          # 只读预演，先看「将被停用的 Key」清单
+bash scripts/fix-upgrade-merge.sh --apply  # 单事务：只留最早一把 Key、停用其余、清废明文
+bash scripts/fix-upgrade-merge.sh --verify # 验收（①/② 应为空）
 
 # 2. 价格倍率与三档套餐（默认只读预演，--apply 才写库）
 bash scripts/apply-pricing.sh
 bash scripts/apply-pricing.sh --apply
-bash scripts/apply-pricing.sh --verify     # 重点看 ④ 存量 Key 日点数、⑤ 存量升级合并残留
+bash scripts/apply-pricing.sh --verify     # 重点看 ① 未配价格的启用路由、⑤ 存量套餐/多 Key 残留
 ```
 
-`--verify` 的 ⑤ 列出「订阅档位低于已付最高档 / 多把 active Key」，非空就再跑一次修复脚本。详见 `PRICING-SETUP.md` §9。
+`--apply` 会停用多余的 Key（立刻 401），务必先确认预演报告 ② 的前缀清单。被清掉一次性明文的用户到用户端 `/keys` 页验证密码轮换即可拿到有效新 Key。`apply-pricing.sh --verify` 的 ⑤ 列出「订阅档位低于已付最高档 / 多把 active Key」，非空就再跑一次合并脚本。详见 `PRICING-SETUP.md` §9。
 
 ---
 
@@ -353,7 +353,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/api/admin/tenants
 
 第 5 条输出 `401` 才对；输出 `200` 说明双因素没生效，**立刻停止上线**。
 
-如果本次升级包含 `007_upgrade_merge.sql`（套餐升级合并），再补一条：`bash scripts/fix-upgrade-merge.sh --verify` 的 ①/③ 为空、`bash scripts/apply-pricing.sh --verify` 的第 ⑤ 项「存量升级合并待修复」为空；非空说明还有历史「重复购买 / 多把 Key」没对齐，按第 9 步先跑修复脚本再上线。
+如果本次升级包含 `007` / `008` / `009`（唯一套餐 + 降级），再补一条：`bash scripts/fix-upgrade-merge.sh --verify` 的 ①/② 为空、`bash scripts/apply-pricing.sh --verify` 的第 ⑤ 项「存量套餐 / 多 Key 待合并」为空；非空说明还有历史「多套餐 / 多把 Key」没合并，按第 9 步先跑脚本再上线。同时确认 `009_downgrade.sql` 已执行：`subscriptions.pending_plan_id` 列存在、`orders.order_kind_check` 含 `downgrade`。
 
 ---
 
@@ -369,10 +369,11 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/api/admin/tenants
 | SSE 一次性返回全部内容 | 中间有代理缓冲了。确认用了 `curl -N`；若经过 nginx，确认 `proxy_buffering off` |
 | 费用一直显示 0 | 后台「套餐与价格」没录模型价格，或价格里的模型名和真实模型名不一致。新版本会按兜底倍率扣点、按兜底价记成本，**不会再显示 0**；若仍为 0，说明网关未升级到含兜底的版本。可在「套餐与价格」页查看生效兜底倍率 |
 | 升级后报 `relation ... does not exist` | 老数据卷没补迁移，执行 `DEPLOYMENT.md` 第 6 节 |
-| 用户再买一次套餐又发了一把 Key / 订阅没升档 | 旧版本逻辑。先 `bash scripts/update.sh` 升级到含 `007_upgrade_merge.sql` / `008_billing_period.sql` 的版本，再按第 9 步跑 `scripts/fix-upgrade-merge.sh` 对齐存量；新订单从此是「按新套餐全价减旧套餐剩余价值补差价、沿用原 Key、支付起算完整计费周期」 |
-| 升级单在后台点「补发密钥」被拒 | 预期行为：升级合并不发新 Key，接口对 `order_kind=upgrade` 返回 409；请让用户在「我的套餐」自助轮换 |
-| 升级后 `/quota` 月点数没有清零 | 新版升级在支付时刻写入 `subscriptions.period_start=now()`，月计数器按新周期换 key，支付成功后月用量应清零并立即获得完整新套餐额度，「周期重置」显示支付时刻 + 1 个日历月。若仍显示旧用量：确认 `008_billing_period.sql` 已执行、鉴权缓存前缀已是 `gw:auth:v3:*`，并让用户刷新页面。存量订阅（`period_start=NULL`）仍按自然月次月 1 号重置，属预期 |
-| 客户 key 明文找不到了 | 无法找回，只能在后台重新签发一把 |
+| 用户再买一次套餐又发了一把 Key / 订阅没升档 | 旧版本逻辑。先 `bash scripts/update.sh` 升级到含 `007` / `008` / `009` 的版本，再按第 9 步跑 `scripts/fix-upgrade-merge.sh` 合并存量（默认只留最早一把 Key）；新逻辑下升级按「新套餐全价 − 旧套餐剩余价值抵扣」补差价、降级 0 元下周期生效，两者都沿用原 Key |
+| 套餐变更单在后台点「补发密钥」被拒 | 预期行为：`upgrade` / `downgrade` 都不发新 Key，接口返回 409；请让用户在「API Key」页 `/keys` 自助轮换 |
+| 升级后 `/quota` 月点数没有清零 | 新版升级在支付时刻写入 `subscriptions.period_start=now()`，月计数器按新周期换 key，支付成功后月用量应清零并立即获得完整新套餐额度，「周期重置」显示支付时刻 + 1 个日历月。若仍显示旧用量：确认 `008_billing_period.sql` 已执行、鉴权缓存前缀已是 `gw:auth:v4:*`（旧 v3 缓存存的是按 Key 快照额度，不会命中），并让用户刷新页面。存量订阅（`period_start=NULL`）仍按自然月次月 1 号重置，属预期 |
+| 客户 key 明文找不到了 | 服务端只存摘要，无法找回。让用户在「API Key」页 `/keys` 验证登录密码自助轮换（旧 Key 立即停用）；运营后台补发会先停用该租户所有 active Key，仅用于首次购买单 |
+| 同一账户多把 Key 额度不一致 / 日额度被放大成好几份 | 旧口径按 `<keyID>` 分区计数。新口径四个维度全部按 `tenantID` 分区、额度取 `plans`，所有 Key 共用一份。升级到新版后跑 `scripts/fix-upgrade-merge.sh --apply` 收敛成一把 Key；鉴权缓存前缀 `gw:auth:v4:` 会让旧按 Key 的缓存自然失效 |
 
 ---
 

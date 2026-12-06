@@ -47,7 +47,7 @@ done
 
 容器版命令见 `DEPLOYMENT.md` 第 6 节。看到所有语句执行完、没有 ERROR 即可；这些脚本只新增表/列/索引，不改动已有数据。
 
-后续版本用 `bash scripts/update.sh` 自动补跑迁移。其中 `006_credits.sql` 加点数倍率/额度，`007_upgrade_merge.sql` 给 `orders` 加 `order_kind`（`purchase` / `upgrade`）与 `upgrade_meta`（升级补差价快照），`008_billing_period.sql` 给 `subscriptions` 加 `period_start`（计费周期锚点）——**007 / 008 都只做幂等 DDL，不含业务数据、不回填存量**（回填 `period_start` 会把存量用户当月已用点数清零，存量订阅必须保持 `NULL` 继续按自然月）；存量「重复购买 / 多把 Key」的对齐必须显式跑 `bash scripts/fix-upgrade-merge.sh`，不要写进迁移。
+后续版本用 `bash scripts/update.sh` 自动补跑迁移。其中 `006_credits.sql` 加点数倍率/额度，`007_upgrade_merge.sql` 给 `orders` 加 `order_kind` 与 `upgrade_meta`（升级补差价快照），`008_billing_period.sql` 给 `subscriptions` 加 `period_start`（计费周期锚点），`009_downgrade.sql` 给 `subscriptions` 加 `pending_plan_id` / `pending_effective_at` 并把 `order_kind` 放宽到 `purchase` / `upgrade` / `downgrade`——**007 / 008 / 009 都只做幂等 DDL，不含业务数据、不回填存量**（回填 `period_start` 会把存量用户当月已用点数清零，存量订阅必须保持 `NULL` 继续按自然月）；存量「多套餐 / 多把 Key」合并必须显式跑 `bash scripts/fix-upgrade-merge.sh`，不要写进迁移。
 
 ## 4. 需要你录入的业务数据（没有预置假数据）
 
@@ -57,10 +57,10 @@ done
 | 套餐 | 运营后台 →「套餐与价格」 | 先建套餐，创建租户时填它的 code。「每月/每日 token 额度」字段的语义是**点数额度**；网关按「已用 + 本次请求预扣 > 上限」拦截，不是等额度用尽才 429，剩余不够一次请求时也会拒 |
 | 模型价格 + 点数倍率 | 运营后台 →「套餐与价格」 | 模型名必须与 `usage_logs.model_resolved` 完全一致；**漏配不会免费也不会亏本**，会按兜底倍率（默认 80 起，导入价格表后自动抬到全表最大值）扣点，但客户点数消耗很快，务必按 `PRICING-CONFIG.csv` 补齐。倍率留空按兜底保存；「一键采用全部建议倍率」按同一口径（6 位小数）折算，可安全使用。也可用页面下方「模型路由 · 参考价提取」的**一键提取各模型价格**按内置参考库补齐漏配（只写未配置的模型，已配置不覆盖），详见 `PRICING-SETUP.md` §4 方式一 |
 | 租户 + API key | 运营后台 →「租户与 key」→ 创建租户 | 明文只显示一次，立刻复制保存；`cw-` 控制台令牌仅用于运营侧遗留 `/console` |
-| 额度 | 运营后台 →「租户与 key」→ 设置额度 | 会同时更新该租户现有 active key 的限流参数 |
+| 额度 | 运营后台 →「套餐与价格」/「租户与 key」→ 设置额度 | 四个维度（月点数 / 当日点数 / RPM / 并发）**全部账户级**，真源是当前生效套餐 `plans`；`api_keys` 上的三列只是开通快照、不参与鉴权，改套餐即生效，同一账户所有 Key 共用一份额度 |
 | 充值 | 运营后台 →「账本流水」→ 手动充值 | 按真实收款填写，流水号用于防重复 |
 | 上游 provider 与 key | `cmd/seed` 或自行录入 | 明文只作为环境变量传入，库里只存密文 |
-| 存量「重复购买 / 多把 Key」对齐 | 服务器执行 `bash scripts/fix-upgrade-merge.sh` | 升级合并上线后**显式执行一次**：默认只读预演，`--apply` 单事务把订阅只升不降至已付最高档、同步存量 Key 的 RPM/并发/日额度；`--verify` 验收。不改订单、不退款、不动 Redis 用量。详见 `PRICING-SETUP.md` §9 |
+| 存量「多套餐 / 多把 Key」合并 | 服务器执行 `bash scripts/fix-upgrade-merge.sh` | 新口径上线后**显式执行一次**：默认只读预演（列出将被停用的 Key），`--apply` 单事务把订阅只升不降至已付最高档、**只保留最早一把 active Key**、停用其余、清空混着废 Key 的未领取明文；`--verify` 验收。不改订单金额/状态、不退款、不动 Redis 用量、不回填 `period_start`。被清掉明文的用户到 `/keys` 轮换即可。详见 `PRICING-SETUP.md` §9 |
 
 ## 5. 浏览器里需要填的（不写入代码）
 

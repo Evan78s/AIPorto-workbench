@@ -16,21 +16,11 @@ export default function OrderDetail() {
   // 二维码 / 转账信息因状态缺失而不显示；随后立即用订单详情接口覆盖为完整字段。
   const [order, setOrder] = useState(fresh ? { ...fresh, status: 'pending' } : null)
   const [error, setError] = useState('')
-  const [credentials, setCredentials] = useState(null)
 
   function refresh() {
     userAPI.order(no).then(setOrder).catch((e) => setError(e.message))
   }
   useEffect(() => { refresh() }, [no])
-
-  async function take() {
-    setError('')
-    try {
-      const res = await userAPI.takeCredentials(no)
-      setCredentials(res)
-      refresh()
-    } catch (err) { setError(err.message) }
-  }
 
   async function cancel() {
     if (!window.confirm('确认取消这笔订单？')) return
@@ -51,9 +41,16 @@ export default function OrderDetail() {
   }
   const qrCode = order.qr_code || pay.qr_code
   const bankInfo = order.bank_info || pay.bank_info
-  // 升级单没有新凭据：credentials_status=merged 或 order_kind=upgrade 都按合并展示。
-  const isUpgrade = order.order_kind === 'upgrade' || order.credentials_status === 'merged'
+  // 降级单的 credentials_status 也是 merged，必须先用 order_kind 判定，
+  // 否则 0 元降级会被误显示成「升级补差价」。
+  const kind = order.order_kind === 'downgrade' ? 'downgrade'
+    : order.order_kind === 'upgrade' || order.credentials_status === 'merged' ? 'upgrade'
+      : 'purchase'
+  const isDowngrade = kind === 'downgrade'
+  const isUpgrade = kind === 'upgrade'
   const up = order.upgrade || null
+  const kindLabel = isDowngrade ? '降级预约（下周期生效）'
+    : isUpgrade ? '升级补差价（合并到原套餐）' : '首次购买'
 
   return (
     <div>
@@ -63,19 +60,26 @@ export default function OrderDetail() {
 
       <div className="card">
         <div className="kv"><span>订单号</span><code>{order.order_no}</code></div>
-        <div className="kv"><span>订单类型</span><span>{isUpgrade ? '升级补差价（合并到原套餐）' : '首次购买'}</span></div>
+        <div className="kv"><span>订单类型</span><span>{kindLabel}</span></div>
         <div className="kv"><span>套餐</span><strong>{order.plan}</strong></div>
-        <div className="kv"><span>金额</span><strong>¥{Number(order.amount).toFixed(2)} {order.currency}</strong></div>
+        <div className="kv"><span>金额</span><strong>{money(order.amount)} {order.currency}</strong></div>
         <div className="kv"><span>状态</span><span className={`badge ${order.status === 'paid' ? 'ok' : ''}`}>{STATUS[order.status] || order.status}</span></div>
-        <div className="kv"><span>支付方式</span><span>{order.channel}</span></div>
+        <div className="kv"><span>支付方式</span><span>{order.channel || (isDowngrade ? '无需支付' : '—')}</span></div>
         <div className="kv"><span>下单时间</span><span>{order.created_at}</span></div>
         {order.paid_at && <div className="kv"><span>支付时间</span><span>{order.paid_at}</span></div>}
+      </div>
+
+      <div className="card notice">
+        <p className="muted" style={{ margin: 0 }}>
+          订单只是<strong>购买记录</strong>，不在这里领取 API Key。一个账户只有一个生效套餐、一把 Key；升级、降级都沿用原 Key。
+          领取、查看与轮换请统一到 <Link to="/keys">API Key 页</Link>。
+        </p>
       </div>
 
       {order.status === 'pending' && isUpgrade && (
         <div className="card notice">
           <p className="muted" style={{ margin: 0 }}>
-            这是一笔<strong>升级补差价</strong>订单：支付成功后直接合并到当前套餐，<strong>沿用原 API Key</strong>，不会另发新 Key，也不需要领取新凭据。原有应用配置无需改动。
+            这是一笔<strong>升级补差价</strong>订单：支付成功后直接合并到当前套餐，<strong>沿用原 API Key</strong>，不会另发新 Key。原有应用配置无需改动。
           </p>
         </div>
       )}
@@ -102,7 +106,21 @@ export default function OrderDetail() {
         <div className="card"><button className="secondary danger" onClick={cancel}>取消订单</button></div>
       )}
 
-      {order.status === 'paid' && (isUpgrade ? (
+      {order.status === 'paid' && isDowngrade && (
+        <div className="card">
+          <h2>降级已预约 · 无需支付</h2>
+          <p className="muted">
+            这是一笔 <strong>{money(order.amount)}</strong> 的降级记录：<strong>不收钱、不退款</strong>，当前计费周期继续按原套餐额度使用，周期结束自动切换到低档。
+            <strong>沿用原来的 API Key</strong>，没有生成新 Key；已用点数、账单、计费周期都不清零、不重开。
+          </p>
+          <p className="muted" style={{ fontSize: 12 }}>
+            如需在生效前调整，可到 <Link to="/plans">套餐</Link> 选更高档升级（会覆盖这次预约），或联系运营方撤销。
+          </p>
+          <Link to="/quota" className="btn secondary">查看额度与周期 →</Link>
+        </div>
+      )}
+
+      {order.status === 'paid' && isUpgrade && (
         <div className="card">
           <h2>升级已合并 · 沿用原 API Key</h2>
           <p className="muted">
@@ -121,38 +139,28 @@ export default function OrderDetail() {
           <p className="muted" style={{ fontSize: 12, marginTop: 12 }}>
             新周期从本单支付时刻起算，按日历月推进；周期结束时月点数自动重置为新套餐完整额度，无需任何操作。{up?.note}
           </p>
-          <Link to="/my-plan" className="btn secondary">查看我的套餐与额度 →</Link>
+          <Link to="/quota" className="btn secondary">查看额度与周期 →</Link>
+          <Link to="/keys" className="btn secondary" style={{ marginLeft: 10 }}>API Key →</Link>
         </div>
-      ) : (
+      )}
+
+      {order.status === 'paid' && !isDowngrade && !isUpgrade && (
         <div className="card">
-          <h2>你的 API Key</h2>
-          {credentials && (
-            <div className="credentials">
-              <div className="kv"><span>API Key</span><code>{credentials.api_key_plaintext}</code></div>
-              <p className="muted">{credentials.note}</p>
-              <p className="muted">用量、费用与账单请直接在「用量账单」页查看，使用当前邮箱登录即可。</p>
-            </div>
-          )}
-          {!credentials && order.credentials_status === 'available' && (
-            <>
-              <p className="muted">点击下方按钮领取。明文只显示这一次，请立即保存到安全的地方。</p>
-              <button onClick={take}>领取密钥</button>
-            </>
-          )}
-          {!credentials && order.credentials_status === 'taken' && (
-            <p className="muted">API Key 已被领取过，明文无法再次查看。若遗失，可前往「我的套餐」验证密码后自助轮换；旧 Key 会立即停用。</p>
-          )}
-          {!credentials && order.credentials_status === 'missing' && (
+          <h2>API Key 请到「API Key」页领取</h2>
+          {order.credentials_status === 'taken' ? (
+            <p className="muted">
+              这份一次性明文已被领取过，服务端只保存 Key 摘要，<strong>无法再次查看</strong>。若遗失，请到 <Link to="/keys">API Key 页</Link> 验证登录密码后轮换；旧 Key 会立即停用。
+            </p>
+          ) : order.credentials_status === 'missing' ? (
             <p className="error">凭据尚未生成，请联系运营方在后台为此订单补发密钥。</p>
+          ) : (
+            <p className="muted">
+              购买成功后系统已开通一把 API Key，明文只显示一次。请到 <Link to="/keys">API Key 页</Link> 领取并立即保存；升级、降级都沿用同一把 Key，不会再发新凭据。
+            </p>
           )}
-          {!credentials && (order.credentials_status === undefined || order.credentials_status === '') && (
-            <>
-              <p className="muted">点击下方按钮领取。明文只显示这一次，请立即保存到安全的地方。</p>
-              <button onClick={take}>领取密钥</button>
-            </>
-          )}
+          <Link to="/keys" className="btn">前往 API Key 页 →</Link>
         </div>
-      ))}
+      )}
     </div>
   )
 }

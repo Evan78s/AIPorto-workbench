@@ -19,8 +19,8 @@ import (
 const upgradeAppliedTTL = 40 * 24 * time.Hour
 
 // applyUpgradeSideEffects 在订单开通后执行：
-//  1. 清掉该租户所有 Key 的 gw:auth:v3:* 缓存，让「月上限 JOIN 新套餐」、
-//     「api_keys 三列新值」与「新的计费周期起点」立即生效，不必等 60 秒 TTL；
+//  1. 清掉该租户所有 Key 的 gw:auth:v4:* 缓存，让「四维度额度 JOIN 新套餐」
+//     与「新的计费周期起点」立即生效，不必等 60 秒 TTL；
 //  2. 落 SETNX 幂等标记，避免回调重试重复执行。
 //
 // 顺序上先清缓存再落标记：清缓存失败时不落标记，重试会补做，不会出现

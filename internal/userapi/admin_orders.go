@@ -47,8 +47,9 @@ func (a *API) AdminListOrders(w http.ResponseWriter, r *http.Request) {
 }
 
 // AdminReissueCredentials 管理员补发密钥：针对已支付但凭据丢失/未生成的订单，
-// 重新签发一对 API Key + 控制台令牌并暂存明文，供用户重新领取。
-// 旧 key 不删除（避免破坏用户已有集成），新 key 追加到同一租户。
+// 重新签发一对 API Key + 控制台令牌并暂存明文，供用户在全局「API Key」页领取。
+// 单 Key 口径下先停用该租户所有 active Key，等价于后台代用户做一次轮换；
+// 升级 / 降级单沿用原 Key，直接返回 409，避免补发把套餐变更又拆成多把 Key。
 func (a *API) AdminReissueCredentials(w http.ResponseWriter, r *http.Request) {
 	no := chi.URLParam(r, "id")
 	ctx := r.Context()
@@ -70,10 +71,10 @@ func (a *API) AdminReissueCredentials(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 409, map[string]string{"error": "only paid orders can reissue credentials"})
 		return
 	}
-	// 升级合并单沿用原 Key，补发会凭空多出一把 Key，等于把合并又拆开。
-	// 用户若确实需要新 Key，应走「我的套餐 → 轮换 API Key」自助流程。
-	if orderKind == orderKindUpgrade {
-		writeJSON(w, 409, map[string]string{"error": "升级订单已沿用原 API Key，无需补发；如需换 Key 请让用户在「我的套餐」自助轮换"})
+	// 升级 / 降级合并单沿用原 Key，补发会凭空多出一把 Key，等于把合并又拆开。
+	// 用户若确实需要新 Key，应到「API Key」页自助轮换。
+	if orderKind == orderKindUpgrade || orderKind == orderKindDowngrade {
+		writeJSON(w, 409, map[string]string{"error": "套餐变更订单已沿用原 API Key，无需补发；如需换 Key 请让用户在「API Key」页自助轮换"})
 		return
 	}
 	// 极端情况：订单已支付但从未开通租户，补建一个。
@@ -90,6 +91,14 @@ func (a *API) AdminReissueCredentials(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
+	}
+	// 一个账户只保留一把 Key：补发前先停用该租户所有 active Key，
+	// 等价于后台代用户做一次轮换，避免补发后又多出一把 Key。
+	if _, err := tx.Exec(ctx, `
+		UPDATE api_keys SET status='revoked', revoked_at=now()
+		WHERE tenant_id=$1 AND status='active'`, tenantID); err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
 	}
 	apiKey := "sk-wb-" + randomHex(16)
 	if _, err := tx.Exec(ctx, `
@@ -124,7 +133,7 @@ func (a *API) AdminReissueCredentials(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]string{"status": "reissued", "note": "用户现在可以重新领取密钥"})
+	writeJSON(w, 200, map[string]string{"status": "reissued", "note": "旧 Key 已停用；请通知用户到全局「API Key」页领取新明文"})
 }
 
 // AdminConfirmManual 对公转账后台确认：把 pending 手动订单置为 paid 并开通。

@@ -90,8 +90,8 @@ curl -N ${endpoint} \\
         <>
           <div className="card">
             <h2>① 拿 API Key</h2>
-            <p>注册登录后进入 <Link to="/workbench">模型配置</Link>，创建 Key（明文只显示一次，请立即保存）。或到 <Link to="/orders">我的订单</Link> 详情领取。Key 形如 <code>sk-wb-xxxxxxxx</code>。</p>
-            <p className="muted">还没有套餐？先到 <Link to="/plans">套餐</Link> 购买。</p>
+            <p>注册登录后进入 <Link to="/keys">API Key 页</Link> 领取（或轮换）你的 Key，明文只显示一次，请立即保存。一个账户只有<strong>一把 Key</strong>，升级、降级套餐都沿用同一把，不需要按订单分别领取；订单只是购买记录。Key 形如 <code>sk-wb-xxxxxxxx</code>。</p>
+            <p className="muted">还没有套餐？先到 <Link to="/plans">套餐</Link> 购买；支付成功后系统会自动开通一把 Key。</p>
           </div>
 
           <div className="card">
@@ -167,17 +167,17 @@ curl -N ${endpoint} \\
           <h2>常见问题</h2>
           <div className="faq">
             <h3>提示 401 / invalid session 怎么办？</h3>
-            <p>检查 Key 是否填写正确、是否带了 <code>Bearer </code> 前缀，以及套餐是否过期。Key 明文只显示一次；遗失可到 <Link to="/workbench">模型配置</Link> 验证登录密码后自助创建或轮换，旧 Key 会立即停用。</p>
+            <p>检查 Key 是否填写正确、是否带了 <code>Bearer </code> 前缀，以及套餐是否过期。Key 明文只显示一次；遗失可到 <Link to="/keys">API Key 页</Link> 验证登录密码后自助轮换，旧 Key 会立即停用。</p>
             <h3>提示 no route for model？</h3>
             <p>说明 <code>model</code> 填的模型名未配置。到 <Link to="/models">可用模型</Link> 查看可调用的模型名，或联系运营方添加路由。</p>
             <h3>提示额度不足 / 429？</h3>
-            <p>本月 token 或 RPM/并发额度已用完。到 <Link to="/my-plan">我的套餐</Link> 查看用量，或升级套餐。</p>
+            <p>本月点数、当日点数或 RPM/并发已达上限。四个维度额度都是<strong>账户级</strong>的，所有 Key 共用一份，换 Key 不会增加额度。到 <Link to="/quota">额度用量</Link> 查看实时用量与 429 原因，或到 <Link to="/plans">套餐</Link> 升级。</p>
             <h3>支持流式输出吗？</h3>
             <p>支持。请求体加 <code>"stream": true</code>，全链路 SSE 不缓冲，首字响应更快。</p>
             <h3>提示 502 upstream unavailable？</h3>
             <p>通常<strong>不是</strong>你的 Key 或模型名填错了，而是网关暂时没拿到上游的有效响应（上游不可达、长时间挂起或密钥失效）。网关已自动把非流式请求转成上游流式、再聚合回标准 JSON，所以你<strong>不需要</strong>为了避开超时而改 <code>"stream": true</code>，按上面三步（Base URL + API Key + Model）正常调用即可。若持续 502，请把报错里的模型名与请求时间反馈给运营方核查通道；若返回的是 401，则多为上游密钥失效，需运营方更换。</p>
             <h3>费用怎么计算？</h3>
-            <p>按真实模型与输入/输出 token 计费，从套餐余额中扣减。具体单价由运营方在后台配置。</p>
+            <p>按「点数」计费：点数 =（输入 + 输出 token）× 模型倍率，基准模型 1 token = 10 点，标准换算 1 元 = 100 万点。更贵的模型按倍率多扣点，四个维度额度按账户共用、用满即止；具体倍率由运营方在后台「套餐与价格」配置。</p>
           </div>
         </div>
       )}

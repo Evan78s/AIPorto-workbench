@@ -354,7 +354,7 @@ m = W / 0.8                # 0.8 = 1 元/百万点 × 80%，保证基准模型 m
 **真正会「无限免费用」的只有两种情况**，都与模型价格无关：
 
 - 套餐 `monthly_token_limit = 0` 或租户没有 `active` 订阅 → `COALESCE(p.monthly_token_limit, 0)` = 0，Lua 里 `if monthLimit > 0` 才拦，即**不限制**；
-- `api_keys.daily_token_limit = 0` → 日闸同理不限制。
+- `plans.daily_token_limit = 0` → 日闸同理不限制。额度真源是套餐 `plans`，四个维度全部账户级、所有 Key 共用一份；`api_keys.daily_token_limit` 只是开通时拷贝的快照，**不参与鉴权**，改套餐即生效。
 
 前端表单 `min="1"` 会挡住 0，但直接调 API 或改库可以留 0，上线前请核对。正常注册用户必须有生效套餐才能创建 Key；后台手动建租户会自动建默认套餐（月 100 万点），所以常规路径下都有闸。
 

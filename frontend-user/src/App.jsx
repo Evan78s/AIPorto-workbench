@@ -8,11 +8,11 @@ import Plans from './pages/Plans'
 import Orders from './pages/Orders'
 import OrderDetail from './pages/OrderDetail'
 import Profile from './pages/Profile'
-import MyPlan from './pages/MyPlan'
 import Models from './pages/Models'
 import Workbench from './pages/Workbench'
 import UsageBilling from './pages/UsageBilling'
 import Quota from './pages/Quota'
+import Keys from './pages/Keys'
 import Docs from './pages/Docs'
 
 // 帆船 A：与网关落地页、后台使用同一套 SVG，保证品牌一致。
@@ -57,6 +57,8 @@ function PublicShell({ token }) {
   )
 }
 
+// 主导航固定 5 个入口：一个账户只有一个套餐、一把 Key，页面按「配置 → 套餐 → 额度 → Key → 账单」串起来。
+// 订单、可用模型、文档、个人资料收进右上角用户菜单（二级入口）。
 function Shell({ onLogout }) {
   const [me, setMe] = useState(null)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -82,13 +84,10 @@ function Shell({ onLogout }) {
         </Link>
         <nav>
           <NavLink to="/workbench">模型配置</NavLink>
-          <NavLink to="/models">可用模型</NavLink>
-          <NavLink to="/docs">接入指南</NavLink>
           <NavLink to="/plans">套餐</NavLink>
           <NavLink to="/quota">额度用量</NavLink>
+          <NavLink to="/keys">API Key</NavLink>
           <NavLink to="/usage">用量账单</NavLink>
-          <NavLink to="/my-plan">我的套餐</NavLink>
-          <NavLink to="/orders">我的订单</NavLink>
           <div className="user-menu">
             <button className="user-trigger" onClick={() => setMenuOpen(!menuOpen)} aria-label="用户菜单">
               <span className="avatar">{initial}</span>
@@ -107,11 +106,8 @@ function Shell({ onLogout }) {
                       <div className="dropdown-plan">套餐：{me?.plan || '未购买'}</div>
                     </div>
                   </div>
-                  <Link to="/workbench" onClick={() => setMenuOpen(false)}>模型配置</Link>
                   <Link to="/profile" onClick={() => setMenuOpen(false)}>个人资料</Link>
-                  <Link to="/quota" onClick={() => setMenuOpen(false)}>额度用量</Link>
-                  <Link to="/usage" onClick={() => setMenuOpen(false)}>用量账单</Link>
-                  <Link to="/my-plan" onClick={() => setMenuOpen(false)}>我的套餐</Link>
+                  <Link to="/orders" onClick={() => setMenuOpen(false)}>我的订单</Link>
                   <Link to="/models" onClick={() => setMenuOpen(false)}>可用模型</Link>
                   <Link to="/docs" onClick={() => setMenuOpen(false)}>接入指南</Link>
                   <button className="link-btn" onClick={logout}>退出登录</button>
@@ -142,7 +138,7 @@ function Home() {
       </div>
       <div className="features">
         <div className="feature"><h3>统一接口</h3><p>OpenAI 兼容协议，切换模型无需改代码。</p></div>
-        <div className="feature"><h3>流式优先</h3><p>SSE 全链路不缓冲，首字响应更快。</p></div>
+        <div className="feature"><h3>唯一套餐</h3><p>一个账户一个套餐、一把 Key，升降级都沿用。</p></div>
         <div className="feature"><h3>用量透明</h3><p>实时查看按模型、按天的 token 与费用。</p></div>
       </div>
     </div>
@@ -175,13 +171,15 @@ export default function App() {
       <Route element={token ? <Shell onLogout={logout} /> : <Navigate to="/login" replace />}>
         <Route path="/workbench" element={<Workbench />} />
         <Route path="/plans" element={<Plans />} />
-        <Route path="/models" element={<Models />} />
         <Route path="/quota" element={<Quota />} />
+        <Route path="/keys" element={<Keys />} />
         <Route path="/usage" element={<UsageBilling />} />
-        <Route path="/my-plan" element={<MyPlan />} />
+        <Route path="/models" element={<Models />} />
         <Route path="/profile" element={<Profile />} />
         <Route path="/orders" element={<Orders />} />
         <Route path="/orders/:no" element={<OrderDetail />} />
+        {/* 旧书签兼容：原「我的套餐」已并入额度用量页，套餐信息也在 /plans 与 /quota 展示。 */}
+        <Route path="/my-plan" element={<Navigate to="/quota" replace />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

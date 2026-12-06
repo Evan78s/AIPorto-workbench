@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"aiporto/internal/payment"
+	"aiporto/internal/quota"
 	"aiporto/internal/util"
 	"github.com/go-chi/chi/v5"
 )
@@ -50,9 +51,9 @@ func (a *API) listChannels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"channels": payment.AvailableChannels(a.providers)})
 }
 
-// createOrder 下单：金额一律由服务端按「首次购买全额 / 升级补差价」算，
-// 不接受前端传入，防止 1 分钱买高配套餐。升级单会把计价快照固化进
-// orders.upgrade_meta，支付回调按这份快照开通，不受下单后用量变化影响。
+// createOrder 下单：金额一律由服务端按「首次购买全额 / 升级补差价 / 降级 0 元」算，
+// 不接受前端传入，防止 1 分钱买高配套餐。升级单把计价快照固化进
+// orders.upgrade_meta；降级单不收钱、不走支付渠道，落单即开通。
 func (a *API) createOrder(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		PlanID  string          `json:"plan_id"`
@@ -60,11 +61,6 @@ func (a *API) createOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeJSON(w, 400, map[string]string{"error": "invalid json"})
-		return
-	}
-	provider, err := payment.Get(a.providers, req.Channel)
-	if err != nil {
-		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
 	ctx := r.Context()
@@ -94,9 +90,28 @@ func (a *API) createOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	amount := fmt.Sprintf("%.2f", res.Amount)
 	no := newOrderNo()
 
+	// 降级：不收钱、不创建支付渠道订单，直接落 paid 并预约下周期生效。
+	if res.Kind == orderKindDowngrade {
+		if err := a.createDowngradeOrder(ctx, no, userIDFrom(r), req.PlanID, res); err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 201, map[string]any{
+			"order_no": no, "amount": "0.00", "currency": res.Currency,
+			"order_kind": orderKindDowngrade, "status": "paid",
+			"note": "降级已提交：不收钱、沿用原 API Key，当前计费周期继续用原套餐，周期结束自动生效。",
+		})
+		return
+	}
+
+	provider, err := payment.Get(a.providers, req.Channel)
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	amount := fmt.Sprintf("%.2f", res.Amount)
 	// 对渠道下单失败要留痕为 failed，便于对账；但失败订单不阻塞重试。
 	create, err := provider.CreateOrder(no, amount, res.Subject)
 	if err != nil {
@@ -142,6 +157,45 @@ func (a *API) createOrder(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, out)
 }
 
+// createDowngradeOrder 落一笔 amount=0 的 paid 降级单并立即开通。
+// 降级不涉及支付渠道，也不写 billing_ledger；订单只作为「购买记录」留痕。
+func (a *API) createDowngradeOrder(ctx context.Context, no, userID, planID string, res orderResolution) error {
+	tx, err := a.pg.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var tenantID string
+	if err := tx.QueryRow(ctx, `SELECT id::text FROM tenants WHERE owner_user_id=$1`, userID).Scan(&tenantID); err != nil {
+		return fmt.Errorf("没有生效的租户，无法降级")
+	}
+	currency := res.Currency
+	if currency == "" {
+		currency = "CNY"
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO orders(id, order_no, user_id, tenant_id, plan_id, amount, currency, status,
+		                   payment_channel, external_id, pay_payload, order_kind, paid_at)
+		VALUES($1,$2,$3,$4,$5,0,$6,'paid','manual','','',$7,now())`,
+		util.NewID(), no, userID, tenantID, planID, currency, res.Kind)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	// 提交后再开通：grantOrder 自己开事务，避免嵌套事务。
+	// 若开通事务失败，把已落地的订单标为 failed，避免留下「已支付但未预约」的幽灵单；
+	// 用户刷新报价后可重新提交降级。
+	if _, _, err = a.grantOrder(ctx, no); err != nil {
+		_, _ = a.pg.Exec(ctx, `
+			UPDATE orders SET status='failed', updated_at=now()
+			WHERE order_no=$1 AND granted_key=false`, no)
+		return fmt.Errorf("降级预约未生效，请重试：%w", err)
+	}
+	return nil
+}
+
 func nullableString(s string) any {
 	if strings.TrimSpace(s) == "" {
 		return nil
@@ -162,7 +216,7 @@ type orderView struct {
 	OrderKind  string       `json:"order_kind"`
 	Upgrade    *upgradeMeta `json:"upgrade,omitempty"`
 	// credentials_status: available=可领取 / taken=已领取 / missing=未生成，需运营方补发 /
-	// pending=未支付 / merged=升级单已合并到原 Key，无需领取新凭据
+	// pending=未支付 / merged=升级或降级单已合并到原 Key，无需领取新凭据
 	CredentialsStatus string `json:"credentials_status"`
 }
 
@@ -227,8 +281,8 @@ func (a *API) getOrder(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case v.Status != "paid":
 		v.CredentialsStatus = "pending"
-	case v.OrderKind == orderKindUpgrade:
-		// 升级合并：沿用原 API Key，不发放也不领取新凭据。
+	case v.OrderKind == orderKindUpgrade || v.OrderKind == orderKindDowngrade:
+		// 升级 / 降级合并：沿用原 API Key，不发放也不领取新凭据。
 		v.CredentialsStatus = "merged"
 	case hasPending:
 		v.CredentialsStatus = "available"
@@ -261,10 +315,12 @@ func (a *API) cancelOrder(w http.ResponseWriter, r *http.Request) {
 //
 // 首次购买（purchase）：全额月费，新建租户 / 订阅 / API Key / 控制台令牌，
 // 明文加密暂存一次供用户领取。
-// 升级合并（upgrade）：沿用原 API Key 与原订阅，只把订阅指到新套餐，并把
-// 该租户所有 active Key 的 RPM / 并发 / 日额度三列同步到新套餐值；
-// 不新建 Key、不新建令牌、不写 pending_credentials（订单详情页显示「已沿用原 Key」）。
-// 月额度由 auth.go 实时 JOIN subscriptions→plans，改 plan_id 后自动抬高。
+// 升级合并（upgrade）：沿用原 API Key，只把订阅指到新套餐并重开计费周期；
+// 不新建 Key、不新建令牌、不写 pending_credentials。
+// 降级（downgrade）：不收钱、不重开周期、不清零用量、沿用原 Key；只写
+// subscriptions.pending_plan_id + pending_effective_at，由
+// billing.EffectivePlanIDExpr 在当前周期结束时自动切到低档。
+// 四个维度的额度都由 auth.go 实时 JOIN plans，api_keys 的三列快照不参与鉴权。
 func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleToken string, err error) {
 	tx, err := a.pg.Begin(ctx)
 	if err != nil {
@@ -314,6 +370,10 @@ func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleTo
 		if tenantID == "" {
 			return "", "", fmt.Errorf("upgrade order missing tenant_id: %s", orderNo)
 		}
+	} else if orderKind == orderKindDowngrade {
+		if tenantID == "" {
+			return "", "", fmt.Errorf("downgrade order missing tenant_id: %s", orderNo)
+		}
 	} else if tenantID == "" {
 		tenantID = util.NewID()
 		if _, err := tx.Exec(ctx, `
@@ -329,32 +389,45 @@ func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleTo
 		tenantID = realID
 	}
 
-	// 订阅：一个租户一条，改 plan_id 即抬高月额度（auth.go 实时 JOIN）。
-	// period_start 以支付开通时刻为准：新购开启首个计费周期，升级则重开一个
-	// 完整周期。quota.CreditPeriod 按此锚点派生月计数器 key，换 key 即用量归零、
-	// 给完整新套餐额度；存量订阅未被本次下单触及，period_start 仍为 NULL。
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO subscriptions(id, tenant_id, plan_id, status, period_start)
-		VALUES($1,$2,$3,'active',now())
-		ON CONFLICT (tenant_id) DO UPDATE SET plan_id=EXCLUDED.plan_id,
-		    status='active', period_start=now(), updated_at=now()`, util.NewID(), tenantID, planID); err != nil {
-		return "", "", err
+	// 订阅：一个租户一条。新购 / 升级清空预约降级并 period_start=now() 重开
+	// 一个完整计费周期；降级不动 plan_id、不动 period_start，只写预约字段，
+	// 由 billing.EffectivePlanIDExpr 在当前周期结束时自动切到低档。
+	// 存量订阅未被新购/升级订单触及，period_start 仍为 NULL（绝不回填）。
+	if orderKind == orderKindDowngrade {
+		anchor, _ := a.subscriptionPeriodStart(ctx, tenantID)
+		_, _, periodEnd := quota.CreditPeriod(tenantID, anchor, time.Now())
+		if _, err := tx.Exec(ctx, `
+			UPDATE subscriptions
+			   SET pending_plan_id=$2, pending_effective_at=$3, updated_at=now()
+			 WHERE tenant_id=$1 AND status='active'`, tenantID, planID, periodEnd); err != nil {
+			return "", "", err
+		}
+	} else {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO subscriptions(id, tenant_id, plan_id, status, period_start)
+			VALUES($1,$2,$3,'active',now())
+			ON CONFLICT (tenant_id) DO UPDATE SET plan_id=EXCLUDED.plan_id,
+			    status='active', period_start=now(),
+			    pending_plan_id=NULL, pending_effective_at=NULL, updated_at=now()`,
+			util.NewID(), tenantID, planID); err != nil {
+			return "", "", err
+		}
 	}
 
 	description := "套餐开通"
 	if orderKind == orderKindUpgrade {
-		// 升级：同步原 Key 的三个快照列。月额度靠 plan_id JOIN 自动生效，
-		// 但这三列是 api_keys 上的开通快照，不更新就仍卡在旧套餐。
+		// 四个维度的额度全部由 auth.go 实时 JOIN plans 读取，api_keys 上的
+		// 三列只是开通快照、不再参与鉴权，因此升级无需回写它们。
+		description = "套餐升级补差价"
 		if _, err := tx.Exec(ctx, `
-			UPDATE api_keys SET rpm_limit=p.rpm_limit,
-			                   concurrency_limit=p.concurrency_limit,
-			                   daily_token_limit=p.daily_token_limit
-			FROM plans p
-			WHERE api_keys.tenant_id=$1 AND api_keys.status='active' AND p.id=$2`,
-			tenantID, planID); err != nil {
+			UPDATE orders SET tenant_id=$2, granted_key=true,
+			    pending_credentials=NULL, credentials_taken_at=NULL, updated_at=now()
+			WHERE order_no=$1`, orderNo, tenantID); err != nil {
 			return "", "", err
 		}
-		description = "套餐升级补差价"
+	} else if orderKind == orderKindDowngrade {
+		// 降级同样沿用原 Key、不发新凭据；订单直接标记已开通。
+		description = "套餐降级（下周期生效）"
 		if _, err := tx.Exec(ctx, `
 			UPDATE orders SET tenant_id=$2, granted_key=true,
 			    pending_credentials=NULL, credentials_taken_at=NULL, updated_at=now()
@@ -389,12 +462,15 @@ func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleTo
 		}
 	}
 
-	// 流水：reference_id 用订单号，天然幂等。升级单 amount 已是补差价。
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO billing_ledger(tenant_id, entry_type, amount, reference_id, description, created_by)
-		VALUES($1,'recharge',(SELECT amount FROM orders WHERE order_no=$2),$2,$3,'user-portal')
-		ON CONFLICT (reference_id) DO NOTHING`, tenantID, orderNo, description); err != nil {
-		return "", "", err
+	// 流水：reference_id 用订单号，天然幂等。升级单 amount 已是补差价；
+	// 降级单 amount=0，不写无意义的 0 元流水。
+	if orderKind != orderKindDowngrade {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO billing_ledger(tenant_id, entry_type, amount, reference_id, description, created_by)
+			VALUES($1,'recharge',(SELECT amount FROM orders WHERE order_no=$2),$2,$3,'user-portal')
+			ON CONFLICT (reference_id) DO NOTHING`, tenantID, orderNo, description); err != nil {
+			return "", "", err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return "", "", err

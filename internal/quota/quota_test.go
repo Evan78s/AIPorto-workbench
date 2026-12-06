@@ -124,3 +124,42 @@ func TestCreditLuaHasMonthlyHardGate(t *testing.T) {
 			creditDayKeyPrefix, creditMonthKeyPrefix)
 	}
 }
+
+// 额度归属：四个维度都按租户分区，不再按 Key 拆成 N 份。
+// 前缀换成带 2 的命名空间，避免切换瞬间与旧的按 Key 计数器混读。
+func TestCountersAreTenantScoped(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	at := time.Date(2026, 12, 5, 13, 49, 9, 0, loc)
+	if got, want := CreditDayKey("tenant-9", at), "gw:cr:day2:tenant-9:20261205"; got != want {
+		t.Errorf("CreditDayKey = %q, want %q", got, want)
+	}
+	if got, want := RPMKey("tenant-9"), "gw:rpm2:tenant-9"; got != want {
+		t.Errorf("RPMKey = %q, want %q", got, want)
+	}
+	if got, want := ConcKey("tenant-9"), "gw:conc2:tenant-9"; got != want {
+		t.Errorf("ConcKey = %q, want %q", got, want)
+	}
+	for name, prefix := range map[string]string{
+		"day": CreditDayKeyPrefix, "rpm": RPMKeyPrefix, "conc": ConcKeyPrefix,
+	} {
+		if prefix == "gw:cr:day:" || prefix == "gw:rpm:" || prefix == "gw:conc:" {
+			t.Errorf("%s counter still uses the legacy per-key namespace %q", name, prefix)
+		}
+	}
+	// Acquire / Settle 必须传 TenantID，不能再用 KeyID 分区。
+	b, err := os.ReadFile("quota.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	for _, s := range []string{"RPMKey(id.TenantID)", "ConcKey(id.TenantID)", "CreditDayKey(id.TenantID, now)"} {
+		if !strings.Contains(src, s) {
+			t.Errorf("Acquire/Settle must use %s", s)
+		}
+	}
+	for _, s := range []string{"RPMKey(id.KeyID)", "ConcKey(id.KeyID)", "CreditDayKey(id.KeyID"} {
+		if strings.Contains(src, s) {
+			t.Errorf("Acquire/Settle still partitions by key: %s", s)
+		}
+	}
+}

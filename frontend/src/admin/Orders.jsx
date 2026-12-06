@@ -4,6 +4,7 @@ import { useFetch } from '../components/useFetch'
 
 const CHANNEL_LABELS = { alipay: '支付宝', wechat: '微信支付', manual: '对公转账' }
 const STATUS_LABELS = { pending: '待支付', paid: '已支付', cancelled: '已取消', refunded: '已退款' }
+const KIND_LABELS = { purchase: '首次购买', upgrade: '升级补差价', downgrade: '降级' }
 
 export default function Orders() {
   const orders = useFetch(() => adminAPI.get('/admin/user-orders'), [])
@@ -21,11 +22,11 @@ export default function Orders() {
   }
 
   async function reissue(no) {
-    if (!window.confirm(`为订单 ${no} 补发新的 API Key 和控制台令牌？\n\n用户此前的密钥若遗失，补发后会生成一对全新的凭据供用户重新领取。旧密钥仍然有效，可在「租户与 key」页停用它。`)) return
+    if (!window.confirm(`为订单 ${no} 补发新的 API Key？\n\n这会立即停用该用户当前生效的 Key，并生成一份新明文供用户到全局「API Key」页领取。请确认用户已准备好更新所有应用配置。`)) return
     setMsg(''); setOkMsg('')
     try {
       await adminAPI.post(`/admin/user-orders/${encodeURIComponent(no)}/reissue`)
-      setOkMsg(`订单 ${no} 已补发密钥，通知用户重新登录订单详情页领取`)
+      setOkMsg(`订单 ${no} 已补发密钥，通知用户到全局「API Key」页领取`)
     } catch (err) { setMsg(err.message || String(err)) }
   }
 
@@ -45,7 +46,10 @@ export default function Orders() {
               <tr key={o.order_no}>
                 <td><code>{o.order_no}</code></td>
                 <td>{o.email}</td>
-                <td>{o.plan}</td>
+                <td>
+                  {o.plan}
+                  <div className="muted">{KIND_LABELS[o.order_kind] || o.order_kind || '首次购买'}</div>
+                </td>
                 <td>{o.amount} {o.currency}</td>
                 <td>{CHANNEL_LABELS[o.channel] || o.channel}</td>
                 <td><span className={'badge ' + (o.status === 'paid' ? 'active' : '')}>{STATUS_LABELS[o.status] || o.status}</span></td>
@@ -55,7 +59,7 @@ export default function Orders() {
                   {o.channel === 'manual' && o.status === 'pending' && (
                     <button onClick={() => confirm(o.order_no)}>确认到账并开通</button>
                   )}
-                  {o.status === 'paid' && (
+                  {o.status === 'paid' && o.order_kind !== 'upgrade' && o.order_kind !== 'downgrade' && (
                     <button className="secondary" onClick={() => reissue(o.order_no)}>补发密钥</button>
                   )}
                 </td>
@@ -69,10 +73,11 @@ export default function Orders() {
       <div className="card">
         <h2>怎么开通订单？</h2>
         <ul className="muted">
-          <li><strong>支付宝 / 微信支付：</strong>支付回调验签通过后系统自动开通租户、订阅、API Key 和控制台令牌，无需人工操作。若订单一直「待支付」，检查回调地址与商户平台配置。</li>
-          <li><strong>对公转账：</strong>用户下单后订单为「待支付」，你确认款项到账后点本页的「确认到账并开通」，系统立即开通并把明文凭据交给用户领取。</li>
-          <li><strong>用户反馈"领取密钥"报错（已领取/未生成）：</strong>明文只显示一次，领取过一次后无法再次查看。若用户遗失，点该订单的「补发密钥」生成一对全新的 API Key 和控制台令牌，用户重新登录订单详情页即可领取。旧密钥仍有效，可在「租户与 key」页停用以避免混淆。</li>
-          <li><strong>手工给已有客户充值/改额度：</strong>到「账本流水」页操作；「租户与 key」页可调整额度。</li>
+          <li><strong>支付宝 / 微信支付：</strong>支付回调验签通过后系统自动开通唯一订阅与一把 API Key；明文由用户在全局「API Key」页一次性领取。若订单一直「待支付」，检查回调地址与商户平台配置。</li>
+          <li><strong>对公转账：</strong>用户下单后订单为「待支付」，你确认款项到账后点本页的「确认到账并开通」，系统立即开通并把明文凭据交给用户在全局「API Key」页领取。</li>
+          <li><strong>升级 / 降级：</strong>套餐变更单沿用原 Key，本页不显示「补发密钥」；用户要换 Key 请在全局「API Key」页自助轮换。降级 0 元、下个计费周期生效，订单只作记录。</li>
+          <li><strong>用户反馈"领取密钥"报错（已领取/未生成）：</strong>明文只显示一次，领取过一次后无法再次查看。对首次购买单可点「补发密钥」：系统会先停用旧 Key，再生成一份新明文供用户到全局「API Key」页领取；旧 Key 立即失效，请提醒用户更新所有应用配置。用户也可自行在该页验证密码轮换。</li>
+          <li><strong>手工给已有客户充值/改额度：</strong>到「账本流水」页操作；四个维度额度由套餐统一下发，不再逐把 Key 设置。</li>
         </ul>
       </div>
     </>

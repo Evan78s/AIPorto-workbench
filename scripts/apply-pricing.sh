@@ -169,9 +169,9 @@ FROM plans
 WHERE monthly_token_limit <= 0 OR daily_token_limit <= 0
 ORDER BY code;
 
-\echo '--- ④ 存量 Key 日点数仍是旧口径（应为空；非空说明倍率 ×10 后日硬闸会提前 429）---'
-\echo '    api_keys.daily_token_limit 是开通时从 plans 拷贝的快照，改套餐不会自动回写存量 Key。'
-\echo '    若下面有行，需按新口径把这些 Key 的日额度 ×10 后手工 UPDATE，或让客户重新开通。'
+\echo '--- ④ api_keys 日点数快照（仅提示：新口径下三列不参与鉴权，无需修复）---'
+\echo '    api_keys.daily_token_limit 是开通时拷贝的快照；四个维度额度由 auth.go 实时 JOIN plans 读取，'
+\echo '    计数器按 tenantID 分区，改套餐即生效。下面有差异也不影响硬闸，不要手工 UPDATE 这三列。'
 SELECT k.id, k.name, k.daily_token_limit AS key_daily, p.daily_token_limit AS plan_daily
 FROM api_keys k
 JOIN subscriptions s ON s.tenant_id = k.tenant_id
@@ -180,8 +180,9 @@ WHERE k.status = 'active' AND p.code IN ('starter', 'standard', 'pro')
   AND k.daily_token_limit < p.daily_token_limit
 ORDER BY k.tenant_id;
 
-\echo '--- ⑤ 存量升级合并待修复（应为空；非空请跑 bash scripts/fix-upgrade-merge.sh）---'
+\echo '--- ⑤ 存量套餐 / 多 Key 待合并（应为空；非空请跑 bash scripts/fix-upgrade-merge.sh）---'
 \echo '    订阅档位低于「已付最高档」= 重复购买后没合并；多把 active Key = 旧逻辑重复发 Key。'
+\echo '    新口径是一个账户一个套餐 + 一把 Key，合并脚本默认只保留最早一把 active Key、停用其余。'
 WITH target AS (
     SELECT DISTINCT ON (o.tenant_id)
            o.tenant_id, p.id AS plan_id, p.price_per_month, p.monthly_token_limit

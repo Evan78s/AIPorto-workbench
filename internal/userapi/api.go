@@ -62,6 +62,8 @@ func (a *API) Mount(r chi.Router) {
 			r.Get("/usage.csv", a.userUsageCSV)
 			r.Get("/models", a.listModels)
 			r.Get("/keys", a.keyInfo)
+			r.Get("/keys/claimable", a.claimableCredentials)
+			r.Post("/keys/claim", a.claimKey)
 			r.Post("/keys", a.createKey)
 			r.Post("/keys/rotate", a.rotateKey)
 			r.Post("/orders", a.createOrder)

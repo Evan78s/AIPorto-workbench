@@ -26,20 +26,23 @@ import (
 	"math"
 	"time"
 
+	"aiporto/internal/billing"
 	"aiporto/internal/quota"
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
 )
 
 const (
-	orderKindPurchase = "purchase"
-	orderKindUpgrade  = "upgrade"
+	orderKindPurchase  = "purchase"
+	orderKindUpgrade   = "upgrade"
+	orderKindDowngrade = "downgrade"
 )
 
 var (
 	ErrUpgradeNotHigher = errors.New("目标套餐必须高于当前套餐")
 	ErrUpgradeBadLimits = errors.New("套餐月额度非法")
 	ErrUpgradeCurrency  = errors.New("新旧套餐币种不一致")
+	ErrSamePlan         = errors.New("当前已是该档套餐")
 )
 
 // planQuote 是升级计价与开通所需的套餐字段快照。
@@ -214,7 +217,9 @@ func (a *API) loadPlanQuote(ctx context.Context, planID string) (planQuote, erro
 	return p, err
 }
 
-// activePlanQuote 返回租户当前生效中的套餐；无订阅返回 hasActive=false。
+// activePlanQuote 返回租户「当前生效」中的套餐；无订阅返回 hasActive=false。
+// 用 billing.EffectivePlanIDExpr：降级预约到期后自动按低档报价，
+// 否则用户会看到旧高档价格却已被硬闸按低档拦。
 func (a *API) activePlanQuote(ctx context.Context, tenantID string) (planQuote, bool, error) {
 	if tenantID == "" {
 		return planQuote{}, false, nil
@@ -224,7 +229,7 @@ func (a *API) activePlanQuote(ctx context.Context, tenantID string) (planQuote, 
 		SELECT p.id::text, p.code, p.name, p.price_per_month::float8,
 		       p.monthly_token_limit::bigint, p.rpm_limit, p.concurrency_limit,
 		       p.daily_token_limit::bigint, btrim(p.currency)
-		FROM subscriptions s JOIN plans p ON p.id = s.plan_id
+		FROM subscriptions s JOIN plans p ON p.id = `+billing.EffectivePlanIDExpr+`
 		WHERE s.tenant_id=$1 AND s.status='active'
 		LIMIT 1`, tenantID).Scan(
 		&p.ID, &p.Code, &p.Name, &p.Price, &p.Monthly,

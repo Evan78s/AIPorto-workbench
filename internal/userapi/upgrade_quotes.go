@@ -1,6 +1,6 @@
 package userapi
 
-// 下单判定与升级报价：把「首次购买 / 升级合并」的识别、补差价计算、
+// 下单判定与套餐报价：把「首次购买 / 升级补差价 / 降级」的识别、补差价计算、
 // 并发单检查集中到一处，createOrder 与前端报价预览接口共用同一套口径。
 
 import (
@@ -15,7 +15,7 @@ import (
 
 // orderResolution 是一次下单（或报价）的完整判定结果。
 type orderResolution struct {
-	Kind       string       // purchase / upgrade
+	Kind       string       // purchase / upgrade / downgrade
 	Amount     float64      // 本次实收金额（元，精确到分）
 	Currency   string       // CNY 等
 	Subject    string       // 支付渠道商品名
@@ -25,10 +25,13 @@ type orderResolution struct {
 	UsedSource string
 }
 
-// resolveOrder 判定对目标套餐 to 应走首次购买还是升级合并，并算出实收金额。
+// resolveOrder 判定对目标套餐 to 应走首次购买 / 升级合并 / 降级，并算出实收金额。
 // 首次购买：全额月费、发新 Key。
 // 升级合并：新套餐全价 − 旧套餐剩余价值抵扣，沿用原 Key；金额在下单时按
-// 当时的已用点数固化，支付后从该时刻起算一个完整计费周期。
+//
+//	当时的已用点数固化，支付后从该时刻起算一个完整计费周期。
+//
+// 降级：不收钱、不退款、不重开周期，当前周期结束自动切到低档，沿用原 Key。
 func (a *API) resolveOrder(ctx context.Context, userID string, to planQuote, now time.Time) (orderResolution, error) {
 	res := orderResolution{Currency: to.Currency, Subject: "Aiporto 智港 · " + to.Name}
 	if res.Currency == "" {
@@ -47,10 +50,25 @@ func (a *API) resolveOrder(ctx context.Context, userID string, to planQuote, now
 		return res, nil
 	}
 
-	res.Kind = orderKindUpgrade
 	res.HasActive = true
 	res.From = from
-	res.Subject = fmt.Sprintf("Aiporto 智港 · 升级补差价 · %s → %s", from.Name, to.Name)
+	if from.Currency != "" && to.Currency != "" && from.Currency != to.Currency {
+		return res, fmt.Errorf("%w：%s → %s", ErrUpgradeCurrency, from.Currency, to.Currency)
+	}
+
+	switch {
+	case to.Price < from.Price:
+		// 降级：金额 0，无 upgrade_meta，支付环节整体跳过。
+		res.Kind = orderKindDowngrade
+		res.Amount = 0
+		res.Subject = fmt.Sprintf("Aiporto 智港 · 降级 · %s → %s", from.Name, to.Name)
+		return res, nil
+	case to.Price == from.Price:
+		return res, fmt.Errorf("%w：%s", ErrSamePlan, to.Name)
+	default:
+		res.Kind = orderKindUpgrade
+		res.Subject = fmt.Sprintf("Aiporto 智港 · 升级补差价 · %s → %s", from.Name, to.Name)
+	}
 
 	used, source := a.monthUsedCredits(ctx, tenantID, now)
 	res.UsedSource = source
@@ -79,7 +97,8 @@ func (a *API) pendingOrderExists(ctx context.Context, userID string) (bool, erro
 }
 
 // upgradeQuotes 给「选择套餐」页一次性返回所有可售套餐的实付报价。
-// 已登录且有生效订阅时，高于当前档的套餐显示补差价，同档/低档标为不可升级。
+// 已登录且有生效订阅时，高于当前档显示补差价、低于当前档显示降级（下周期生效、0 元），
+// 同档 / 币种不一致标为不可切换。首次购买显示全额月费。
 func (a *API) upgradeQuotes(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := time.Now()
@@ -109,6 +128,12 @@ func (a *API) upgradeQuotes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 当前订阅的计费周期（切换前的周期）：存量订阅为自然月，新购/升级过的
+	// 订阅按 period_start 锚点推进。降级就在这个周期结束时生效。
+	tenantID := a.tenantIDForUser(ctx, userID)
+	anchor, _ := a.subscriptionPeriodStart(ctx, tenantID)
+	_, periodStart, periodEnd := quota.CreditPeriod(tenantID, anchor, now)
+
 	out := []map[string]any{}
 	for _, p := range plans {
 		q := map[string]any{
@@ -118,7 +143,7 @@ func (a *API) upgradeQuotes(w http.ResponseWriter, r *http.Request) {
 		}
 		res, err := a.resolveOrder(ctx, userID, p, now)
 		if err != nil {
-			// 同档 / 降级 / 币种不一致：标为不可升级，不阻断整页。
+			// 同档 / 币种不一致 / 计价异常：标为不可切换，不阻断整页。
 			q["order_kind"] = "unavailable"
 			q["reason"] = upgradeReason(err)
 			q["amount"] = 0
@@ -133,8 +158,11 @@ func (a *API) upgradeQuotes(w http.ResponseWriter, r *http.Request) {
 				"id": res.From.ID, "code": res.From.Code, "name": res.From.Name,
 				"price": res.From.Price, "monthly_limit": res.From.Monthly,
 			}
-			q["used_credits"] = res.Meta.UsedCredits
 			q["used_source"] = res.UsedSource
+			// 降级没有 upgrade_meta，不能解引用。
+			if res.Meta != nil {
+				q["used_credits"] = res.Meta.UsedCredits
+			}
 		}
 		if res.Meta != nil {
 			m := res.Meta
@@ -152,14 +180,17 @@ func (a *API) upgradeQuotes(w http.ResponseWriter, r *http.Request) {
 				"note":               "沿用原 API Key；旧套餐剩余价值抵扣后按新套餐全价补差，支付成功后从该时刻起算完整一个月、月用量清零并给完整新套餐额度",
 			}
 		}
+		if res.Kind == orderKindDowngrade {
+			q["downgrade"] = map[string]any{
+				"effective_at": periodEnd.Format(time.RFC3339),
+				"to_name":      p.Name,
+				"to_price":     roundMoney(p.Price),
+				"note":         "不收钱、不退款；当前计费周期继续用原套餐，周期结束自动切到低档。沿用原 API Key，月用量不清零。",
+			}
+		}
 		out = append(out, q)
 	}
 
-	// 当前订阅的计费周期（升级前的周期）：存量订阅为自然月，新购/升级过的
-	// 订阅按 period_start 锚点推进。升级后的新周期起点无法预知，以支付时刻为准。
-	tenantID := a.tenantIDForUser(ctx, userID)
-	anchor, _ := a.subscriptionPeriodStart(ctx, tenantID)
-	_, periodStart, periodEnd := quota.CreditPeriod(tenantID, anchor, now)
 	writeJSON(w, 200, map[string]any{
 		"quotes":               out,
 		"billing_period_start": periodStart.Format(time.RFC3339),
@@ -171,14 +202,16 @@ func (a *API) upgradeQuotes(w http.ResponseWriter, r *http.Request) {
 
 func upgradeReason(err error) string {
 	switch {
+	case errors.Is(err, ErrSamePlan):
+		return "当前已是该档套餐"
 	case errors.Is(err, ErrUpgradeNotHigher):
-		return "当前已是该档或更高档套餐，只能升级到更高档"
+		return "套餐档位配置异常，请联系运营方"
 	case errors.Is(err, ErrUpgradeBadLimits):
 		return "套餐额度配置异常，请联系运营方"
 	case errors.Is(err, ErrUpgradeCurrency):
-		return "新旧套餐币种不一致，无法升级"
+		return "新旧套餐币种不一致，无法切换"
 	default:
-		return "暂不可升级：" + err.Error()
+		return "暂不可切换：" + err.Error()
 	}
 }
 
@@ -187,6 +220,7 @@ func orderResolutionError(err error) (int, string) {
 	switch {
 	case errors.Is(err, ErrUpgradeNotHigher),
 		errors.Is(err, ErrUpgradeBadLimits),
+		errors.Is(err, ErrSamePlan),
 		errors.Is(err, ErrUpgradeCurrency):
 		return 400, upgradeReason(err)
 	default:

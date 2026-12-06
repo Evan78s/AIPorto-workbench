@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"aiporto/internal/billing"
 	"aiporto/internal/config"
 	"aiporto/internal/quota"
 	"github.com/jackc/pgx/v5"
@@ -16,9 +17,9 @@ import (
 // userLimits 是 www 用户中心「额度与用量」的唯一数据源。
 //
 // 设计要点：
-//  1. 网关真正的硬闸在 Redis（quota.Acquire），日点数按「每把 Key」独立计数，
-//     月点数按「租户」计数。只查 usage_logs 会漏掉预扣中的请求，也无法解释 429，
-//     因此本接口直接读同一批 gw:cr:* / gw:rpm:* / gw:conc:* 键。
+//  1. 网关真正的硬闸在 Redis（quota.Acquire），四个维度都按「租户」计数，
+//     套餐 plans 是唯一的额度数值真源。只查 usage_logs 会漏掉预扣中的请求，
+//     也无法解释 429，因此本接口直接读同一批 gw:cr:* / gw:rpm2:* / gw:conc2:* 键。
 //  2. Redis 不可用时自动降级到 usage_logs（账单口径），页面仍可用，并标明口径差异。
 //  3. 所有查询都用登录会话推导的 tenant_id，不接受前端传参。
 const userLimitsPlanSQL = `
@@ -28,16 +29,26 @@ const userLimitsPlanSQL = `
 	       COALESCE(p.price_per_month,0)::float8, COALESCE(p.currency,'CNY'),
 	       COALESCE(s.status,'none')
 	FROM subscriptions s
-	LEFT JOIN plans p ON p.id = s.plan_id
+	LEFT JOIN plans p ON p.id = ` + billing.EffectivePlanIDExpr + `
 	WHERE s.tenant_id = $1 AND s.status = 'active'
 	LIMIT 1`
 
 // $2=本计费周期起点，$3=今日零点，都用 Go 按网关本地时区算好再传入，
 // 保证账单聚合与 Redis 的日期分区（YYYYMM / YYYYMMDD）落在同一天、同一月。
+// 额度数值来自 plans（套餐是唯一真源），api_keys 只提供 Key 状态与账单聚合；
+// 与 auth.go 鉴权读同一份数据，避免「页面显示还有额度、实际已 429」。
+// 收敛成单把 Key 后正常只有一行，LIMIT 20 只保留历史兼容。
 const userLimitsKeysSQL = `
+	WITH plan_limits AS (
+		SELECT p.rpm_limit, p.concurrency_limit, p.daily_token_limit
+		FROM subscriptions s JOIN plans p ON p.id = ` + billing.EffectivePlanIDExpr + `
+		WHERE s.tenant_id = $1 AND s.status = 'active'
+		LIMIT 1
+	)
 	SELECT k.id::text, k.key_prefix, k.status, k.created_at::text,
-	       COALESCE(k.rpm_limit,0)::bigint, COALESCE(k.concurrency_limit,0)::bigint,
-	       COALESCE(k.daily_token_limit,0)::bigint,
+	       COALESCE((SELECT rpm_limit FROM plan_limits), 0)::bigint,
+	       COALESCE((SELECT concurrency_limit FROM plan_limits), 0)::bigint,
+	       COALESCE((SELECT daily_token_limit FROM plan_limits), 0)::bigint,
 	       COALESCE(SUM(u.credits) FILTER (WHERE u.created_at >= $2), 0)::float8 AS month_credits,
 	       COALESCE(SUM(u.credits) FILTER (WHERE u.created_at >= $3), 0)::float8 AS today_credits,
 	       COALESCE(SUM(u.prompt_tokens + u.completion_tokens) FILTER (WHERE u.created_at >= $3), 0)::float8 AS today_tokens,
@@ -46,8 +57,7 @@ const userLimitsKeysSQL = `
 	FROM api_keys k
 	LEFT JOIN usage_logs u ON u.api_key_id = k.id
 	WHERE k.tenant_id = $1
-	GROUP BY k.id, k.key_prefix, k.status, k.created_at,
-	         k.rpm_limit, k.concurrency_limit, k.daily_token_limit
+	GROUP BY k.id, k.key_prefix, k.status, k.created_at
 	ORDER BY k.created_at DESC
 	LIMIT 20`
 
@@ -101,8 +111,8 @@ type userLimitsDaily struct {
 	Note                string  `json:"note"`
 }
 
-// RPM / 并发与日点数一样是「按每把 Key 独立」的硬闸：Used 是各 Key 当前合计瞬时值，
-// Limit 是单把 Key 的上限，两者不能直接相除画进度条，故用 PerKey + LimitNote 标注。
+// RPM / 并发是账户级瞬时值：同一账户所有 Key 共用一个上限与一个计数器，
+// Used 是当前瞬时的账户合计，LimitNote 说明口径。
 type userLimitsInstant struct {
 	Limit     float64 `json:"limit"`
 	Used      float64 `json:"used"`
@@ -158,42 +168,29 @@ type userLimitsResponse struct {
 }
 
 // diagnoseUserLimits 把「此刻为什么会 429」直接列出来。
-// 用户遇到的最常见情况是日额度用尽，但它按每把 Key 独立计数，
-// 只看月度总览完全看不出来，所以必须逐把 Key 检查。
+// 四个维度都是账户级计数器，直接看账户汇总即可，不必逐把 Key 检查。
 func diagnoseUserLimits(r userLimitsResponse) []string {
 	out := []string{}
 	if r.Monthly.Exhausted {
 		out = append(out, "本计费周期点数已用尽：所有请求会返回 429，周期结束自动重置；想立刻继续用请升级套餐。")
 	}
 	if r.Daily.ExhaustedKeys > 0 {
-		out = append(out, fmt.Sprintf("有 %d 把 API Key 的当日点数已用尽：用这些 Key 的请求会返回 429，每日零点自动恢复，换一把还有额度的 Key 也可继续调用。", r.Daily.ExhaustedKeys))
+		out = append(out, "账户当日点数已用尽：所有 API Key 的请求都会返回 429，每日零点自动恢复；想立刻继续用请升级套餐。")
 	}
 	// 进度条没满却照样 429：Lua 的放行条件是「已用 + 本次请求预扣 <= 上限」，
 	// 不是「已用 < 上限」。剩余点数不够一次预扣时，页面看着还有额度，请求
 	// 却在入口被拒。这是最常见的工单来源，必须单独诊断出来。
 	if r.Daily.BlockedKeys > 0 {
 		out = append(out, fmt.Sprintf(
-			"有 %d 把 API Key 当日剩余点数已不足以完成一次请求（最少仅剩 %.0f 点）：网关放行条件是「已用 + 本次预扣 ≤ 上限」，预扣按（输入 token 估算 + 最多 %d 输出 token）× 当前扣点倍率 %.4f 估算，仅输出部分就需约 %.0f 点（最乐观也要 %.0f 点），输入还会叠加。所以进度条即使没到 100%% 也会返回 429 daily_credits。若该倍率明显高于 1（例如 8 或更高），说明有模型按真实上游模型名没匹配到价格行、走了兜底倍率，可用 `bash scripts/apply-pricing.sh --verify` 查看「未配价格的启用路由」。可等每日零点重置、换一把还有额度的 Key，或调高该 Key 的单日点数额度。",
-			r.Daily.BlockedKeys, r.Daily.MinRemaining, quota.PreEstimateOutputCap,
+			"账户当日剩余点数（%.0f 点）已不足以完成一次请求：网关放行条件是「已用 + 本次预扣 ≤ 上限」，预扣按（输入 token 估算 + 最多 %d 输出 token）× 当前扣点倍率 %.4f 估算，仅输出部分就需约 %.0f 点（最乐观也要 %.0f 点），输入还会叠加。所以进度条即使没到 100%% 也会返回 429 daily_credits。若该倍率明显高于 1（例如 8 或更高），说明有模型按真实上游模型名没匹配到价格行、走了兜底倍率，可用 `bash scripts/apply-pricing.sh --verify` 查看「未配价格的启用路由」。可等每日零点重置，或升级套餐提高账户额度。",
+			r.Daily.MinRemaining, quota.PreEstimateOutputCap,
 			r.Daily.EffectiveMultiplier, r.Daily.PreholdTypical, r.Daily.PreholdMin))
 	}
-	rpmBlocked, concBlocked := false, false
-	for _, k := range r.Keys {
-		if k.Status != "active" {
-			continue
-		}
-		if k.RPMLimit > 0 && k.RPMUsed >= k.RPMLimit {
-			rpmBlocked = true
-		}
-		if k.ConcurrencyLimit > 0 && k.ConcurrencyUsed >= k.ConcurrencyLimit {
-			concBlocked = true
-		}
+	if r.RPM.Limit > 0 && r.RPM.Used >= r.RPM.Limit {
+		out = append(out, "账户每分钟请求数（RPM）已达上限：60 秒滚动窗口后自动恢复，稍后重试即可。")
 	}
-	if rpmBlocked {
-		out = append(out, "有 Key 的每分钟请求数（RPM）已达上限：60 秒滚动窗口后自动恢复，稍后重试即可。")
-	}
-	if concBlocked {
-		out = append(out, "有 Key 的并发数已达上限：等正在处理的请求结束后自动恢复。")
+	if r.Concurrency.Limit > 0 && r.Concurrency.Used >= r.Concurrency.Limit {
+		out = append(out, "账户并发数已达上限：等正在处理的请求结束后自动恢复。")
 	}
 	return out
 }
@@ -237,7 +234,7 @@ func estimationMultiplier(todayCredits, todayTokens, fallback float64) float64 {
 
 // dailyKeyBlocked 判定「进度条没满但已经发不出请求」：网关按
 // used + 本次预扣 > limit 拦截，所以剩余不足一次典型预扣时，即使 UsedPct
-// 只有 90% 也会返回 429 daily_credits。已用尽的 Key 由 ExhaustedKeys 单独报。
+// 只有 90% 也会返回 429 daily_credits。账户已用尽由 ExhaustedKeys 单独报。
 func dailyKeyBlocked(g userLimitGauge, preholdTypical float64) bool {
 	return !g.Unlimited && !g.Exhausted && g.Remaining < preholdTypical
 }
@@ -251,11 +248,13 @@ type userLimitsKeyRow struct {
 	lastUsedAt                    *string
 }
 
+// 四个维度的计数器都按 tenantID 分区：一个账户只有一份额度，
+// 不再按 Key 拆成 N 份，也不再出现「多把 Key 上限不同」。
 type limitCounters struct {
 	month float64
-	day   map[string]float64
-	rpm   map[string]float64
-	conc  map[string]float64
+	day   float64
+	rpm   float64
+	conc  float64
 	ok    bool
 }
 
@@ -287,15 +286,12 @@ func zcardValue(c *redis.IntCmd) (float64, bool) {
 	return float64(v), true
 }
 
-// readLimitCounters 用一次 Pipeline 读取所有硬闸计数器。
+// readLimitCounters 用一次 Pipeline 读取账户级的四个硬闸计数器。
+// 日 / RPM / 并发与月点数一样按 tenantID 分区，与网关 Acquire/Settle 同源。
 // 单个命令返回 redis.Nil（计数尚未产生）视为 0 且仍算成功；
 // 只有连接级错误才让整批降级到账单口径。
-func (a *API) readLimitCounters(ctx context.Context, tenantID string, keyIDs []string, now time.Time) limitCounters {
-	out := limitCounters{
-		day:  make(map[string]float64, len(keyIDs)),
-		rpm:  make(map[string]float64, len(keyIDs)),
-		conc: make(map[string]float64, len(keyIDs)),
-	}
+func (a *API) readLimitCounters(ctx context.Context, tenantID string, now time.Time) limitCounters {
+	out := limitCounters{}
 	if a.rdb == nil {
 		return out
 	}
@@ -305,37 +301,23 @@ func (a *API) readLimitCounters(ctx context.Context, tenantID string, keyIDs []s
 	monthKey, _, _ := quota.CreditPeriod(tenantID, anchor, now)
 	pipe := a.rdb.Pipeline()
 	monthCmd := pipe.Get(ctx, monthKey)
-	dayCmds := make(map[string]*redis.StringCmd, len(keyIDs))
-	rpmCmds := make(map[string]*redis.StringCmd, len(keyIDs))
-	concCmds := make(map[string]*redis.IntCmd, len(keyIDs))
-	for _, id := range keyIDs {
-		dayCmds[id] = pipe.Get(ctx, quota.CreditDayKey(id, now))
-		rpmCmds[id] = pipe.Get(ctx, quota.RPMKey(id))
-		concCmds[id] = pipe.ZCard(ctx, quota.ConcKey(id))
-	}
+	dayCmd := pipe.Get(ctx, quota.CreditDayKey(tenantID, now))
+	rpmCmd := pipe.Get(ctx, quota.RPMKey(tenantID))
+	concCmd := pipe.ZCard(ctx, quota.ConcKey(tenantID))
 	_, _ = pipe.Exec(ctx)
 
-	if v, ok := counterValue(monthCmd); !ok {
-		return out
-	} else {
-		out.month = v
+	var ok bool
+	if out.month, ok = counterValue(monthCmd); !ok {
+		return limitCounters{}
 	}
-	for _, id := range keyIDs {
-		v, ok := counterValue(dayCmds[id])
-		if !ok {
-			return out
-		}
-		out.day[id] = v
-		v, ok = counterValue(rpmCmds[id])
-		if !ok {
-			return out
-		}
-		out.rpm[id] = v
-		v, ok = zcardValue(concCmds[id])
-		if !ok {
-			return out
-		}
-		out.conc[id] = v
+	if out.day, ok = counterValue(dayCmd); !ok {
+		return limitCounters{}
+	}
+	if out.rpm, ok = counterValue(rpmCmd); !ok {
+		return limitCounters{}
+	}
+	if out.conc, ok = zcardValue(concCmd); !ok {
+		return limitCounters{}
 	}
 	out.ok = true
 	return out
@@ -346,13 +328,13 @@ func emptyUserLimits() userLimitsResponse {
 		HasTenant: false,
 		Plan:      userLimitsPlan{Status: "none", Name: "未购买", Currency: "CNY"},
 		Monthly:   newLimitGauge(0, 0),
-		Daily:     userLimitsDaily{LimitPerKey: true, Note: "购买套餐并支付成功后即可查看额度"},
+		Daily:     userLimitsDaily{LimitPerKey: false, Note: "购买套餐并支付成功后即可查看额度"},
 		Keys:      []userLimitsKey{},
 		Diagnosis: []string{},
 	}
 }
 
-// userLimits 返回月/日/RPM/并发四个维度，以及每把 Key 的独立日额度与限流诊断。
+// userLimits 返回账户级月/日/RPM/并发四个维度，以及 Key 状态与限流诊断。
 func (a *API) userLimits(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := time.Now()
@@ -429,11 +411,7 @@ func (a *API) userLimits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	keyIDs := make([]string, 0, len(keyRows))
-	for _, k := range keyRows {
-		keyIDs = append(keyIDs, k.id)
-	}
-	counters := a.readLimitCounters(ctx, tenantID, keyIDs, now)
+	counters := a.readLimitCounters(ctx, tenantID, now)
 
 	// 兜底倍率与 routing.routesSQL 的 GREATEST($2, MAX(credit_multiplier)) 同口径。
 	var maxConfiguredMult float64
@@ -484,87 +462,71 @@ func (a *API) userLimits(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.Monthly = newLimitGauge(monthUsed, float64(monthlyLimit))
 
-	// 硬闸读的是 api_keys 上的额度（套餐表只是开通时的模板，运营可在「设置额度」里单独改），
-	// 所以顶层展示也必须取 Key 实际生效值，否则会出现「页面显示还有额度、实际已 429」。
-	// 多把 Key 上限可能不同，这里显示最高上限并通过 Note / 明细表说明逐把独立。
+	// 四个维度的额度数值全部来自 plans，计数器也按 tenantID 分区：
+	// 一个账户只有一份额度，所有 Key 共享，不再出现「多把 Key 上限不同」。
 	activeKeys := 0
-	maxDaily, maxRPM, maxConc := float64(dailyLimit), float64(rpmLimit), float64(concLimit)
-	haveActiveKey := false
 	for _, k := range keyRows {
-		if k.status != "active" {
-			continue
-		}
-		activeKeys++
-		if !haveActiveKey {
-			maxDaily, maxRPM, maxConc = float64(k.daily), float64(k.rpm), float64(k.conc)
-			haveActiveKey = true
-		} else {
-			maxDaily = math.Max(maxDaily, float64(k.daily))
-			maxRPM = math.Max(maxRPM, float64(k.rpm))
-			maxConc = math.Max(maxConc, float64(k.conc))
+		if k.status == "active" {
+			activeKeys++
 		}
 	}
 
+	dayUsed := ledgerDayUsed
+	if counters.ok {
+		dayUsed = counters.day
+	}
+	dayGauge := newLimitGauge(dayUsed, float64(dailyLimit))
+	dayBlocked := dailyKeyBlocked(dayGauge, preholdTypical)
+	exhaustedKeys, blockedKeys := 0, 0
+	if dayGauge.Exhausted {
+		exhaustedKeys = 1
+	} else if dayBlocked {
+		blockedKeys = 1
+	}
+
 	resp.Daily = userLimitsDaily{
-		LimitPerKey:         true,
-		KeyLimit:            maxDaily,
+		LimitPerKey:         false,
+		KeyLimit:            float64(dailyLimit),
+		TotalUsed:           dayGauge.Used,
 		ActiveKeys:          activeKeys,
+		MaxKeyPct:           dayGauge.UsedPct,
+		ExhaustedKeys:       exhaustedKeys,
+		BlockedKeys:         blockedKeys,
+		MinRemaining:        dayGauge.Remaining,
 		EffectiveMultiplier: effectiveMult,
 		FallbackMultiplier:  fallbackMult,
 		PreholdMin:          preholdMin,
 		PreholdTypical:      preholdTypical,
-		Note:                "单日点数上限按每把 API Key 独立计算与重置，多把 Key 的额度不会互相叠加；这里显示单把 Key 的最高上限，逐把精确用量见下方明细。网关会在请求入口先预扣本次请求点数，因此进度条未满但剩余不足一次请求时也会返回 429。",
+		Note:                "单日点数、RPM、并发都是账户级共用一份额度：同一账户下所有 API Key 共享，额度不会互相叠加，也不会各自不同。网关在请求入口先预扣本次请求点数，因此进度条未满但剩余不足一次请求时也会返回 429。",
 	}
-	minRemaining := -1.0
+
+	rpmUsed, concUsed := 0.0, 0.0
+	if counters.ok {
+		rpmUsed, concUsed = counters.rpm, counters.conc
+	}
 	resp.Keys = make([]userLimitsKey, 0, len(keyRows))
 	for _, k := range keyRows {
-		dayUsed := k.todayCredits
-		rpmUsed, concUsed := 0.0, 0.0
-		if counters.ok {
-			dayUsed = counters.day[k.id]
-			rpmUsed = counters.rpm[k.id]
-			concUsed = counters.conc[k.id]
-		}
-		gauge := newLimitGauge(dayUsed, float64(k.daily))
-		// 未用尽但剩余不够一次典型请求预扣：进度条看着还有额度，实际会被 429。
-		dailyBlocked := dailyKeyBlocked(gauge, preholdTypical)
+		// 计数器是账户级的：每把 Key 展示同一份账户用量，额度数值来自 plans。
 		view := userLimitsKey{
 			ID: k.id, Prefix: k.prefix, Status: k.status, CreatedAt: k.createdAt,
-			DailyLimit: gauge.Limit, DailyUsed: gauge.Used,
-			DailyRemaining: gauge.Remaining, DailyPct: gauge.UsedPct,
-			DailyExhausted: gauge.Exhausted, DailyBlocked: dailyBlocked, DailyUnlimited: gauge.Unlimited,
+			DailyLimit: float64(k.daily), DailyUsed: dayGauge.Used,
+			DailyRemaining: dayGauge.Remaining, DailyPct: dayGauge.UsedPct,
+			DailyExhausted: dayGauge.Exhausted, DailyBlocked: dayBlocked, DailyUnlimited: dayGauge.Unlimited,
 			RPMLimit: float64(k.rpm), RPMUsed: rpmUsed,
 			ConcurrencyLimit: float64(k.conc), ConcurrencyUsed: concUsed,
 			MonthCredits: k.monthCredits, TodayCredits: k.todayCredits,
 			MonthRequests: k.monthRequests, LastUsedAt: k.lastUsedAt,
 		}
 		resp.Keys = append(resp.Keys, view)
-		// 停用 Key 的历史用量仍留在明细表里，但不掺进「当前生效额度」的汇总与进度，
-		// 否则一把已停用的旧 Key 会让日额度看起来凭空被吃掉。
-		if k.status == "active" {
-			resp.Daily.TotalUsed += gauge.Used
-			resp.Daily.MaxKeyPct = math.Max(resp.Daily.MaxKeyPct, gauge.UsedPct)
-			if gauge.Exhausted {
-				resp.Daily.ExhaustedKeys++
-			} else if !gauge.Unlimited {
-				if minRemaining < 0 || gauge.Remaining < minRemaining {
-					minRemaining = gauge.Remaining
-				}
-				if dailyBlocked {
-					resp.Daily.BlockedKeys++
-				}
-			}
-			resp.RPM.Used += rpmUsed
-			resp.Concurrency.Used += concUsed
-		}
 	}
-	resp.Daily.MinRemaining = math.Max(0, minRemaining)
-	resp.RPM.Limit = maxRPM
-	resp.RPM.PerKey = true
-	resp.RPM.LimitNote = "RPM 与并发按每把 Key 独立计数与拦截：上限为单把 Key 的值，已用为各 Key 当前合计瞬时值，二者不能直接相除。"
-	resp.Concurrency.Limit = maxConc
-	resp.Concurrency.PerKey = true
-	resp.Concurrency.LimitNote = resp.RPM.LimitNote
+	resp.RPM.Limit = float64(rpmLimit)
+	resp.RPM.Used = rpmUsed
+	resp.RPM.PerKey = false
+	resp.RPM.LimitNote = "RPM 是账户级瞬时值：同一账户所有 Key 共用同一上限，每分钟自动清零。"
+	resp.Concurrency.Limit = float64(concLimit)
+	resp.Concurrency.Used = concUsed
+	resp.Concurrency.PerKey = false
+	resp.Concurrency.LimitNote = "并发数是账户级瞬时值：同一账户所有 Key 共用同一上限，请求结束即释放。"
 	resp.Diagnosis = diagnoseUserLimits(resp)
 	resp.Note = fmt.Sprintf("点数 =（输入 + 输出 token）× 模型倍率；当前扣点倍率约 %.4f（漏配价格的模型按兜底倍率 %.4f 扣点），一次请求会先预扣至少 %.0f 点、典型约 %.0f 点（输入 token 另计），剩余不足即返回 429，按上方时间自动重置。账户余额只用于账单展示，不参与调用拦截。", effectiveMult, fallbackMult, preholdMin, preholdTypical)
 

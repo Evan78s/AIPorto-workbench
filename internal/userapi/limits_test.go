@@ -14,19 +14,20 @@ import (
 )
 
 // 额度页必须直接复用网关硬闸的 Redis key，否则展示的已用量会和 429 判定对不上。
+// 四个维度现在都按 tenantID 分区：同一账户的多把 Key 共用一份额度。
 func TestUserLimitsRedisKeysMatchQuota(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 	at := time.Date(2026, 12, 5, 13, 49, 9, 0, loc)
-	if got, want := quota.CreditDayKey("key-1", at), "gw:cr:day:key-1:20261205"; got != want {
+	if got, want := quota.CreditDayKey("tenant-1", at), "gw:cr:day2:tenant-1:20261205"; got != want {
 		t.Errorf("CreditDayKey = %q, want %q", got, want)
 	}
 	if got, want := quota.CreditMonthKey("tenant-1", at), "gw:cr:month:tenant-1:202612"; got != want {
 		t.Errorf("CreditMonthKey = %q, want %q", got, want)
 	}
-	if got, want := quota.RPMKey("key-1"), "gw:rpm:key-1"; got != want {
+	if got, want := quota.RPMKey("tenant-1"), "gw:rpm2:tenant-1"; got != want {
 		t.Errorf("RPMKey = %q, want %q", got, want)
 	}
-	if got, want := quota.ConcKey("key-1"), "gw:conc:key-1"; got != want {
+	if got, want := quota.ConcKey("tenant-1"), "gw:conc2:tenant-1"; got != want {
 		t.Errorf("ConcKey = %q, want %q", got, want)
 	}
 	// 日/月计数必须是不同的命名空间与不同的分区维度。
@@ -85,8 +86,14 @@ func TestUserLimitsKeysSQLUsesServerTimeBounds(t *testing.T) {
 	if !strings.Contains(q, "$2") || !strings.Contains(q, "$3") {
 		t.Fatal("keys query must take period-start and day-start from the server")
 	}
-	if strings.Contains(q, "date_trunc") || strings.Contains(q, "now()") {
-		t.Error("keys query must not use database-local now()/date_trunc for quota windows")
+	if strings.Contains(q, "date_trunc") {
+		t.Error("keys query must not use database-local date_trunc for quota windows")
+	}
+	// now() 只允许用于「降级预约是否到期」的判断（billing.EffectivePlanIDExpr），
+	// 账单聚合窗口仍必须由 Go 传 $2/$3；剔除这一处后不应再有数据库本地时间。
+	withoutPlanExpr := strings.ReplaceAll(q, "now() >= s.pending_effective_at", "")
+	if strings.Contains(withoutPlanExpr, "now()") {
+		t.Error("keys query must not use database-local now() for quota windows")
 	}
 	if !strings.Contains(q, "SUM(u.credits)") {
 		t.Error("keys query must aggregate credits, not raw tokens")
@@ -135,7 +142,7 @@ func TestUserLimitsResponseJSONFields(t *testing.T) {
 	resp := userLimitsResponse{
 		HasTenant: true, Source: "redis",
 		Monthly: newLimitGauge(90, 100),
-		Daily:   userLimitsDaily{LimitPerKey: true, ExhaustedKeys: 1},
+		Daily:   userLimitsDaily{LimitPerKey: false, ExhaustedKeys: 1},
 		Keys:    []userLimitsKey{{ID: "k1", DailyExhausted: true}},
 	}
 	b, err := json.Marshal(resp)
@@ -159,16 +166,19 @@ func TestUserLimitsResponseJSONFields(t *testing.T) {
 	}
 }
 
-// 逐把 Key 的额度才是硬闸口径：SQL 必须读 api_keys，不能读 plans 的模板值。
-func TestUserLimitsKeysSQLUsesKeyLevelLimits(t *testing.T) {
+// 套餐是唯一额度真源：SQL 必须从 plans 读四个维度，不能读 api_keys 的旧快照，
+// 否则「多把 Key 上限不同」又会回来，且展示与鉴权口径不一致。
+func TestUserLimitsKeysSQLUsesPlanLimits(t *testing.T) {
 	q := userLimitsKeysSQL
 	for _, col := range []string{"k.rpm_limit", "k.concurrency_limit", "k.daily_token_limit"} {
-		if !strings.Contains(q, col) {
-			t.Errorf("keys query must read %s (the actual hard-gate value)", col)
+		if strings.Contains(q, col) {
+			t.Errorf("keys query must not read %s (api_keys 开通快照已废弃)", col)
 		}
 	}
-	if strings.Contains(q, "p.rpm_limit") || strings.Contains(q, "JOIN plans") {
-		t.Error("keys query must not read plan template limits as the effective value")
+	for _, s := range []string{"plan_limits", "JOIN plans", "p.rpm_limit", "p.concurrency_limit", "p.daily_token_limit"} {
+		if !strings.Contains(q, s) {
+			t.Errorf("keys query must read plan limit %q", s)
+		}
 	}
 }
 
@@ -280,7 +290,7 @@ func TestDailyKeyBlocked(t *testing.T) {
 func TestDiagnoseUserLimits(t *testing.T) {
 	base := userLimitsResponse{
 		Monthly: newLimitGauge(10, 100),
-		Daily:   userLimitsDaily{ActiveKeys: 2, LimitPerKey: true},
+		Daily:   userLimitsDaily{ActiveKeys: 2, LimitPerKey: false},
 		Keys: []userLimitsKey{
 			{ID: "k1", Prefix: "sk-wb-aaa", Status: "active", RPMLimit: 60, ConcurrencyLimit: 4},
 		},
@@ -298,16 +308,17 @@ func TestDiagnoseUserLimits(t *testing.T) {
 		t.Errorf("monthly+daily exhaustion diagnosis = %v", got)
 	}
 
+	// RPM / 并发是账户级瞬时值，直接看账户汇总而不是逐把 Key。
 	rpm := base
-	rpm.Keys = []userLimitsKey{{ID: "k1", Status: "active", RPMLimit: 60, RPMUsed: 60, ConcurrencyLimit: 4}}
+	rpm.RPM = userLimitsInstant{Limit: 60, Used: 60}
 	if got := diagnoseUserLimits(rpm); len(got) != 1 || !strings.Contains(got[0], "RPM") {
 		t.Errorf("rpm diagnosis = %v", got)
 	}
 
-	// 已停用的 Key 即使计数器到顶也不该报拦截原因。
-	disabled := rpm
-	disabled.Keys = []userLimitsKey{{ID: "k1", Status: "revoked", RPMLimit: 60, RPMUsed: 60}}
-	if got := diagnoseUserLimits(disabled); len(got) != 0 {
-		t.Errorf("revoked key must be ignored, got %v", got)
+	// 未到上限时不应报拦截原因。
+	healthy := rpm
+	healthy.RPM.Used = 59
+	if got := diagnoseUserLimits(healthy); len(got) != 0 {
+		t.Errorf("below RPM limit must have no diagnosis, got %v", got)
 	}
 }

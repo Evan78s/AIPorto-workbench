@@ -22,7 +22,7 @@ function gaugeColor(pct, tone) {
   return 'var(--accent)'
 }
 
-// 一个维度的额度卡。showBar=false 用于 RPM/并发这类「按 Key 独立、不能相除」的瞬时值。
+// 一个维度的额度卡。showBar=false 用于 RPM/并发这类瞬时值（不能相除）。
 function Gauge({ label, headline, pct = 0, tone = '', left, right, hint, showBar = true }) {
   const width = Math.min(100, Math.max(0, Number(pct || 0)))
   return (
@@ -40,10 +40,6 @@ function Gauge({ label, headline, pct = 0, tone = '', left, right, hint, showBar
       {hint && <div className="quota-hint muted">{hint}</div>}
     </div>
   )
-}
-
-function statusText(s) {
-  return s === 'active' ? '正常' : s === 'revoked' ? '已停用' : s || '未知'
 }
 
 export default function QuotaPanel({ compact = false }) {
@@ -97,7 +93,8 @@ export default function QuotaPanel({ compact = false }) {
   const rpm = data.rpm || {}
   const conc = data.concurrency || {}
   const plan = data.plan || {}
-  const keys = data.keys || []
+  const keyRows = data.keys || []
+  const activeKeys = keyRows.filter((k) => k.status === 'active').length
   const diagnosis = data.diagnosis || []
   // 点数是内部单位（基准 1 token = 10 点），给限额配一个用户能感知的锚点：
   // 1 元 = 100 万点，一次典型对话约 20,000 点，按统一售价 1 元/百万点折合约 ¥0.02。
@@ -105,7 +102,7 @@ export default function QuotaPanel({ compact = false }) {
   const dailyHint = (daily.note || '') + (daily.prehold_typical > 0
     ? ` 当前扣点倍率 ${Number(daily.effective_multiplier || 0).toFixed(4)}（兜底 ${Number(daily.fallback_multiplier || 0).toFixed(4)}）：一次请求仅输出部分就预扣约 ${num(daily.prehold_typical)} 点（输入 token 另计）。`
     : '') + (daily.key_limit > 0
-    ? ` 单 Key 日上限约等于 ${approxCalls(daily.key_limit)} 次典型对话（每次约 20,000 点）。`
+    ? ` 账户日上限约等于 ${approxCalls(daily.key_limit)} 次典型对话（每次约 20,000 点）。`
     : '')
 
   const toolbar = (
@@ -127,7 +124,8 @@ export default function QuotaPanel({ compact = false }) {
       <h2>当前调用会被限流（429）的原因</h2>
       <ul>{diagnosis.map((x, i) => <li key={i}>{x}</li>)}</ul>
       <p className="muted" style={{ margin: 0 }}>
-        额度按下方时间自动重置；如需立刻继续使用，可升级套餐，或改用仍有额度的 API Key。
+        额度按下方时间自动重置；如需立刻继续使用，可<Link to="/plans">升级套餐</Link>提高账户额度，或等重置。
+        换一把 API Key 不会增加额度——所有 Key 共用同一份账户额度。
       </p>
     </div>
   )
@@ -135,41 +133,41 @@ export default function QuotaPanel({ compact = false }) {
   const gauges = (
     <div className="quota-grid">
       <Gauge
-        label="本月点数（租户级）"
+        label="本月点数（账户级）"
         headline={monthly.unlimited ? '不限' : monthly.exhausted ? '已用尽' : `${monthly.used_pct}%`}
         pct={monthly.used_pct}
         tone={monthly.exhausted ? 'danger' : monthly.unlimited ? 'muted' : ''}
         left={monthly.unlimited ? `已用 ${num(monthly.used)} 点 · 未设置上限` : `${num(monthly.used)} / ${num(monthly.limit)} 点`}
         right={monthly.unlimited ? '不拦截' : `剩余 ${num(monthly.remaining)} 点`}
-        hint={`整个租户共用一份月点数；用尽后所有 Key 都返回 429，计费周期结束时自动重置（新购 / 升级后从支付日算起，存量套餐仍为次月 1 号）。${monthly.limit > 0 && !monthly.unlimited ? ` 该额度约等于 ${approxCalls(monthly.limit)} 次典型对话（每次约 20,000 点）。` : ''}`}
+        hint={`整个账户共用一份月点数；用尽后所有 API Key 都返回 429，计费周期结束时自动重置（新购 / 升级后从支付日算起，存量套餐仍为次月 1 号）。${monthly.limit > 0 && !monthly.unlimited ? ` 该额度约等于 ${approxCalls(monthly.limit)} 次典型对话（每次约 20,000 点）。` : ''}`}
       />
       <Gauge
-        label="单日点数（每把 Key 独立）"
-        headline={daily.exhausted_keys > 0 ? `${daily.exhausted_keys} / ${daily.active_keys} 把已用尽` : daily.blocked_keys > 0 ? `${daily.blocked_keys} 把剩余不足一次请求` : `${Math.round(daily.max_key_pct || 0)}%（最高一把）`}
+        label="账户当日点数（所有 Key 共用）"
+        headline={daily.exhausted_keys > 0 ? '已用尽' : daily.blocked_keys > 0 ? '剩余不足一次请求' : `${Math.round(daily.max_key_pct || 0)}%`}
         pct={daily.max_key_pct}
         tone={daily.exhausted_keys > 0 || daily.blocked_keys > 0 ? 'danger' : ''}
         left={`今日累计 ${num(daily.total_used)} 点`}
-        right={daily.key_limit > 0 ? `单 Key 上限 ${num(daily.key_limit)} 点` : '单 Key 不限'}
+        right={daily.key_limit > 0 ? `账户上限 ${num(daily.key_limit)} 点` : '账户不限'}
         hint={dailyHint}
       />
       <Gauge
-        label="每分钟请求（RPM）"
+        label="每分钟请求（RPM · 账户级）"
         headline={rpm.limit > 0 ? `${num(rpm.used)} / ${num(rpm.limit)}` : '不限'}
         pct={0}
         tone="muted"
         showBar={false}
-        left="各 Key 当前合计瞬时值"
-        right="单 Key 上限"
+        left="账户当前瞬时值"
+        right="账户上限"
         hint={rpm.limit_note}
       />
       <Gauge
-        label="并发数"
+        label="并发数（账户级）"
         headline={conc.limit > 0 ? `${num(conc.used)} / ${num(conc.limit)}` : '不限'}
         pct={0}
         tone="muted"
         showBar={false}
-        left="各 Key 当前合计瞬时值"
-        right="单 Key 上限"
+        left="账户当前瞬时值"
+        right="账户上限"
         hint={conc.limit_note}
       />
     </div>
@@ -233,46 +231,16 @@ export default function QuotaPanel({ compact = false }) {
         </p>
       </div>
 
-      <div className="card table-wrap">
-        <h2>每把 API Key 的额度明细</h2>
-        <table className="key-table quota-key-table">
-          <thead>
-            <tr>
-              <th>Key 前缀</th><th>状态</th><th>当日点数</th><th>RPM</th><th>并发</th>
-              <th>本月点数</th><th>本月请求</th><th>最后调用</th>
-            </tr>
-          </thead>
-          <tbody>
-            {keys.map((k) => (
-              <tr key={k.id}>
-                <td><code>{k.key_prefix}…</code></td>
-                <td><span className={`badge ${k.status === 'active' ? 'ok' : ''}`}>{statusText(k.status)}</span></td>
-                <td>
-                  <div className={k.daily_exhausted ? 'quota-exhausted' : ''}>
-                    {k.daily_unlimited ? '不限' : `${num(k.daily_used)} / ${num(k.daily_limit)}`}
-                  </div>
-                  {!k.daily_unlimited && (
-                    <div className="progress progress-sm">
-                      <div className="progress-fill" style={{ width: Math.min(100, k.daily_pct || 0) + '%', background: gaugeColor(k.daily_pct || 0, k.daily_exhausted ? 'danger' : '') }} />
-                    </div>
-                  )}
-                  <div className={k.daily_blocked ? 'quota-exhausted' : 'muted'}>
-                    {k.daily_unlimited ? '不拦截' : k.daily_exhausted ? '已用尽 · 429' : k.daily_blocked ? `剩余 ${num(k.daily_remaining)} 点 · 不足一次请求` : `剩余 ${num(k.daily_remaining)} 点`}
-                  </div>
-                </td>
-                <td>{k.rpm_limit > 0 ? `${num(k.rpm_used)} / ${num(k.rpm_limit)}` : '不限'}</td>
-                <td>{k.concurrency_limit > 0 ? `${num(k.concurrency_used)} / ${num(k.concurrency_limit)}` : '不限'}</td>
-                <td>{num(k.month_credits)}</td>
-                <td>{num(k.month_requests)}</td>
-                <td className="muted">{k.last_used_at ? String(k.last_used_at).slice(0, 16).replace('T', ' ') : '—'}</td>
-              </tr>
-            ))}
-            {keys.length === 0 && <tr><td className="empty" colSpan="8">暂无 API Key</td></tr>}
-          </tbody>
-        </table>
-        <p className="quota-footnote muted" style={{ marginTop: 10 }}>
-          日点数、RPM、并发都按每把 Key 独立计数与拦截；本月点数为租户级共用。已停用的 Key 不消耗额度，也不会触发 429。网关在请求入口先预扣本次请求点数，剩余不足一次预扣时即使进度条未满也会返回 429 daily_credits。
+      <div className="card">
+        <h2>额度归属：一个账户一份</h2>
+        <p className="quota-footnote muted" style={{ marginTop: 0 }}>
+          月点数、当日点数、RPM、并发<strong>四个维度全部按账户（租户）计数</strong>，额度数值来自当前生效套餐。同一账户下所有 API Key 共享同一份额度，不会叠加，也不会出现「不同 Key 额度不同」——这正是过去多把 Key 各自一份额度造成混乱的根因。
         </p>
+        <p className="quota-footnote muted">
+          当前账户共有 {keyRows.length} 条 Key 记录，其中 <strong>{activeKeys} 把生效中</strong>；正常情况下只保留一把。已停用的 Key 不消耗额度，也不会触发 429。
+          网关在请求入口先预扣本次请求点数，剩余不足一次预扣时即使进度条未满也会返回 429 daily_credits。
+        </p>
+        <Link to="/keys" className="btn secondary">管理 API Key →</Link>
       </div>
 
       <div className="card">
