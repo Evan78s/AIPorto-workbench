@@ -8,4 +8,4 @@ package branding
 // ProviderName 是用户端「厂商」字段统一显示的名称。
 // 用户端接口 /api/user/models 的 provider 与网关 GET /v1/models 的 owned_by
 // 都取此常量，保证页面与 OpenAI 兼容客户端看到的品牌一致。
-const ProviderName = "Aiporto智港"
+const ProviderName = "Aiporto 智港"
