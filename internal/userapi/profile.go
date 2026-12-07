@@ -3,6 +3,7 @@ package userapi
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"aiporto/internal/billing"
 	"aiporto/internal/util"
@@ -111,7 +112,8 @@ func (a *API) myPlan(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(s.status,'none')
 		FROM subscriptions s
 		LEFT JOIN plans p ON p.id=`+billing.EffectivePlanIDExpr+`
-		WHERE s.tenant_id=$1`, tenantID).
+		WHERE s.tenant_id=$1 AND s.status='active'
+		LIMIT 1`, tenantID).
 		Scan(&planName, &planCode, &monthlyLimit, &rpmLimit, &concLimit, &dailyLimit, &price, &currency, &status)
 	if err != nil {
 		// 没有订阅记录也要给用户一个可用响应，而不是报错。
@@ -122,13 +124,16 @@ func (a *API) myPlan(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// 与 /limits、/usage、升级补差价共用 currentCycleCredits：同一计费周期、
+	// 同一计数器，避免「我的套餐」再给出第三套已用点数。
+	cycleUsed, creditsSource, periodStart, periodEnd := a.currentCycleCredits(ctx, tenantID, time.Now())
 	var monthTokens int64
-	var monthCredits float64
 	_ = a.pg.QueryRow(ctx, `
-		SELECT COALESCE(SUM(prompt_tokens + completion_tokens),0)::bigint,
-		       COALESCE(SUM(credits),0)::float8
-		FROM usage_logs WHERE tenant_id=$1 AND created_at >= date_trunc('month', now())`, tenantID).
-		Scan(&monthTokens, &monthCredits)
+		SELECT COALESCE(SUM(prompt_tokens + completion_tokens),0)::bigint
+		FROM usage_logs
+		WHERE tenant_id=$1 AND created_at >= $2 AND created_at < $3`,
+		tenantID, periodStart, periodEnd).Scan(&monthTokens)
+	monthCredits := cycleUsed
 	var keyCount int
 	_ = a.pg.QueryRow(ctx, `SELECT COUNT(*)::int FROM api_keys WHERE tenant_id=$1 AND status='active'`, tenantID).Scan(&keyCount)
 	remaining := monthlyLimit - monthTokens
@@ -147,6 +152,9 @@ func (a *API) myPlan(w http.ResponseWriter, r *http.Request) {
 		"remaining_credits": remainingCredits,
 		"rpm_limit":         rpmLimit, "concurrency_limit": concLimit, "daily_token_limit": dailyLimit,
 		"price_per_month": price, "currency": currency, "key_count": keyCount,
+		"credits_source":       creditsSource,
+		"billing_period_start": periodStart.Format(time.RFC3339),
+		"monthly_reset_at":     periodEnd.Format(time.RFC3339),
 	})
 }
 
@@ -220,6 +228,8 @@ func (a *API) keyInfo(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]string{"error": "tenant not found"})
 		return
 	}
+	// 「本月」一律指当前计费周期，与 /limits、/usage 同源；不再用 DB 本地时间的自然月。
+	_, _, periodStart, periodEnd := a.currentCycleCredits(ctx, tenantID, time.Now())
 	rows, err := a.pg.Query(ctx, `
 		SELECT k.id::text, k.key_prefix, k.status, k.created_at::text,
 		       COALESCE(SUM(u.prompt_tokens + u.completion_tokens),0)::bigint AS month_tokens,
@@ -228,10 +238,10 @@ func (a *API) keyInfo(w http.ResponseWriter, r *http.Request) {
 		FROM api_keys k
 		LEFT JOIN usage_logs u
 		       ON u.api_key_id = k.id
-		      AND u.created_at >= date_trunc('month', now())
+		      AND u.created_at >= $2 AND u.created_at < $3
 		WHERE k.tenant_id=$1
 		GROUP BY k.id, k.key_prefix, k.status, k.created_at
-		ORDER BY k.created_at DESC LIMIT 20`, tenantID)
+		ORDER BY k.created_at DESC LIMIT 20`, tenantID, periodStart, periodEnd)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return

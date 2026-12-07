@@ -171,37 +171,66 @@ func (a *API) subscriptionPeriodStart(ctx context.Context, tenantID string) (tim
 	return *ps, nil
 }
 
-// monthUsedCredits 读「当前计费周期已用点数」用于补差价核算。
-// 优先读网关硬闸同源的 Redis 计数器；Redis 不可用时降级到 usage_logs
-// 账单口径，与额度页 readLimitCounters 的降级策略一致。
-// 周期 key 与硬闸共用 quota.CreditPeriod，避免「展示的已用」与 429 判定错位。
-func (a *API) monthUsedCredits(ctx context.Context, tenantID string, now time.Time) (int64, string) {
+// currentCycleCredits 是「当前计费周期已用点数」的唯一取数入口。
+// /limits（额度面板）、/usage（账单总览）、/my-plan、升级补差价四处共用，
+// 从根上消除「额度页显示没用完、账单总览却显示 100%」这类两套数字打架：
+//   - 周期边界一律由 quota.CreditPeriod 按网关本地时区派生（存量订阅=自然月，
+//     新购/升级订阅=支付锚点周期），不再用数据库 date_trunc('month', now())；
+//   - 优先读网关硬闸同源的 Redis 计数器（含正在处理请求的预扣），与 429 判定同位；
+//   - Redis 不可用时降级到 usage_logs，且严格限定 [周期起点, 周期终点)，
+//     不把升级/换 key 之前的历史用量算进本周期。
+func (a *API) currentCycleCredits(ctx context.Context, tenantID string, now time.Time) (used float64, source string, start, end time.Time) {
 	anchor, _ := a.subscriptionPeriodStart(ctx, tenantID)
-	monthKey, periodStart, _ := quota.CreditPeriod(tenantID, anchor, now)
+	monthKey, start, end := quota.CreditPeriod(tenantID, anchor, now)
 	if a.rdb != nil {
 		v, err := a.rdb.Get(ctx, monthKey).Int64()
 		if err == nil {
 			if v < 0 {
 				v = 0
 			}
-			return v, "redis"
+			return float64(v), "redis", start, end
 		}
-		if err != redis.Nil {
-			// 连接级错误才降级；key 不存在（redis.Nil）就是 0，别误降级。
-		} else {
-			return 0, "redis"
+		if err == redis.Nil {
+			// key 还没产生就是 0，不要误降级到账单口径。
+			return 0, "redis", start, end
 		}
+		// 只有连接级错误才降级到账单口径。
 	}
 	var v float64
 	if err := a.pg.QueryRow(ctx, `
 		SELECT COALESCE(SUM(credits), 0)::float8
-		FROM usage_logs WHERE tenant_id=$1 AND created_at >= $2`, tenantID, periodStart).Scan(&v); err != nil {
-		return 0, "ledger-unavailable"
+		FROM usage_logs
+		WHERE tenant_id=$1 AND created_at >= $2 AND created_at < $3`, tenantID, start, end).Scan(&v); err != nil {
+		return 0, "ledger-unavailable", start, end
 	}
 	if v < 0 {
 		v = 0
 	}
-	return int64(math.Ceil(v)), "ledger"
+	return v, "ledger", start, end
+}
+
+// monthUsedCredits 是补差价核算用的整数版本，保持既有调用点签名不变。
+func (a *API) monthUsedCredits(ctx context.Context, tenantID string, now time.Time) (int64, string) {
+	used, source, _, _ := a.currentCycleCredits(ctx, tenantID, now)
+	return int64(math.Ceil(used)), source
+}
+
+// legacyPlanPaidPrice 兜底取「旧套餐实付价」：存量订阅可能挂在历史遗留套餐上
+// （plans 表被重建后旧行仍在、price_per_month=0），此时按公式算会得到
+// residual=0、实付=新套餐全价，用户看到的就是「补差价没计算」。
+// 用该用户最近一笔已支付订单的实收金额还原旧套餐月费，才能算出真正的抵扣。
+// 取不到时返回 ok=false，由 resolveOrder 明确告警，避免给出误导性报价。
+func (a *API) legacyPlanPaidPrice(ctx context.Context, userID string) (float64, bool) {
+	var amount float64
+	err := a.pg.QueryRow(ctx, `
+		SELECT amount::float8 FROM orders
+		WHERE user_id=$1 AND status='paid' AND amount > 0
+		ORDER BY COALESCE(paid_at, created_at) DESC, created_at DESC
+		LIMIT 1`, userID).Scan(&amount)
+	if err != nil || amount <= 0 {
+		return 0, false
+	}
+	return roundMoney(amount), true
 }
 
 // loadPlanQuote 读套餐计价字段。currency 用 btrim 去掉 CHAR(3) 的尾部空格。

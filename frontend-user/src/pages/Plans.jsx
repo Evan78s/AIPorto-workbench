@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { userAPI, loadSession } from '../api'
 
@@ -21,7 +21,24 @@ export default function Plans() {
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState(null)
   const [quotes, setQuotes] = useState({})
+  const [quotesError, setQuotesError] = useState('')
+  const [quotesLoading, setQuotesLoading] = useState(false)
   const navigate = useNavigate()
+
+  const loadQuotes = useCallback(() => {
+    if (!loadSession()) { setQuotes({}); setQuotesError(''); return }
+    setQuotesLoading(true)
+    setQuotesError('')
+    return userAPI.upgradeQuotes().then((d) => {
+      const map = {}
+      ;(d.quotes || []).forEach((q) => { map[String(q.plan_id)] = q })
+      setQuotes(map)
+    }).catch((e) => {
+      // 报价失败必须显式告知：静默按原价展示会让用户以为「升级补差价没计算」。
+      setQuotes({})
+      setQuotesError(e.message || '升级报价加载失败')
+    }).finally(() => setQuotesLoading(false))
+  }, [])
 
   useEffect(() => {
     userAPI.plans().then(setPlans).catch((e) => setError(e.message))
@@ -29,15 +46,8 @@ export default function Plans() {
       setChannels(d.channels || [])
       if ((d.channels || []).length) setChannel(d.channels[0])
     }).catch((e) => setError(e.message))
-    // 升降级报价需要登录态；未登录或报价失败时静默按原价展示，不阻断购买页。
-    if (loadSession()) {
-      userAPI.upgradeQuotes().then((d) => {
-        const map = {}
-        ;(d.quotes || []).forEach((q) => { map[String(q.plan_id)] = q })
-        setQuotes(map)
-      }).catch(() => { /* 会话过期由 api 层统一处理，这里只降级为原价 */ })
-    }
-  }, [])
+    loadQuotes()
+  }, [loadQuotes])
 
   const quoteFor = (p) => (p ? quotes[String(p.id)] : null)
   const isUpgrade = (p) => quoteFor(p)?.order_kind === 'upgrade'
@@ -91,10 +101,23 @@ export default function Plans() {
       {activeQuote && (
         <div className="card notice">
           <strong>当前套餐：{activeQuote.current_plan.name}（{money(activeQuote.current_plan.price)}/月）</strong>
+          {activeQuote.price_note && <p className="muted" style={{ margin: '6px 0 0' }}>{activeQuote.price_note}</p>}
+          {activeQuote.warning && <p className="error" style={{ margin: '6px 0 0' }}>{activeQuote.warning}</p>}
           <p className="muted" style={{ margin: '6px 0 0' }}>
             选更高档 = <strong>升级补差价</strong>：沿用原 API Key，补差价 = 新套餐全价 − 旧套餐剩余价值抵扣，支付后从该时刻起算完整新周期、月用量清零并立即获得完整新套餐额度。
             选更低档 = <strong>降级</strong>：不收钱、不退款，当前周期继续用原套餐，周期结束自动切到低档，同样沿用原 Key、月用量不清零。当前档无需操作。
           </p>
+        </div>
+      )}
+      {quotesError && (
+        <div className="card notice" role="alert">
+          <strong>升级 / 降级报价未加载：{quotesError}</strong>
+          <p className="muted" style={{ margin: '6px 0 0' }}>
+            当前展示的是套餐<strong>原价，不是补差价</strong>。请重新加载报价后再下单；若持续失败，请联系运营方检查存量套餐配置。
+          </p>
+          <button className="secondary" style={{ marginTop: 10 }} onClick={loadQuotes} disabled={quotesLoading}>
+            {quotesLoading ? '加载中…' : '重新加载报价'}
+          </button>
         </div>
       )}
       {error && <p className="error" role="alert">{error}</p>}
@@ -178,6 +201,8 @@ export default function Plans() {
                 <div className="kv"><span>实付补差价</span><strong>{money(up.amount_due || selectedQuote.amount)}</strong></div>
                 <div className="kv"><span>升级后完整额度</span><span>{num(up.full_monthly_limit)} 点 / 周期</span></div>
               </div>
+              {selectedQuote.price_note && <p className="muted" style={{ fontSize: 12, margin: '10px 0 0' }}>{selectedQuote.price_note}</p>}
+              {selectedQuote.warning && <p className="error" style={{ fontSize: 12, margin: '10px 0 0' }}>{selectedQuote.warning}</p>}
               <p className="muted" style={{ fontSize: 12, marginTop: 12 }}>
                 支付成功后<strong>沿用原 API Key</strong>、不另发新 Key、不需要重新领取凭据；从支付时刻起算一个完整计费周期，月用量清零、立即获得完整新套餐额度，周期结束自动重置。金额已按下单时的剩余点数锁定，支付期间继续调用不会改价。{up.note}
               </p>

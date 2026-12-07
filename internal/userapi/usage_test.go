@@ -1,6 +1,7 @@
 package userapi
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
@@ -56,7 +57,52 @@ func TestUserUsageQueriesUseSnapshotAndCredits(t *testing.T) {
 			t.Errorf("%s query must aggregate credits", name)
 		}
 	}
-	if !strings.Contains(userUsageOverviewSQL, "SUM(credits)") {
-		t.Error("overview must return month_credits for the hard quota display")
+	if !strings.Contains(userUsageOverviewSQL, "u.credits") || !strings.Contains(userUsageOverviewSQL, "SUM(") {
+		t.Error("overview must aggregate credits for the hard quota display")
+	}
+}
+
+// 账单总览必须与额度面板共用 Go 传入的周期边界，不能用数据库本地时间切窗口；
+// 且 credits 不能 JOIN model_pricing（同名价格行会把点数放大成「已用 100%」）。
+func TestUserUsageOverviewUsesSharedCycleBounds(t *testing.T) {
+	if strings.Contains(userUsageOverviewSQL, "date_trunc") {
+		t.Error("overview must not use database-local date_trunc for quota windows")
+	}
+	for _, p := range []string{"$2", "$3", "$4"} {
+		if !strings.Contains(userUsageOverviewSQL, p) {
+			t.Errorf("overview must use Go-supplied cycle bound %s", p)
+		}
+	}
+	if strings.Count(userUsageOverviewSQL, "model_pricing") != 1 {
+		t.Error("only the cost CTE may join model_pricing; credits must be aggregated from usage_logs alone")
+	}
+	if !strings.Contains(userUsageOverviewSQL, "period_credits") {
+		t.Error("overview must expose a period-scoped credits aggregate")
+	}
+}
+
+// 回归 quetaiyi999 工单：「额度与用量」显示 72.2% 没用完，
+// 「本月账单总览」却显示已用 100%。根因是账单用 usage_logs 自然月累计
+// （544,366 点）当分子，额度面板用网关硬闸计数器（361,096 点）。
+// 修复后两处都取 currentCycleCredits，同一个 (used, limit) 必须得到同一百分比。
+func TestUsageAndLimitsShareSameUsedCredits(t *testing.T) {
+	used := 361096.0       // Redis 硬闸计数器（线上真实值）
+	limit := 500000.0      // 当前生效套餐月点数（线上真实值）
+	ledgerUsed := 544366.0 // 旧账单口径：usage_logs 自然月累计（线上真实值）
+
+	g := newLimitGauge(used, limit)
+	billPct := math.Min(100, math.Round(used/limit*1000)/10)
+	if billPct != g.UsedPct {
+		t.Errorf("账单总览 %.1f%% 与额度面板 %.1f%% 仍不一致", billPct, g.UsedPct)
+	}
+	if g.UsedPct >= 100 || g.Exhausted {
+		t.Error("同源后不应再显示已用尽")
+	}
+	oldPct := math.Min(100, math.Round(ledgerUsed/limit*1000)/10)
+	if oldPct == billPct {
+		t.Error("旧账单口径与本周期口径数值相同，回归用例失效")
+	}
+	if oldPct < 100 {
+		t.Errorf("旧账单口径应复现「已用 100%%」，got %.1f", oldPct)
 	}
 }

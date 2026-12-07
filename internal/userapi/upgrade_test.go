@@ -192,3 +192,48 @@ func TestRoundMoney(t *testing.T) {
 		}
 	}
 }
+
+// 回归 quetaiyi999 工单：存量订阅挂在遗留套餐 pro-monthly 上，
+// price_per_month=0、月点数 500000（旧口径），本周期已用 361096 点。
+// 直接用 0 元算 → residual=0、实付=新套餐全价，用户看到的就是
+// 「升级补差价的价格没有计算」。用最近一笔实付订单 ¥49 还原旧套餐
+// 月费后，剩余 27.7808% 应抵扣 ¥13.61，升 ¥50 档实付 ¥36.39。
+func TestComputeUpgradeWithLegacyPlanPaidPrice(t *testing.T) {
+	from := planQuote{
+		ID: "plan-8d8a324359bd119edf60fbc4fe859474", Code: "pro-monthly", Name: "专业版",
+		Price: 0, Monthly: 500000, Daily: 20000, Currency: "CNY",
+	}
+	to := planQuote{
+		ID: "0b6f6087-865d-4b5c-ba7a-3893ec271fed", Code: "starter", Name: "入门版",
+		Price: 50, Monthly: 50_000_000, Daily: 2_000_000, Currency: "CNY",
+	}
+	used := int64(361096)
+
+	broken, err := computeUpgrade(from, to, used)
+	if err != nil {
+		t.Fatalf("computeUpgrade(price=0): %v", err)
+	}
+	if broken.ResidualCredit != 0 || broken.AmountDue != 50 {
+		t.Fatalf("旧套餐价格为 0 应复现「抵扣 0、实付全价」，got residual=%.2f due=%.2f",
+			broken.ResidualCredit, broken.AmountDue)
+	}
+
+	// legacyPlanPaidPrice 从该用户最近一笔 paid 订单取到的实收金额（¥49）。
+	from.Price = 49
+	fixed, err := computeUpgrade(from, to, used)
+	if err != nil {
+		t.Fatalf("computeUpgrade(price=49): %v", err)
+	}
+	if math.Abs(fixed.RemainingRatio-0.277808) > 1e-6 {
+		t.Errorf("remaining_ratio = %v, want 0.277808", fixed.RemainingRatio)
+	}
+	if math.Abs(fixed.ResidualCredit-13.61) > 1e-9 {
+		t.Errorf("旧套餐剩余价值抵扣 = %.2f, want 13.61", fixed.ResidualCredit)
+	}
+	if math.Abs(fixed.AmountDue-36.39) > 1e-9 {
+		t.Errorf("升 ¥50 档实付补差价 = %.2f, want 36.39", fixed.AmountDue)
+	}
+	if fixed.AmountDue <= 0 || fixed.AmountDue >= to.Price {
+		t.Errorf("补差价应落在 (0, 新套餐全价) 之间，got %.2f", fixed.AmountDue)
+	}
+}

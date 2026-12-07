@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
+	"aiporto/internal/billing"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -17,25 +19,35 @@ const userUsageCostExpr = `(u.prompt_tokens::numeric / 1000000.0 * COALESCE(u.in
 // 点数快照：调用时已按模型倍率固化；旧记录回退为原始 token 数（升级前按 1 倍计）。
 const userUsageCreditsExpr = `COALESCE(u.credits, (u.prompt_tokens + u.completion_tokens)::numeric)`
 
+// 账单总览与额度面板同源：周期起止、今日零点全部由 Go 按网关本地时区算好传入
+// （$2=当前计费周期起点，$3=周期终点，$4=今日零点），不再用数据库
+// date_trunc('month', now())。原因：DB session 时区可能与网关容器不一致，且
+// 支付锚点周期（新购/升级后从支付日起算）与自然月根本不是同一个窗口。
+// credits 单独从 usage_logs 聚合，不 JOIN model_pricing：价格表若存在同名多行，
+// JOIN 会把每条用量复制 N 次、SUM 放大，正是「额度没用完但账单 100%」的成因之一。
+// 余额仍按全部历史累计（账单概念），只有「本周期」统计才受 $2/$3 约束。
 const userUsageOverviewSQL = `WITH costs AS (
 	SELECT u.created_at,
-	       (u.prompt_tokens + u.completion_tokens)::bigint AS tokens,
-	       ` + userUsageCreditsExpr + ` AS credits,
+	       (u.prompt_tokens + u.completion_tokens)::numeric AS tokens,
 	       ` + userUsageCostExpr + ` AS cost
 	FROM usage_logs u
 	LEFT JOIN model_pricing mp ON mp.model = u.model_resolved
 	WHERE u.tenant_id = $1
+), period_credits AS (
+	SELECT COALESCE(SUM(` + userUsageCreditsExpr + `), 0)::float8 AS total
+	FROM usage_logs u
+	WHERE u.tenant_id = $1 AND u.created_at >= $2 AND u.created_at < $3
 ), ledger AS (
 	SELECT COALESCE(SUM(amount), 0)::float8 AS total
 	FROM billing_ledger
 	WHERE tenant_id = $1 AND entry_type IN ('recharge', 'refund', 'adjustment')
 )
 SELECT
-	COALESCE((SELECT SUM(tokens) FROM costs WHERE created_at >= date_trunc('month', now())), 0)::bigint,
-	COALESCE((SELECT SUM(cost) FROM costs WHERE created_at >= date_trunc('month', now())), 0)::float8,
-	COALESCE((SELECT SUM(tokens) FROM costs WHERE created_at >= date_trunc('day', now())), 0)::bigint,
+	COALESCE((SELECT SUM(tokens) FROM costs WHERE created_at >= $2 AND created_at < $3), 0)::bigint,
+	COALESCE((SELECT SUM(cost) FROM costs WHERE created_at >= $2 AND created_at < $3), 0)::float8,
+	COALESCE((SELECT SUM(tokens) FROM costs WHERE created_at >= $4), 0)::bigint,
 	(SELECT total FROM ledger) - COALESCE((SELECT SUM(cost) FROM costs), 0)::float8,
-	COALESCE((SELECT SUM(credits) FROM costs WHERE created_at >= date_trunc('month', now())), 0)::float8`
+	(SELECT total FROM period_credits)::float8`
 
 const userUsageDailySQL = `SELECT to_char(u.created_at, 'YYYY-MM-DD') AS day,
 	SUM(u.prompt_tokens + u.completion_tokens)::bigint AS tokens,
@@ -103,6 +115,7 @@ func (a *API) tenantIDForUser(ctx context.Context, userID string) string {
 func (a *API) userUsage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	days := parseUsageDays(r.URL.Query().Get("days"))
+	now := time.Now()
 	tenantID := a.tenantIDForUser(ctx, userIDFrom(r))
 	if tenantID == "" {
 		writeJSON(w, 200, map[string]any{
@@ -111,17 +124,23 @@ func (a *API) userUsage(w http.ResponseWriter, r *http.Request) {
 				"plan": "未购买", "month_tokens": 0, "today_tokens": 0,
 				"month_cost": 0, "balance": 0, "monthly_token_limit": 0, "remaining_tokens": 0,
 				"monthly_credit_limit": 0, "month_credits": 0, "remaining_credits": 0,
+				"ledger_month_credits": 0,
 			},
+			"credits_source": "none", "billing_period_start": "", "monthly_reset_at": "",
 			"daily": []userUsagePoint{}, "by_model": []userUsagePoint{}, "recharges": []userRechargeRow{},
 			"note": "购买套餐并支付成功后即可查看用量与账单",
 		})
 		return
 	}
 
+	// 与 /limits、/my-plan、升级补差价共用同一份「当前计费周期已用点数」。
+	cycleUsed, creditsSource, periodStart, periodEnd := a.currentCycleCredits(ctx, tenantID, now)
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+
 	var monthTokens, todayTokens int64
-	var monthCost, balance, monthCredits float64
-	if err := a.pg.QueryRow(ctx, userUsageOverviewSQL, tenantID).Scan(
-		&monthTokens, &monthCost, &todayTokens, &balance, &monthCredits,
+	var monthCost, balance, ledgerMonthCredits float64
+	if err := a.pg.QueryRow(ctx, userUsageOverviewSQL, tenantID, periodStart, periodEnd, dayStart).Scan(
+		&monthTokens, &monthCost, &todayTokens, &balance, &ledgerMonthCredits,
 	); err != nil && err != pgx.ErrNoRows {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
@@ -129,10 +148,15 @@ func (a *API) userUsage(w http.ResponseWriter, r *http.Request) {
 
 	var planName string
 	var monthlyLimit int64
+	// 套餐额度必须与额度面板读同一行：用 EffectivePlanIDExpr（降级预约到期后
+	// 自动按低档）+ status='active' + LIMIT 1。旧写法用 s.plan_id、无状态过滤、
+	// 无 LIMIT，多行订阅时会取到另一档额度，导致 used/limit 百分比失真。
 	if err := a.pg.QueryRow(ctx, `
 		SELECT COALESCE(p.name, '未设置'), COALESCE(p.monthly_token_limit, 0)::bigint
-		FROM subscriptions s LEFT JOIN plans p ON p.id = s.plan_id
-		WHERE s.tenant_id = $1`, tenantID).Scan(&planName, &monthlyLimit); err != nil {
+		FROM subscriptions s
+		LEFT JOIN plans p ON p.id = `+billing.EffectivePlanIDExpr+`
+		WHERE s.tenant_id = $1 AND s.status = 'active'
+		LIMIT 1`, tenantID).Scan(&planName, &monthlyLimit); err != nil {
 		planName = "未设置"
 		monthlyLimit = 0
 	}
@@ -140,8 +164,9 @@ func (a *API) userUsage(w http.ResponseWriter, r *http.Request) {
 	if remaining < 0 {
 		remaining = 0
 	}
-	// 点数额度是网关真正会拦截的硬闸，按倍率折算后与 Redis 月度计数同口径。
-	remainingCredits := float64(monthlyLimit) - monthCredits
+	// 点数额度是网关真正会拦截的硬闸；已用点数取 currentCycleCredits，
+	// 与上方额度面板完全同源，不再出现「额度没用完、账单却 100%」。
+	remainingCredits := float64(monthlyLimit) - cycleUsed
 	if remainingCredits < 0 {
 		remainingCredits = 0
 	}
@@ -168,13 +193,17 @@ func (a *API) userUsage(w http.ResponseWriter, r *http.Request) {
 			"plan": planName, "month_tokens": monthTokens, "today_tokens": todayTokens,
 			"month_cost": monthCost, "balance": balance,
 			"monthly_token_limit": monthlyLimit, "remaining_tokens": remaining,
-			"monthly_credit_limit": monthlyLimit, "month_credits": monthCredits,
-			"remaining_credits": remainingCredits,
+			"monthly_credit_limit": monthlyLimit, "month_credits": cycleUsed,
+			"remaining_credits":    remainingCredits,
+			"ledger_month_credits": ledgerMonthCredits,
 		},
-		"daily":     points,
-		"by_model":  byModel,
-		"recharges": recharges,
-		"note":      "费用按调用时固化的价格快照计算，改价不影响历史账单；点数按模型倍率扣减，是套餐真正的调用上限。",
+		"credits_source":       creditsSource,
+		"billing_period_start": periodStart.Format(time.RFC3339),
+		"monthly_reset_at":     periodEnd.Format(time.RFC3339),
+		"daily":                points,
+		"by_model":             byModel,
+		"recharges":            recharges,
+		"note":                 "费用按调用时固化的价格快照计算，改价不影响历史账单；点数按模型倍率扣减，是套餐真正的调用上限。已用点数与上方「额度与用量」面板同源（当前计费周期 + 网关硬闸计数器）。",
 	})
 }
 

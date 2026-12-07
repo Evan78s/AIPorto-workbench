@@ -442,25 +442,23 @@ func (a *API) userLimits(w http.ResponseWriter, r *http.Request) {
 	_ = a.pg.QueryRow(ctx, userLimitsBalanceSQL, tenantID).Scan(&balance)
 	resp.Balance = balance
 
-	ledgerMonthUsed := 0.0
 	ledgerDayUsed := 0.0
 	for _, k := range keyRows {
-		ledgerMonthUsed += k.monthCredits
 		ledgerDayUsed += k.todayCredits
 	}
 
+	// 月点数与 /usage（账单总览）、/my-plan、升级补差价共用
+	// currentCycleCredits：同一周期、同一计数器，从根上避免
+	// 「额度面板显示没用完、账单总览却显示 100%」两套数字打架。
+	cycleUsed, cycleSource, _, _ := a.currentCycleCredits(ctx, tenantID, now)
 	resp.Source = "redis"
-	resp.SourceNote = "实时口径：已用点数直接读取网关限流计数器（含正在处理中的请求预扣）；请求是否放行还取决于本次请求的预扣量，详见下方 429 诊断。"
-	if !counters.ok {
+	resp.SourceNote = "实时口径：已用点数直接读取网关限流计数器（含正在处理中的请求预扣）；请求是否放行还取决于本次请求的预扣量，详见下方 429 诊断。与「用量与账单」页的本计费周期点数同源。"
+	if cycleSource != "redis" {
 		resp.Source = "ledger"
-		resp.SourceNote = "账单口径：限流计数器暂不可用，已用点数按已入账的用量统计，可能比实时值略小。"
+		resp.SourceNote = "账单口径：限流计数器暂不可用，已用点数按当前计费周期内已入账的用量统计，可能比实时值略小。"
 	}
 
-	monthUsed := ledgerMonthUsed
-	if counters.ok {
-		monthUsed = counters.month
-	}
-	resp.Monthly = newLimitGauge(monthUsed, float64(monthlyLimit))
+	resp.Monthly = newLimitGauge(cycleUsed, float64(monthlyLimit))
 
 	// 四个维度的额度数值全部来自 plans，计数器也按 tenantID 分区：
 	// 一个账户只有一份额度，所有 Key 共享，不再出现「多把 Key 上限不同」。

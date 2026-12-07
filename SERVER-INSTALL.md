@@ -320,13 +320,18 @@ bash scripts/fix-upgrade-merge.sh          # 只读预演，先看「将被停�
 bash scripts/fix-upgrade-merge.sh --apply  # 单事务：只留最早一把 Key、停用其余、清废明文
 bash scripts/fix-upgrade-merge.sh --verify # 验收（①/② 应为空）
 
-# 2. 价格倍率与三档套餐（默认只读预演，--apply 才写库）
+# 2. 价格倍率与各档套餐（默认只读预演，--apply 才写库）
 bash scripts/apply-pricing.sh
 bash scripts/apply-pricing.sh --apply
 bash scripts/apply-pricing.sh --verify     # 重点看 ① 未配价格的启用路由、⑤ 存量套餐/多 Key 残留
+
+# 3. 存量遗留套餐对齐（后台重建过 plans 表才需要；目标档涉及用户权益，先看建议档）
+bash scripts/fix-legacy-plans.sh                       # 只读预演：遗留套餐 / 受影响订阅 / 建议档
+bash scripts/fix-legacy-plans.sh --to starter --apply  # --to 按报告决定
+bash scripts/fix-legacy-plans.sh --verify              # 验收（① 应为空）
 ```
 
-`--apply` 会停用多余的 Key（立刻 401），务必先确认预演报告 ② 的前缀清单。被清掉一次性明文的用户到用户端 `/keys` 页验证密码轮换即可拿到有效新 Key。`apply-pricing.sh --verify` 的 ⑤ 列出「订阅档位低于已付最高档 / 多把 active Key」，非空就再跑一次合并脚本。详见 `PRICING-SETUP.md` §9。
+`--apply` 会停用多余的 Key（立刻 401），务必先确认预演报告 ② 的前缀清单。被清掉一次性明文的用户到用户端 `/keys` 页验证密码轮换即可拿到有效新 Key。`apply-pricing.sh --verify` 的 ⑤ 列出「订阅档位低于已付最高档 / 多把 active Key」，非空就再跑一次合并脚本。`fix-legacy-plans.sh` 迁移订阅后还要按**真实模型名**补齐倍率并复查 `--verify` ①，否则漏配路由会走兜底倍率、额度再大也会立刻 429。详见 `PRICING-SETUP.md` §9 与 §10。
 
 ---
 
@@ -374,6 +379,9 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/api/admin/tenants
 | 升级后 `/quota` 月点数没有清零 | 新版升级在支付时刻写入 `subscriptions.period_start=now()`，月计数器按新周期换 key，支付成功后月用量应清零并立即获得完整新套餐额度，「周期重置」显示支付时刻 + 1 个日历月。若仍显示旧用量：确认 `008_billing_period.sql` 已执行、鉴权缓存前缀已是 `gw:auth:v4:*`（旧 v3 缓存存的是按 Key 快照额度，不会命中），并让用户刷新页面。存量订阅（`period_start=NULL`）仍按自然月次月 1 号重置，属预期 |
 | 客户 key 明文找不到了 | 服务端只存摘要，无法找回。让用户在「API Key」页 `/keys` 验证登录密码自助轮换（旧 Key 立即停用）；运营后台补发会先停用该租户所有 active Key，仅用于首次购买单 |
 | 同一账户多把 Key 额度不一致 / 日额度被放大成好几份 | 旧口径按 `<keyID>` 分区计数。新口径四个维度全部按 `tenantID` 分区、额度取 `plans`，所有 Key 共用一份。升级到新版后跑 `scripts/fix-upgrade-merge.sh --apply` 收敛成一把 Key；鉴权缓存前缀 `gw:auth:v4:` 会让旧按 Key 的缓存自然失效 |
+| `/plans` 升级补差价「没计算」：所有档都显示补差价 = 新套餐全价、抵扣 ¥0 | 存量订阅仍指向后台重建 `plans` 表前的遗留套餐行（`price_per_month=0`、月点数/日点数都是旧口径），`residual = 0 × r = 0`。新版已用「最近一笔 paid 订单实收金额」还原旧套餐月费并在报价里返回 `price_source` / `price_note`；**彻底解决**要跑 `bash scripts/fix-legacy-plans.sh` 预演后 `--to <code> --apply` 把老订阅迁到现行套餐。详见 `PRICING-SETUP.md` §10 |
+| `/usage`「额度与用量」显示没用完，「本月账单总览」却显示已用 100% | 旧版额度面板读 Redis 硬闸计数器、账单读 `usage_logs` 自然月累计，两套分子；且账单的套餐额度查询可能取到另一档。新版四处共用 `currentCycleCredits`（同一 `quota.CreditPeriod` 周期 + 同一计数器）、周期边界由 Go 传入，两处百分比必然一致。升级到含该修复的版本即可，无需改数据。详见 `PRICING-SETUP.md` §10 |
+| 额度数字很小（如月 50 万点 / 日 2 万点），请求全部 429 | 存量订阅挂在旧口径套餐上，配合未配价格模型的兜底倍率（约 170），一次请求预扣约 69 万点就超过日闸。按上一条把订阅对齐到现行套餐后，再到「套餐与价格」按**真实模型名**补倍率、跑 `apply-pricing.sh --verify` ① 确认漏配路由为空；否则换了套餐仍会立刻 429 |
 | 客户请求返回 404 `UnsupportedModel` / `does not support the agent plan feature`（附 volcengine.com/docs/82379/2366394 链接） | **不是**客户 Key、额度、网络或模型别名的问题，也不是网关报错——这是火山方舟上游原样透传的错误。说明该别名对应通道的 Base URL 是 **Agent/Coding Plan 订阅套餐端点**（`/api/plan/v3` / `/api/coding/v3`），而「真实模型」不在套餐支持清单里。最常见成因：新建通道时「真实模型」留空，系统自动回退成别名（如 `deepseek-flash`），而订阅套餐不支持自动拉取模型、也不接受按量别名。到后台「简易设置」编辑该通道：① **推荐**把 Base URL 改成按量计费端点（方舟 `https://ark.cn-beijing.volces.com/api/v3` 或 DeepSeek 官方 `https://api.deepseek.com`）、换用对应的**按量 Key**，「真实模型」填该端点真实存在的模型 ID；② 或把「真实模型」改成套餐清单内的名称（`ark-code-latest`、`deepseek-v4-flash`、`deepseek-v4.1-flash`、`glm-5.4` 等）。**改完真实模型名后，必须在「套餐与价格」按新真实模型名配好倍率并跑 `bash scripts/apply-pricing.sh --verify` ① 确认未配价格的启用路由为空**——`routing.go` 按真实模型名关联价格行，漏配会走兜底倍率、用户点数暴涨立刻 429。改完点「测试」确认返回 200。官方明确订阅套餐的文本生成模型不可用于对外 API 调用，用于对外售卖有套餐停用/封号风险，**不建议作为生产上游**（见 `PRICING-STRATEGY.md` 方舟 Medium 合规提醒） |
 
 ---

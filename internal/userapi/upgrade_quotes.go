@@ -15,14 +15,15 @@ import (
 
 // orderResolution 是一次下单（或报价）的完整判定结果。
 type orderResolution struct {
-	Kind       string       // purchase / upgrade / downgrade
-	Amount     float64      // 本次实收金额（元，精确到分）
-	Currency   string       // CNY 等
-	Subject    string       // 支付渠道商品名
-	From       planQuote    // 升级时的旧套餐；首次购买为零值
-	HasActive  bool         // 是否已有生效中的订阅
-	Meta       *upgradeMeta // 仅升级单有值，将固化进 orders.upgrade_meta
-	UsedSource string
+	Kind        string       // purchase / upgrade / downgrade
+	Amount      float64      // 本次实收金额（元，精确到分）
+	Currency    string       // CNY 等
+	Subject     string       // 支付渠道商品名
+	From        planQuote    // 升级时的旧套餐；首次购买为零值
+	HasActive   bool         // 是否已有生效中的订阅
+	Meta        *upgradeMeta // 仅升级单有值，将固化进 orders.upgrade_meta
+	UsedSource  string
+	PriceSource string // plan / order / missing：旧套餐月费来源，供前端解释抵扣口径
 }
 
 // resolveOrder 判定对目标套餐 to 应走首次购买 / 升级合并 / 降级，并算出实收金额。
@@ -52,6 +53,25 @@ func (a *API) resolveOrder(ctx context.Context, userID string, to planQuote, now
 
 	res.HasActive = true
 	res.From = from
+
+	// 存量订阅常挂在历史遗留套餐上：plans 表重建后旧行仍在，
+	// price_per_month=0（或月点数还是旧口径）。若直接按 0 元算，
+	// residual = 0 × r = 0，补差价恒等于新套餐全价，用户看到的就是
+	// 「升级补差价没有计算、抵扣 ¥0」。这里用最近一笔已支付订单的
+	// 实收金额还原旧套餐月费；取不到则明确告警，不再给出误导性全价。
+	switch {
+	case from.Price > 0:
+		res.PriceSource = "plan"
+	default:
+		if paid, ok := a.legacyPlanPaidPrice(ctx, userID); ok {
+			from.Price = paid
+			res.From = from
+			res.PriceSource = "order"
+		} else {
+			res.PriceSource = "missing"
+		}
+	}
+
 	if from.Currency != "" && to.Currency != "" && from.Currency != to.Currency {
 		return res, fmt.Errorf("%w：%s → %s", ErrUpgradeCurrency, from.Currency, to.Currency)
 	}
@@ -153,6 +173,13 @@ func (a *API) upgradeQuotes(w http.ResponseWriter, r *http.Request) {
 		q["order_kind"] = res.Kind
 		q["amount"] = res.Amount
 		q["has_active"] = res.HasActive
+		q["price_source"] = res.PriceSource
+		if res.PriceSource == "order" {
+			q["price_note"] = fmt.Sprintf("当前套餐未配置月费，已按最近一笔实付订单 ¥%.2f 折算旧套餐剩余价值", res.From.Price)
+		}
+		if res.PriceSource == "missing" {
+			q["warning"] = "当前套餐未配置月费，也查不到历史付款记录，无法核算旧套餐剩余价值抵扣；本次将按新套餐全价计。如需按剩余价值抵扣，请联系运营方对齐存量套餐。"
+		}
 		if res.HasActive {
 			q["current_plan"] = map[string]any{
 				"id": res.From.ID, "code": res.From.Code, "name": res.From.Name,
@@ -170,6 +197,7 @@ func (a *API) upgradeQuotes(w http.ResponseWriter, r *http.Request) {
 				"full_price":         m.FullPrice,
 				"residual_credit":    m.ResidualCredit,
 				"from_price":         m.FromPrice,
+				"price_source":       res.PriceSource,
 				"remaining_ratio":    m.RemainingRatio,
 				"from_monthly":       m.FromMonthly,
 				"to_monthly":         m.ToMonthly,

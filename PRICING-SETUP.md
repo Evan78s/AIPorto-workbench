@@ -513,4 +513,56 @@ bash scripts/fix-upgrade-merge.sh --apply --keep-extra-keys
 
 ---
 
+## 10. 存量遗留套餐对齐与账单口径修复（2026-12-06 工单）
+
+### 10.1 两个典型症状与根因
+
+| 症状 | 根因 |
+| --- | --- |
+| `/plans` 升级补差价「没计算」：所有档都显示补差价 = 新套餐全价、抵扣 ¥0 | 运营重建 `plans` 表后，存量 `subscriptions.plan_id` 仍指向旧套餐行（如 `pro-monthly`：`price_per_month=0`、月点数 500000、日 20000，全是旧口径）。`residual = P_old × r = 0`，实付恒等于新套餐全价。用户真实付过的月费在 `orders.amount`（¥49 / ¥99），不在旧套餐行上 |
+| `/usage`「额度与用量」显示 72.2% 没用完，「本月账单总览」却显示已用 100% | 额度面板读 Redis 硬闸计数器 `gw:cr:month:<tenant>:<YYYYMM>`（361,096 点），账单总览读 `usage_logs` 按 DB `date_trunc('month', now())` 的自然月累计（544,366 点）——分子来自两套数据源；且账单的套餐额度查询用 `s.plan_id`、无 `status='active'` / `LIMIT 1`，可能取到另一档额度 |
+
+### 10.2 代码侧已修（部署即生效，无需人工执行）
+
+- `currentCycleCredits` 成为「当前计费周期已用点数」的唯一入口，`/limits`、`/usage`、`/my-plan`、升级补差价四处共用：周期统一由 `quota.CreditPeriod` 派生，Redis 优先，降级到 `usage_logs` 时严格限定 `[周期起点, 周期终点)`。
+- `userUsageOverviewSQL` 不再用 `date_trunc`，周期边界由 Go 传入 `$2/$3/$4`；`credits` 不与 `model_pricing` JOIN，避免同名价格行把点数放大。
+- 账单与 `myPlan` 的套餐额度改用 `billing.EffectivePlanIDExpr` + `status='active'` + `LIMIT 1`，与额度面板读同一行。
+- 旧套餐 `price_per_month <= 0` 时，`legacyPlanPaidPrice` 用最近一笔 `paid` 订单实收金额还原旧套餐月费，报价返回 `price_source` / `price_note`；取不到返回 `warning`。
+- `/plans` 报价接口失败会显式报错并提供「重新加载报价」，不再静默按原价展示。
+
+### 10.3 数据侧仍需运维执行（脚本）
+
+代码只能让数字算对，**存量订阅挂在旧套餐上这件事本身没变**：月点数 50 万、日 2 万（旧口径），配合未配价格模型的兜底倍率（约 170），一次请求预扣约 69 万点 → 任何请求都发不出去。必须把老订阅对齐到现行套餐：
+
+```bash
+# 1. 只读预演：看 ① 遗留套餐、② 受影响的 active 订阅与「建议档」、③ 现行套餐
+bash scripts/fix-legacy-plans.sh
+
+# 2. 按报告选定目标档（涉及用户权益，脚本不擅自决定），单事务写入
+bash scripts/fix-legacy-plans.sh --to starter --apply
+
+# 3. 验收（① 应为空）
+bash scripts/fix-legacy-plans.sh --verify
+```
+
+`--to` 在 `--apply` 时必填，可选 `starter` / `plus` / `standard` / `pro`。报告按「最近一笔已支付订单金额」给出建议：≤¥50 → starter，≤¥150 → plus，≤¥300 → standard，否则 pro。脚本跳过已有降级预约的订阅，**不改 `orders`、不退款、不回填 `period_start`、不动 Redis 用量**。
+
+⚠️ 迁移后立刻做两件事，否则用户仍会被拦：
+
+1. 到「套餐与价格」按**真实模型名**补齐倍率并跑 `bash scripts/apply-pricing.sh --verify` ① 确认「未配价格的启用路由」为空。`routing.go` 按 `r.model` 关联价格行，漏配会走兜底倍率（导入价格表后约 170，基准 10 的 17 倍）。
+2. 等 `AUTH_CACHE_TTL`（默认 60 秒）让 `gw:auth:v4:*` 缓存读到新额度，或让用户重新登录。
+
+### 10.4 回归用例（线上实测数值）
+
+| 项 | 修复前 | 修复后 |
+| --- | --- | --- |
+| 旧套餐月费 | 0（`pro-monthly`） | ¥49（最近 paid 订单实收） |
+| 本周期已用点数 | 额度 361,096 / 账单 544,366 | 两处同为 361,096 |
+| 额度进度 | 额度 72.2% / 账单 100% | 两处同为 72.2% |
+| 升 starter ¥50 实付 | ¥50（抵扣 ¥0） | ¥36.39（抵扣 ¥13.61，剩余 27.78%） |
+
+对应单测：`TestComputeUpgradeWithLegacyPlanPaidPrice`、`TestUsageAndLimitsShareSameUsedCredits`、`TestUserUsageOverviewUsesSharedCycleBounds`。
+
+---
+
 **理论依据与完整价格来源**见 `PRICING-STRATEGY.md`。本手册中的价格基于 2026-12-03 官网核对结果；上游调价后应按同一口径重新计算。

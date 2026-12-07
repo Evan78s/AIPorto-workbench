@@ -5,6 +5,11 @@ import QuotaPanel from '../components/QuotaPanel'
 
 const num = (n) => Number(n || 0).toLocaleString('zh-CN')
 const money = (n) => '¥' + Number(n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 })
+const when = (s) => {
+  if (!s) return '—'
+  const d = new Date(s)
+  return isNaN(d.getTime()) ? '—' : d.toLocaleString('zh-CN', { hour12: false })
+}
 
 function DailyChart({ points }) {
   const max = Math.max(1, ...points.map((p) => Number(p.credits || 0)))
@@ -63,7 +68,8 @@ export default function UsageBilling() {
   const recharges = data.recharges || []
   const limit = Number(o.monthly_credit_limit ?? o.monthly_token_limit ?? 0)
   const used = Number(o.month_credits ?? o.month_tokens ?? 0)
-  const pct = limit > 0 ? Math.min(100, Math.round(used / limit * 100)) : 0
+  // 与额度面板 newLimitGauge 用同一公式（保留 1 位小数），两处百分比完全一致。
+  const pct = limit > 0 ? Math.min(100, Math.round(used / limit * 1000) / 10) : 0
 
   return (
     <div>
@@ -91,9 +97,11 @@ export default function UsageBilling() {
       <QuotaPanel compact />
 
       <div className="card">
-        <h2>本月账单总览</h2>
+        <h2>本计费周期账单总览</h2>
         <p className="muted" style={{ marginTop: 0 }}>
-          下列数字按已入账用量统计（账单口径）；上方额度面板为限流计数器实时口径，包含正在处理请求的预扣，两者可能略有差异。
+          统计周期 <strong>{when(data.billing_period_start)}</strong> ~ <strong>{when(data.monthly_reset_at)}</strong>。
+          已用点数与上方「额度与用量」面板<strong>同源</strong>（同一计费周期、同一网关硬闸计数器，含处理中请求的预扣），因此两处进度一致；下方费用与 token 为已入账账单口径，可能略有差异。
+          {data.credits_source === 'ledger' && ' 当前限流计数器不可用，已用点数按本周期已入账用量统计。'}
         </p>
         <div className="stat-grid">
           <div className="stat"><div className="stat-label">本月点数</div><div className="stat-value">{num(used)}</div></div>
