@@ -110,7 +110,7 @@ curl -N ${endpoint} \\
           <div className="card">
             <h2>③ 发第一个请求</h2>
             <CodeBlock title="curl 示例" code={curlCode} />
-            <p className="muted">把 <code>model</code> 换成上一步复制的模型名即可。若返回 <code>no route for model</code>，说明模型名未配置或厂商密钥未就绪，联系运营方。</p>
+            <p className="muted">把 <code>model</code> 换成上一步复制的模型名即可。若返回 <code>no route for model</code>，说明模型名未配置或上游通道未就绪，联系运营方。</p>
           </div>
         </>
       )}

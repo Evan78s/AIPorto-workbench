@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"aiporto/internal/billing"
+	"aiporto/internal/branding"
 	"aiporto/internal/util"
 )
 
@@ -158,9 +159,12 @@ func (a *API) myPlan(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// listModels 返回当前用户可调用的全部模型：后台接入的所有厂商模型别名 + 真实模型 + 厂商编号。
+// listModels 返回当前用户可调用的全部模型：后台接入的模型别名 + 真实模型 + 白标厂商名。
 // 过滤口径与网关完全一致（路由启用、厂商 active、至少一把活跃 key、全局或本租户专属），
-// 保证用户端「能看到的」一定「调得通」。同一别名挂多家厂商会各占一行，供前端展示可选通道。
+// 保证用户端「能看到的」一定「调得通」。同一别名挂多个上游通道会各占一行，前端按别名聚合。
+// 白标口径：模型名已做 alias → 真实模型映射，厂商编号同样映射为品牌别名
+// （branding.ProviderName），不向客户暴露 deepseek / ark 等上游通道编号；
+// 真实厂商编号仍留在 SQL 里参与去重与排序，运营后台接口不受影响。
 func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var tenantID string
@@ -196,6 +200,8 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
+		// p.code 只参与 SQL 去重 / 排序；对外把厂商编号映射成品牌别名。
+		m.Provider = branding.ProviderName
 		models = append(models, m)
 	}
 	writeJSON(w, 200, map[string]any{"models": models})

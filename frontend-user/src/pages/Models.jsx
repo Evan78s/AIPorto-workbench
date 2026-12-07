@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { userAPI } from '../api'
+import { DISPLAY_PROVIDER } from '../branding'
 
-// 把后端按「别名+厂商」返回的平铺列表，聚合成按别名分组的视图。
-// 同一别名挂多家厂商时，网关会按优先级/权重自动分配，用户只需记住别名。
+// 把后端按「别名 + 通道」返回的平铺列表，聚合成按别名分组的视图。
+// 模型名已做别名映射，厂商名也统一映射成品牌别名（白标），
+// 用户端不展示上游真实厂商编号；同一别名挂多个通道时网关按优先级自动分配。
 function groupByAlias(rows) {
   const map = new Map()
   for (const row of rows) {
@@ -12,7 +14,6 @@ function groupByAlias(rows) {
   }
   return [...map.entries()].map(([alias, items]) => ({
     alias,
-    providers: [...new Set(items.map((i) => i.provider))],
     models: [...new Set(items.map((i) => i.model))],
   }))
 }
@@ -34,8 +35,7 @@ export default function Models() {
   const groups = useMemo(() => groupByAlias(rows), [rows])
   const visible = groups.filter((g) =>
     !filter || g.alias.toLowerCase().includes(filter.toLowerCase()) ||
-    g.models.some((m) => m.toLowerCase().includes(filter.toLowerCase())) ||
-    g.providers.some((p) => p.toLowerCase().includes(filter.toLowerCase())))
+    g.models.some((m) => m.toLowerCase().includes(filter.toLowerCase())))
 
   function copy(text) {
     navigator.clipboard?.writeText(text).then(() => {
@@ -49,7 +49,7 @@ export default function Models() {
       <h1>可用模型</h1>
       <p className="muted">
         这里是运营方已在后台接入、并且你当前账号可以调用的全部模型。调用时把 <code>model</code> 字段填成下面的<strong>模型别名</strong>即可；
-        同一别名若有多家厂商，网关会自动按优先级分配，你无需关心具体厂商。
+        模型名由网关统一映射，厂商统一显示为 <strong>{DISPLAY_PROVIDER}</strong>，底层通道由网关按优先级自动分配，你无需关心。
       </p>
 
       {loading && <div className="card"><p className="muted">加载中…</p></div>}
@@ -59,7 +59,7 @@ export default function Models() {
           <div className="card">
             <div className="models-toolbar">
               <input
-                placeholder="搜索别名 / 模型 / 厂商"
+                placeholder="搜索别名 / 真实模型"
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
               />
@@ -79,7 +79,7 @@ export default function Models() {
                   </div>
                   <div className="model-meta">
                     <div><span>真实模型</span>{g.models.join(' / ')}</div>
-                    <div><span>厂商</span>{g.providers.join(' / ')}</div>
+                    <div><span>厂商</span>{DISPLAY_PROVIDER}</div>
                   </div>
                 </div>
               ))}
@@ -93,7 +93,7 @@ export default function Models() {
               也可以调用 <code>GET /v1/models</code> 让程序自动获取当前可用模型列表。
             </p>
             <p className="muted">
-              还没有 API Key？先到 <Link to="/plans">选择套餐</Link>，支付后到 <Link to="/orders">我的订单</Link> 领取。
+              还没有 API Key？先到 <Link to="/plans">选择套餐</Link>，支付后到 <Link to="/keys">API Key 页</Link> 领取（一个账户只有一把）。
               完整示例见 <Link to="/docs">接入指南</Link>。
             </p>
           </div>

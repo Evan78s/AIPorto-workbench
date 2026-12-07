@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { userAPI } from '../api'
+import { DISPLAY_PROVIDER } from '../branding'
 
 const num = (n) => Number(n || 0).toLocaleString()
 
@@ -45,7 +46,7 @@ export default function Workbench() {
     userAPI.config().then(setConfig).catch(() => {})
   }, [])
 
-  // 按别名去重，供下拉与列表使用（同一别名多家厂商只显示一次）。
+  // 按别名去重，供下拉与列表使用（同一别名挂多个上游通道只显示一次）。
   const aliases = useMemo(() => [...new Set(models.map((m) => m.alias))], [models])
   const visibleAliases = aliases.filter((a) => !filter || a.toLowerCase().includes(filter.toLowerCase()))
 
@@ -96,7 +97,7 @@ Model:         ${modelAlias}`
             </select>
             <button type="button" className="secondary" onClick={() => copyText(modelAlias, '✓ 模型别名已复制')}>复制别名</button>
           </div>
-          <p className="muted">模型名就是代码里填的 <code>model</code> 值（网关里叫别名）；运营方可直接用 <code>deepseek-chat</code> 等厂商官方名，客户端填法与 DeepSeek 官方一致。同一模型名有多家厂商时网关自动分配。共 {aliases.length} 个可用模型。</p>
+          <p className="muted">模型名就是代码里填的 <code>model</code> 值（网关里叫别名），由网关映射到真实模型；运营方也可用 <code>deepseek-chat</code> 等官方名，客户端填法与 DeepSeek 官方一致。厂商统一显示为 <strong>{DISPLAY_PROVIDER}</strong>，同一模型名有多个通道时网关自动分配。共 {aliases.length} 个可用模型。</p>
         </div>
         <div className="kv-table-wrap">
           <table className="kv-table">
@@ -134,7 +135,7 @@ Model:         ${modelAlias}`
                   </div>
                   <div className="model-meta">
                     <div><span>真实模型</span>{[...new Set(rows.map((r) => r.model))].join(' / ')}</div>
-                    <div><span>厂商</span>{[...new Set(rows.map((r) => r.provider))].join(' / ')}</div>
+                    <div><span>厂商</span>{DISPLAY_PROVIDER}</div>
                   </div>
                 </div>
               )

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"aiporto/internal/auth"
+	"aiporto/internal/branding"
 	"aiporto/internal/metering"
 	"aiporto/internal/metrics"
 	"aiporto/internal/quota"
@@ -42,6 +43,7 @@ func New(a *auth.Authenticator, l *quota.Limiter, r *routing.Router, rep *meteri
 
 // ServeModels 实现 OpenAI 兼容的 GET /v1/models：返回当前客户 Key 所属租户可调用的全部模型别名。
 // 与对话请求共用同一套路由过滤条件，保证「列表里能看到的」就一定「调得通」。
+// owned_by 用品牌别名白标，不暴露上游真实厂商（与 /api/user/models 的 provider 同源）。
 func (h *Handler) ServeModels(w http.ResponseWriter, r *http.Request) {
 	identity, err := h.authn.Authenticate(r.Context(), r.Header.Get("Authorization"))
 	if err != nil {
@@ -61,7 +63,7 @@ func (h *Handler) ServeModels(w http.ResponseWriter, r *http.Request) {
 	}
 	data := make([]modelObject, 0, len(aliases))
 	for _, alias := range aliases {
-		data = append(data, modelObject{ID: alias, Object: "model", Created: time.Now().Unix(), OwnedBy: "aiporto"})
+		data = append(data, modelObject{ID: alias, Object: "model", Created: time.Now().Unix(), OwnedBy: branding.ProviderName})
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
