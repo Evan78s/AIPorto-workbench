@@ -64,7 +64,10 @@ const userLimitsKeysSQL = `
 // 生效倍率与 routing.routesSQL 的 GREATEST 口径一致：没配价格的模型按
 // max(配置兜底倍率, 价格表当前最大倍率) 预扣。用同一个值估算单次请求预扣，
 // 才能解释「进度条没到 100% 却返回 429 daily_credits」。
-const userLimitsMaxMultiplierSQL = `SELECT COALESCE(MAX(credit_multiplier)::float8, 0) FROM model_pricing`
+// 与 routing.routesSQL / consoleapi.pricingFallbackMaxSQL 同口径：
+// 兜底取三类倍率最大值，避免新的客户价倍率普遍低于旧口径时把兜底降下来。
+const userLimitsMaxMultiplierSQL = `SELECT COALESCE(GREATEST(MAX(credit_multiplier)::float8,
+       MAX(input_multiplier)::float8, MAX(output_multiplier)::float8), 0) FROM model_pricing`
 
 // 余额只用于账单展示，不参与调用拦截；口径与 userUsageOverviewSQL 一致。
 const userLimitsBalanceSQL = `

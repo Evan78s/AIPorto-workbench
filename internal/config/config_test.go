@@ -109,3 +109,51 @@ func TestPricingFallbackRejectsInvalidValues(t *testing.T) {
 		}
 	})
 }
+
+// v7 对外定价系数 k：客户价 = 官方按量原价 × k，默认 0.9（比官方便宜 10%）。
+// k 非法时建议倍率会变成 0 或把客户点数放大到离谱，必须在 Load() 阶段拒绝。
+func TestPricingCustomerCoefficient(t *testing.T) {
+	setPricingTestEnv(t, "", "")
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load with defaults: %v", err)
+	}
+	if c.PricingCustomerCoefficient != defaultPricingCustomerCoefficient {
+		t.Fatalf("默认 k = %v，应为 %v", c.PricingCustomerCoefficient, defaultPricingCustomerCoefficient)
+	}
+	// 显式锁死 0.9：k 一旦变化，PRICING-CONFIG.csv 的建议倍率与全部定价文档都要同步复核。
+	if defaultPricingCustomerCoefficient != 0.9 {
+		t.Fatalf("对外系数已变更为 %v，需同步复核建议倍率与定价文档", defaultPricingCustomerCoefficient)
+	}
+
+	t.Setenv("PRICING_CUSTOMER_COEFFICIENT", "0.75")
+	c, err = Load()
+	if err != nil {
+		t.Fatalf("Load with k override: %v", err)
+	}
+	if c.PricingCustomerCoefficient != 0.75 {
+		t.Fatalf("env override k = %v, want 0.75", c.PricingCustomerCoefficient)
+	}
+
+	for _, v := range []string{"0", "-1", "NaN", "Inf", "+Inf", "-Inf", "10.1", "1001"} {
+		t.Run("k="+v, func(t *testing.T) {
+			setPricingTestEnv(t, "80", "0.8")
+			t.Setenv("PRICING_CUSTOMER_COEFFICIENT", v)
+			if _, err := Load(); err == nil {
+				t.Fatalf("PRICING_CUSTOMER_COEFFICIENT=%q must be rejected", v)
+			}
+		})
+	}
+	// 非数字字符串由 envFloat 回退默认值，不应报错。
+	t.Run("garbage falls back", func(t *testing.T) {
+		setPricingTestEnv(t, "80", "0.8")
+		t.Setenv("PRICING_CUSTOMER_COEFFICIENT", "abc")
+		c, err := Load()
+		if err != nil {
+			t.Fatalf("non-numeric should fall back to default k: %v", err)
+		}
+		if c.PricingCustomerCoefficient != defaultPricingCustomerCoefficient {
+			t.Fatalf("non-numeric did not fall back: %v", c.PricingCustomerCoefficient)
+		}
+	})
+}

@@ -38,10 +38,17 @@ type Candidate struct {
 	KeyHint  string
 
 	// 计费三件套随路由缓存一起加载，避免每次请求再查库：
-	// Multiplier 是该真实模型的点数倍率，InputPrice/OutputPrice 是写用量日志时的价格快照。
+	// Multiplier 是旧口径的单点数倍率，InputPrice/OutputPrice 是写用量日志时的价格快照。
 	Multiplier  float64
 	InputPrice  float64
 	OutputPrice float64
+
+	// 分开计费（v7）：客户价 = 官方按量原价 × k，输入 / 输出各一个倍率。
+	// Split 为 true 时代理层用 InputMultiplier/OutputMultiplier 分别折算点数；
+	// false 表示 model_pricing 两列任一为 NULL，完全回退旧 Multiplier 口径。
+	Split            bool
+	InputMultiplier  float64
+	OutputMultiplier float64
 }
 
 type upstreamKey struct {
@@ -52,12 +59,15 @@ type upstreamKey struct {
 }
 
 type route struct {
-	provider    Provider
-	model       string
-	keys        []upstreamKey
-	multiplier  float64
-	inputPrice  float64
-	outputPrice float64
+	provider         Provider
+	model            string
+	keys             []upstreamKey
+	multiplier       float64
+	inputPrice       float64
+	outputPrice      float64
+	split            bool
+	inputMultiplier  float64
+	outputMultiplier float64
 }
 
 type cacheEntry struct {
@@ -125,14 +135,17 @@ func (r *Router) Resolve(ctx context.Context, tenantID, model string) ([]Candida
 				continue
 			}
 			out = append(out, Candidate{
-				Provider:    rt.provider,
-				Model:       rt.model,
-				KeyID:       k.id,
-				PlainKey:    plain,
-				KeyHint:     k.hint,
-				Multiplier:  rt.multiplier,
-				InputPrice:  rt.inputPrice,
-				OutputPrice: rt.outputPrice,
+				Provider:         rt.provider,
+				Model:            rt.model,
+				KeyID:            k.id,
+				PlainKey:         plain,
+				KeyHint:          k.hint,
+				Multiplier:       rt.multiplier,
+				InputPrice:       rt.inputPrice,
+				OutputPrice:      rt.outputPrice,
+				Split:            rt.split,
+				InputMultiplier:  rt.inputMultiplier,
+				OutputMultiplier: rt.outputMultiplier,
 			})
 		}
 	}
@@ -216,10 +229,16 @@ func pickByWeight(keys []upstreamKey, tick uint64) int {
 // GREATEST(NULL, 0) = 0 → NULLIF(..., 0) = NULL → COALESCE 命中 fb.mult；
 // 倍率填 0 / 负数也走同一分支。请勿改成标准 SQL 风格的 NULL 传播写法。
 // $1=tenant_id  $2=兜底倍率下限  $3=每点成本上界（元/百万点）
+//
+// v7 分开计费：额外带出 input_multiplier / output_multiplier 两列，未回填（NULL）时为 0，
+// Go 侧据此判定回退旧单倍率。fb.mult 同时取三类倍率的最大值，保证新列上架后
+// 漏配价格的模型仍按最贵口径扣点，不会因为新列普遍比旧列低而降低兜底。
 const routesSQL = `
 		WITH fb AS (
 			SELECT GREATEST($2::float8,
-			                COALESCE((SELECT MAX(credit_multiplier)::float8 FROM model_pricing), 0)) AS mult,
+			                COALESCE((SELECT MAX(credit_multiplier)::float8 FROM model_pricing), 0),
+			                COALESCE((SELECT MAX(input_multiplier)::float8 FROM model_pricing), 0),
+			                COALESCE((SELECT MAX(output_multiplier)::float8 FROM model_pricing), 0)) AS mult,
 			       $3::float8 AS cost_per_1m
 		)
 		SELECT r.model_alias, r.priority,
@@ -227,7 +246,9 @@ const routesSQL = `
 		       k.id::text, k.encrypted_key, k.key_hint, k.weight,
 		       COALESCE(NULLIF(GREATEST(mp.credit_multiplier::float8, 0), 0), fb.mult),
 		       COALESCE(mp.input_price_per_1m::float8, fb.mult * fb.cost_per_1m),
-		       COALESCE(mp.output_price_per_1m::float8, fb.mult * fb.cost_per_1m)
+		       COALESCE(mp.output_price_per_1m::float8, fb.mult * fb.cost_per_1m),
+		       COALESCE(GREATEST(mp.input_multiplier::float8, 0), 0),
+		       COALESCE(GREATEST(mp.output_multiplier::float8, 0), 0)
 		FROM routing_rules r
 		JOIN upstream_providers p ON p.id = r.provider_id AND p.status = 'active'
 		JOIN upstream_keys k ON k.provider_id = p.id AND k.status = 'active'
@@ -260,10 +281,11 @@ func (r *Router) routesFor(ctx context.Context, tenantID string) (map[string][]r
 	for rows.Next() {
 		var alias, providerID, code, baseURL, protocol, model, keyID, hint string
 		var priority, weight int
-		var multiplier, inputPrice, outputPrice float64
+		var multiplier, inputPrice, outputPrice, splitIn, splitOut float64
 		var enc []byte
 		if err := rows.Scan(&alias, &priority, &providerID, &code, &baseURL, &protocol, &model,
-			&keyID, &enc, &hint, &weight, &multiplier, &inputPrice, &outputPrice); err != nil {
+			&keyID, &enc, &hint, &weight, &multiplier, &inputPrice, &outputPrice,
+			&splitIn, &splitOut); err != nil {
 			return nil, err
 		}
 		// 倍率异常值兜底：漏配价格 / 填 0 或负数时按兜底倍率处理，绝不让额度被放大或负数抵扣。
@@ -271,6 +293,13 @@ func (r *Router) routesFor(ctx context.Context, tenantID string) (map[string][]r
 		multiplier = normalizeMultiplier(multiplier, r.fallbackMultiplier)
 		inputPrice = normalizePrice(inputPrice, fallbackPrice)
 		outputPrice = normalizePrice(outputPrice, fallbackPrice)
+		// 只有两列都为正才切换到分开计费；任一为 NULL/0/负数都属于「未回填」，
+		// 按旧单倍率执行，保证迁移前后的灰度与回滚都安全。
+		split := splitIn > 0 && splitOut > 0 && !math.IsNaN(splitIn) && !math.IsNaN(splitOut) &&
+			!math.IsInf(splitIn, 0) && !math.IsInf(splitOut, 0)
+		if !split {
+			splitIn, splitOut = 0, 0
+		}
 		idx := -1
 		for i := range result[alias] {
 			if result[alias][i].provider.ID == providerID {
@@ -280,11 +309,14 @@ func (r *Router) routesFor(ctx context.Context, tenantID string) (map[string][]r
 		}
 		if idx < 0 {
 			result[alias] = append(result[alias], route{
-				provider:    Provider{ID: providerID, Code: code, BaseURL: baseURL, Protocol: protocol},
-				model:       model,
-				multiplier:  multiplier,
-				inputPrice:  inputPrice,
-				outputPrice: outputPrice,
+				provider:         Provider{ID: providerID, Code: code, BaseURL: baseURL, Protocol: protocol},
+				model:            model,
+				multiplier:       multiplier,
+				inputPrice:       inputPrice,
+				outputPrice:      outputPrice,
+				split:            split,
+				inputMultiplier:  splitIn,
+				outputMultiplier: splitOut,
 			})
 			idx = len(result[alias]) - 1
 		}

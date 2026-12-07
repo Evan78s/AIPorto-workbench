@@ -167,6 +167,7 @@ func TestGroupPricingRoutes(t *testing.T) {
 // 且倍率按上游原价 W/0.8 算（不受上浮 20% 影响）。
 func TestSelectBulkPricingItems(t *testing.T) {
 	const baseCost = 0.8
+	const coefficient = config.DefaultPricingCustomerCoefficient
 	fallback := config.DefaultPricingFallbackMultiplier
 	routes := []pricingRouteRow{
 		{model: "deepseek-flash", alias: "ds", provider: "p1", enabled: true},
@@ -177,7 +178,7 @@ func TestSelectBulkPricingItems(t *testing.T) {
 	}
 	configured := map[string]configuredPriceRow{"qwen-plus": {in: 4.8, out: 64, mult: 80}}
 
-	items, skipped := selectBulkPricingItems(routes, configured, nil, true, false, baseCost, fallback)
+	items, skipped := selectBulkPricingItems(routes, configured, nil, true, false, baseCost, fallback, coefficient)
 	if len(items) != 2 || len(skipped) != 3 {
 		t.Fatalf("默认应保存 2 个、跳过 3 个，实际 saved=%d skipped=%d", len(items), len(skipped))
 	}
@@ -192,17 +193,17 @@ func TestSelectBulkPricingItems(t *testing.T) {
 	}
 
 	// 指定 models 时只处理指定模型。
-	items2, _ := selectBulkPricingItems(routes, nil, map[string]bool{"qwen-plus": true}, true, false, baseCost, fallback)
+	items2, _ := selectBulkPricingItems(routes, nil, map[string]bool{"qwen-plus": true}, true, false, baseCost, fallback, coefficient)
 	if len(items2) != 1 || items2[0].model != "qwen-plus" {
 		t.Errorf("models 过滤失效：%v", items2)
 	}
 	// 显式 include_non_production 后，仅测算行也可写入（仍跳过参考库缺失）。
-	items3, _ := selectBulkPricingItems(routes, nil, nil, true, true, baseCost, fallback)
+	items3, _ := selectBulkPricingItems(routes, nil, nil, true, true, baseCost, fallback, coefficient)
 	if len(items3) != 4 {
 		t.Errorf("include_non_production 应保存 4 个，实际 %d", len(items3))
 	}
 	// only_unconfigured=false 时才允许覆盖已配置价格。
-	items4, _ := selectBulkPricingItems(routes, configured, nil, false, false, baseCost, fallback)
+	items4, _ := selectBulkPricingItems(routes, configured, nil, false, false, baseCost, fallback, coefficient)
 	if len(items4) != 3 {
 		t.Errorf("覆盖模式下应保存 3 个，实际 %d", len(items4))
 	}
@@ -222,6 +223,111 @@ func TestPricingCatalogSQL(t *testing.T) {
 	for _, s := range []string{"INSERT INTO model_pricing", "ON CONFLICT (model)", "DO UPDATE SET", "updated_at=now()"} {
 		if !strings.Contains(pricingUpsertSQL, s) {
 			t.Errorf("pricingUpsertSQL is missing %q", s)
+		}
+	}
+}
+
+// v7 客户价：输入 / 输出倍率必须严格等于官方按量原价 × k，
+// 且与「上浮 20% 展示价」、旧 W/0.8 单倍率完全解耦。
+func TestSuggestedSplitMultipliers(t *testing.T) {
+	const k = 0.9
+	cases := []struct {
+		name    string
+		in, out float64
+		wantIn  float64
+		wantOut float64
+	}{
+		{"deepseek-flash", 2, 8, 1.8, 7.2},
+		{"kimi-k3.1-pro", 13, 68, 11.7, 61.2},
+		{"doubao-mini", 0.05, 0.05, 0.045, 0.045},
+		{"zero price falls back", 0, 8, 0, 0},
+		{"negative falls back", -1, 8, 0, 0},
+		{"bad coefficient falls back", 2, 8, 0, 0},
+	}
+	for _, tc := range cases {
+		kUse := k
+		if tc.name == "bad coefficient falls back" {
+			kUse = 0
+		}
+		mi, mo := suggestedSplitMultipliers(tc.in, tc.out, kUse)
+		if math.Abs(mi-tc.wantIn) > 1e-9 || math.Abs(mo-tc.wantOut) > 1e-9 {
+			t.Errorf("%s: got (%v, %v), want (%v, %v)", tc.name, mi, mo, tc.wantIn, tc.wantOut)
+		}
+	}
+	// 双重加价防护：上浮 20% 的展示价绝不参与客户价倍率。
+	mi, mo := suggestedSplitMultipliers(2*pricingCatalogMarkup, 8*pricingCatalogMarkup, k)
+	if math.Abs(mi-1.8) < 1e-9 && math.Abs(mo-7.2) < 1e-9 {
+		t.Error("客户价倍率被上浮 20% 参考价污染")
+	}
+	// 与旧单倍率口径区分：deepseek-flash 旧 m=10，新输入 1.8 / 输出 7.2。
+	if legacy := suggestedMultiplier(2, 8, 0.8, config.DefaultPricingFallbackMultiplier); math.Abs(legacy-10) > 1e-9 {
+		t.Fatalf("旧单倍率基准被改动：%v", legacy)
+	}
+}
+
+// 只提示、不自动改价：按量 / 混合通道必须给出亏本提示，订阅通道给毛利提示。
+func TestClassifyPricingChannelAndWarning(t *testing.T) {
+	const k = 0.9
+	rows := []pricingRouteRow{
+		{model: "sub-only", alias: "a", enabled: true, baseURL: "https://ark.cn-beijing.volces.com/api/plan/v3"},
+		{model: "sub-only", alias: "b", enabled: true, baseURL: "https://ark.cn-beijing.volces.com/api/coding/v3"},
+		{model: "payg-only", alias: "c", enabled: true, baseURL: "https://ark.cn-beijing.volces.com/api/v3"},
+		{model: "mixed", alias: "d", enabled: true, baseURL: "https://ark.cn-beijing.volces.com/api/plan/v3"},
+		{model: "mixed", alias: "e", enabled: true, baseURL: "https://api.deepseek.com"},
+		{model: "disabled", alias: "f", enabled: false, baseURL: "https://api.deepseek.com"},
+	}
+	for model, want := range map[string]string{
+		"sub-only": "subscription", "payg-only": "payg", "mixed": "mixed", "disabled": "none",
+	} {
+		if got := classifyPricingChannel(rows, model); got != want {
+			t.Errorf("%s: kind = %q, want %q", model, got, want)
+		}
+	}
+	if w := pricingChannelWarning("payg", k); !strings.Contains(w, "-10%") || !strings.Contains(w, "不会自动改价") {
+		t.Errorf("按量通道提示缺少亏本幅度或不自动改价声明：%s", w)
+	}
+	if w := pricingChannelWarning("subscription", k); !strings.Contains(w, "毛利") || !strings.Contains(w, "AFP") {
+		t.Errorf("订阅通道提示缺少毛利或限额说明：%s", w)
+	}
+}
+
+func TestPricingRouteModelsSQLCarriesBaseURL(t *testing.T) {
+	if !strings.Contains(pricingRouteModelsSQL, "p.base_url") {
+		t.Error("pricingRouteModelsSQL 必须带出 base_url，否则无法识别按量 / 订阅套餐通道")
+	}
+	if !strings.Contains(pricingConfiguredSQL, "input_multiplier") || !strings.Contains(pricingConfiguredSQL, "output_multiplier") {
+		t.Error("pricingConfiguredSQL 必须带出分开计费两列")
+	}
+	if !strings.Contains(pricingUpsertSQL, "$9::bool") {
+		t.Error("pricingUpsertSQL 缺少 clear_split 开关")
+	}
+}
+
+// 生效兜底必须取三类倍率最大值：分开计费两列也不能漏，
+// 否则运营手工调高输入/输出倍率后，后台展示与网关 GREATEST 会不一致。
+func TestMaxPricingMultiplier(t *testing.T) {
+	cases := []struct {
+		name            string
+		mult, mIn, mOut float64
+		want            float64
+	}{
+		{"旧单倍率最大（默认 k=0.9 常见）", 10, 1.8, 7.2, 10},
+		{"输出倍率被手工调高", 10, 1.8, 24.3, 24.3},
+		{"输入倍率被手工调高", 10, 30, 7.2, 30},
+		{"两列都未配置（NULL 读成 0）", 10, 0, 0, 10},
+		{"全部为 0", 0, 0, 0, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := maxPricingMultiplier(tc.mult, tc.mIn, tc.mOut); math.Abs(got-tc.want) > 1e-9 {
+				t.Fatalf("= %v, want %v", got, tc.want)
+			}
+		})
+	}
+	// 与 SQL 侧 GREATEST 同源：三类倍率都必须出现在三个 SQL 常量里。
+	for _, s := range []string{"input_multiplier", "output_multiplier", "credit_multiplier"} {
+		if !strings.Contains(pricingFallbackMaxSQL, s) || !strings.Contains(pricingConfiguredSQL, s) {
+			t.Errorf("兜底口径缺少 %q", s)
 		}
 	}
 }

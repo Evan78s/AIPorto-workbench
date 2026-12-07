@@ -163,3 +163,34 @@ func TestCountersAreTenantScoped(t *testing.T) {
 		}
 	}
 }
+
+// 分开计费：输入 / 输出各乘自己的倍率，且必须向上取整。
+// 用 deepseek-flash 官方价 2/8、k=0.9 的客户价 1.8/7.2 做回归。
+func TestEstimateCreditsSplit(t *testing.T) {
+	cases := []struct {
+		name      string
+		in, out   int
+		mIn, mOut float64
+		want      int
+	}{
+		{"8:2 典型 Agent 请求", 800000, 200000, 1.8, 7.2, 2880000},
+		{"纯输入", 100, 0, 1.8, 7.2, 180},
+		{"纯输出", 0, 100, 1.8, 7.2, 720},
+		{"小数向上取整", 1, 1, 1.8001, 7.2001, 10},
+		{"零用量", 0, 0, 1.8, 7.2, 0},
+		{"负数用量按 0", -10, -10, 1.8, 7.2, 0},
+		{"非法倍率收敛到 1", 10, 10, 0, math.NaN(), 20},
+		{"极大倍率封顶", 1000, 1000, 1e300, 1e300, int(^uint(0) >> 1)},
+	}
+	for _, tc := range cases {
+		if got := EstimateCreditsSplit(tc.in, tc.out, tc.mIn, tc.mOut); got != tc.want {
+			t.Errorf("%s: got %d, want %d", tc.name, got, tc.want)
+		}
+	}
+	// 与旧单倍率对比：同一请求旧 m=10 扣 1000 万点，新口径只扣 288 万点。
+	legacy := EstimateCredits(1000000, 10)
+	split := EstimateCreditsSplit(800000, 200000, 1.8, 7.2)
+	if legacy != 10000000 || split != 2880000 || split >= legacy {
+		t.Errorf("分开计费应显著低于旧口径：legacy=%d split=%d", legacy, split)
+	}
+}

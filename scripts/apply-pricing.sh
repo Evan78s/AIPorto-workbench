@@ -25,10 +25,17 @@
 # 可选环境变量：
 #   INCLUDE_ARK_MEDIUM=1   连 8 行方舟 Medium「仅测算」价格也导入（生产不建议）
 #   SKIP_MODELS=模型A,模型B 额外跳过（默认已跳过 qwen-deep-research）
+#   PRICING_CUSTOMER_COEFFICIENT  对外定价系数 k，默认 0.9（与网关 .env 同名变量一致）
 #   COMPOSE_FILE / ENV_FILE 覆盖 compose 与 .env 路径
 #
-# 前提：已升级到点数制版本并执行过 migrations/006_credits.sql
-#       （脚本会检查 model_pricing.credit_multiplier 列，缺失立即报错回滚）。
+# v7 分开计费：导入时同时写 credit_multiplier（旧单倍率，兜底 / 回滚开关）与
+#   input_multiplier / output_multiplier（客户价 = 官方按量原价 × k）。
+#   两列任一为 NULL 时网关回退旧口径，所以必须先跑迁移再回填，可随时置 NULL 回滚。
+#   走订阅套餐通道时 AFP 折算成本约为按量价的 3%–8%，k=0.9 仍有约 93% 毛利；
+#   走按量端点时 k=0.9 会亏约 11%，--verify 会列出这些模型提醒手工调倍率。
+#
+# 前提：已执行 migrations/006_credits.sql 与 migrations/010_split_multiplier.sql
+#       （脚本会检查三列存在，缺失立即报错回滚）。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -77,6 +84,15 @@ env_get() {
   printf '%s' "${val:-$default}"
 }
 
+# 对外定价系数 k：客户价 = 官方按量原价 × k。必须与网关 .env 的
+# PRICING_CUSTOMER_COEFFICIENT 一致，否则后台「建议倍率」与本脚本回填值会漂移。
+CUSTOMER_K="${PRICING_CUSTOMER_COEFFICIENT:-$(env_get PRICING_CUSTOMER_COEFFICIENT 0.9)}"
+if ! printf '%s' "$CUSTOMER_K" | grep -Eq '^[0-9]+([.][0-9]+)?$' ||
+   ! awk -v k="$CUSTOMER_K" 'BEGIN { exit !(k > 0 && k <= 10) }'; then
+  echo "PRICING_CUSTOMER_COEFFICIENT 必须是 (0, 10] 的数字，当前为：$CUSTOMER_K" >&2
+  exit 2
+fi
+
 # ---- 三档套餐常量：必须与 PRICING-SETUP.md §0 完全一致 ----
 # code|name|monthly_token_limit|daily_token_limit|rpm_limit|concurrency_limit|price_per_month
 PLANS=(
@@ -91,7 +107,7 @@ emit_write_sql() {
 -- 由 scripts/apply-pricing.sh 生成；单次事务，任一步失败整体回滚。
 BEGIN;
 
--- 前置断言：点数制迁移未跑时拒绝写入，避免把倍率写进不存在的列后留下半套数据。
+-- 前置断言：点数制 / 分开计费迁移未跑时拒绝写入，避免把倍率写进不存在的列后留下半套数据。
 DO $chk$
 BEGIN
   IF NOT EXISTS (
@@ -100,13 +116,24 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'model_pricing.credit_multiplier 不存在，请先执行 migrations/006_credits.sql 或运行 bash scripts/update.sh';
   END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name = 'model_pricing' AND column_name = 'input_multiplier'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name = 'model_pricing' AND column_name = 'output_multiplier'
+  ) THEN
+    RAISE EXCEPTION '分开计费两列不存在，请先执行 migrations/010_split_multiplier.sql（只加列、不改行为），再回来回填';
+  END IF;
 END $chk$;
 SQL
 
   if [ "$ONLY" != "plans" ]; then
     # CSV 每行 8 列、字段内无半角逗号；跳过表头、仅测算行与 SKIP_MODELS。
+    # m_in / m_out 由官方按量原价 × k 现算（sprintf %.6f 与 NUMERIC(12,6) 对齐），
+    # 不往 CSV 加列，避免破坏 gen-pricing-catalog.py 与一致性测试的表头契约。
     # 用 q=sprintf("%c",39) 表示单引号，避免 awk 程序里出现裸单引号与 shell 引号冲突。
-    awk -F',' -v include_ark="$INCLUDE_ARK" -v skip="$SKIP_LIST" '
+    awk -F',' -v include_ark="$INCLUDE_ARK" -v skip="$SKIP_LIST" -v k="$CUSTOMER_K" '
       function lit(s) { gsub(q, q q, s); return q s q }
       BEGIN {
         q = sprintf("%c", 39)
@@ -118,9 +145,11 @@ SQL
         model = $1; inp = $2; out = $3; mult = $4; grp = $7
         if (model in skipmap) next
         if (!include_ark && index(grp, "仅测算") > 0) next
-        if (inp == "" || out == "" || mult == "") next
-        printf "INSERT INTO model_pricing(id, model, input_price_per_1m, output_price_per_1m, credit_multiplier, currency) VALUES (md5(%s), %s, %s, %s, %s, %s) ON CONFLICT (model) DO UPDATE SET input_price_per_1m = EXCLUDED.input_price_per_1m, output_price_per_1m = EXCLUDED.output_price_per_1m, credit_multiplier = EXCLUDED.credit_multiplier, currency = EXCLUDED.currency, updated_at = now();\n",
-          lit("pricing:" model), lit(model), inp, out, mult, lit("CNY")
+        if (inp == "" || out == "" || mult == "" || inp + 0 <= 0 || out + 0 <= 0) next
+        min = sprintf("%.6f", inp * k)
+        mout = sprintf("%.6f", out * k)
+        printf "INSERT INTO model_pricing(id, model, input_price_per_1m, output_price_per_1m, credit_multiplier, input_multiplier, output_multiplier, currency) VALUES (md5(%s), %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (model) DO UPDATE SET input_price_per_1m = EXCLUDED.input_price_per_1m, output_price_per_1m = EXCLUDED.output_price_per_1m, credit_multiplier = EXCLUDED.credit_multiplier, input_multiplier = EXCLUDED.input_multiplier, output_multiplier = EXCLUDED.output_multiplier, currency = EXCLUDED.currency, updated_at = now();\n",
+          lit("pricing:" model), lit(model), inp, out, mult, min, mout, lit("CNY")
       }
     ' "$CSV"
   fi
@@ -138,15 +167,16 @@ SQL
 }
 
 # 验收自检（PRICING-SETUP.md §5.2），只读。
+# __CUSTOMER_K__ 占位符由 sed 替换，避免 unquoted heredoc 把 SQL 里的 $chk$ 等展开。
 emit_verify_sql() {
-  cat <<'SQL'
+  cat <<'SQL' | sed "s/__CUSTOMER_K__/${CUSTOMER_K}/g"
 
 \echo '===== 验收自检（只读）====='
-\echo '--- 价格行数 / 最大倍率 / 生效兜底倍率（下限按默认 80，若 .env 改了以后台显示为准）---'
+\echo '--- 价格行数 / 三类倍率最大值 / 生效兜底倍率（下限按默认 80，若 .env 改了以后台显示为准）---'
 SELECT count(*) AS pricing_rows,
-       COALESCE(MAX(credit_multiplier), 0) AS max_multiplier,
-       GREATEST(80, COALESCE(MAX(credit_multiplier), 0)) AS effective_fallback_multiplier,
-       GREATEST(80, COALESCE(MAX(credit_multiplier), 0)) * 0.8 AS fallback_price_per_1m
+       COALESCE(GREATEST(MAX(credit_multiplier), MAX(input_multiplier), MAX(output_multiplier)), 0) AS max_multiplier,
+       GREATEST(80, COALESCE(GREATEST(MAX(credit_multiplier), MAX(input_multiplier), MAX(output_multiplier)), 0)) AS effective_fallback_multiplier,
+       GREATEST(80, COALESCE(GREATEST(MAX(credit_multiplier), MAX(input_multiplier), MAX(output_multiplier)), 0)) * 0.8 AS fallback_price_per_1m
 FROM model_pricing;
 
 \echo '--- ① 未配价格的启用路由（应尽量为空；非空则走兜底倍率，扣点很贵）---'
@@ -202,6 +232,47 @@ WHERE cur.price_per_month IS NULL
    OR (t.price_per_month = cur.price_per_month AND t.monthly_token_limit > cur.monthly_token_limit)
 ORDER BY t.tenant_id;
 
+\echo '--- ⑥ 分开计费倍率下限（应为空：低于 官方原价 × k 会亏本）---'
+\echo '    两列必须成对、为正，且不得低于 官方按量原价 × __CUSTOMER_K__（6 位小数）。'
+\echo '    按量通道按 ⑦ 手工调高的倍率是合法手工价，不在这里报；只有调低（会亏本）才拦。'
+SELECT model, input_price_per_1m, output_price_per_1m,
+       input_multiplier, output_multiplier,
+       round(input_price_per_1m * __CUSTOMER_K__, 6) AS min_in,
+       round(output_price_per_1m * __CUSTOMER_K__, 6) AS min_out
+FROM model_pricing
+WHERE (input_multiplier IS NULL) <> (output_multiplier IS NULL)
+   OR (input_multiplier IS NOT NULL AND (
+        input_multiplier <= 0 OR output_multiplier <= 0
+        OR input_multiplier < round(input_price_per_1m * __CUSTOMER_K__, 6) - 0.000001
+        OR output_multiplier < round(output_price_per_1m * __CUSTOMER_K__, 6) - 0.000001))
+ORDER BY model;
+
+\echo '--- ⑦ 按量计费通道中仍会亏本的模型（应为空；只提示，不自动改价）---'
+\echo '    客户价 = 官方原价 × k；落到按量端点时成本就是官方原价，毛利约 (k-1)，缓存创建计费时更差。'
+\echo '    请到后台「套餐与价格」把该模型的输入 / 输出倍率手工调到 >= 不亏下限（输入 ×1.25、输出 ×1），或改走订阅套餐通道。'
+\echo '    倍率已调到下限以上的模型不再列出（通道仍是按量，但已不亏）；NULL 旧口径行本就不亏，也不列出。'
+SELECT DISTINCT r.model AS real_model, r.model_alias, p.code AS provider, p.base_url,
+       mp.input_multiplier, mp.output_multiplier,
+       round(mp.input_price_per_1m * 1.25, 6) AS min_in_no_loss,
+       round(mp.output_price_per_1m, 6) AS min_out_no_loss,
+       '按量通道，k=__CUSTOMER_K__ 时亏约 ' || round((1 - __CUSTOMER_K__) * 100, 0)::text || '%' AS warning
+FROM routing_rules r
+JOIN upstream_providers p ON p.id = r.provider_id AND p.status = 'active'
+LEFT JOIN model_pricing mp ON mp.model = r.model
+WHERE r.enabled = true
+  AND p.base_url NOT LIKE '%/api/plan%'
+  AND p.base_url NOT LIKE '%/api/coding%'
+  AND mp.input_multiplier IS NOT NULL
+  AND (mp.input_multiplier < mp.input_price_per_1m * 1.25 - 0.000001
+       OR mp.output_multiplier < mp.output_price_per_1m - 0.000001)
+ORDER BY r.model, p.code;
+
+\echo '--- ⑧ 尚未回填分开计费倍率（NULL = 仍走旧单倍率，属灰度中间态）---'
+\echo '    回滚命令：UPDATE model_pricing SET input_multiplier = NULL, output_multiplier = NULL;'
+SELECT count(*) AS legacy_only_rows
+FROM model_pricing
+WHERE input_multiplier IS NULL OR output_multiplier IS NULL;
+
 \echo '--- 三档套餐当前值 ---'
 SELECT code, name, monthly_token_limit, daily_token_limit, rpm_limit, concurrency_limit, price_per_month, currency
 FROM plans WHERE code IN ('starter', 'standard', 'pro') ORDER BY code;
@@ -222,6 +293,7 @@ PLAN_ROWS="$(grep -c '^INSERT INTO plans' "$SQL_FILE" || true)"
 
 echo "==================== 配置预演 ===================="
 echo "模式: $MODE${ONLY:+ (仅 $ONLY)}"
+echo "对外系数 k: $CUSTOMER_K   （客户价 = 官方按量原价 × k；m_in/m_out 分别按输入 / 输出单价生成）"
 echo "数据源: $CSV"
 if [ "$MODE" = "verify" ]; then
   echo "本模式只执行验收自检 SQL（只读），不会写入任何数据。"

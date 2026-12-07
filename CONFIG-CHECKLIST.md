@@ -23,7 +23,8 @@
 | `UPSTREAM_HEADER_TIMEOUT` | 一般不用改 | 等待上游响应头的时长，代码默认 `120s`。网关已自动把非流式请求桥接成上游流式并聚合回 JSON，reasoning 模型不会再因此超时 | **重点检查**：`.env` 里残留 `15s` 旧值会「覆盖」代码默认值，导致非流式 502。删除该行或改成 `120s`，再 `docker compose up -d --force-recreate` |
 | `METERING_BATCH_SIZE` / `METERING_FLUSH_INTERVAL` | 一般不用改 | 用量落库批量大小与最大等待 | 用默认值 |
 | `PRICING_FALLBACK_MULTIPLIER` | 一般不用改 | **漏配价格模型的兜底倍率下限**，默认 `80`（≈ 生产价格 P95；旧口径 8、更早 20 会让漏配模型一次预扣 8 万点）。生效值 = max(该值, 价格表当前最大倍率)：价格表未导入时生效 80，导入后自动抬到全表最贵（当前约 170），防亏不变；必须是有限正数（≤1000），改后重启网关生效 | 用默认值 80，漏配价格也不会免费 / 成本记 0；真正的防线是 `apply-pricing.sh --verify` ① 清零漏配 |
-| `PRICING_BASE_COST_PER_1M` | 一般不用改 | 每点成本上界（元/百万点），默认 `0.8`（售价 1 元/百万点 × 80%）；同时是后台「建议倍率」的固定基准，兜底成本快照 = 生效倍率 × 该值 | 用默认值 0.8 |
+| `PRICING_BASE_COST_PER_1M` | 一般不用改 | 每点成本上界（元/百万点），默认 `0.8`（售价 1 元/百万点 × 80%）；同时是旧单倍率 `W/0.8` 的固定基准，兜底成本快照 = 生效倍率 × 该值 | 用默认值 0.8 |
+| `PRICING_CUSTOMER_COEFFICIENT` | 一般不用改 | **对外定价系数 k**，默认 `0.9`：客户价 = 官方按量原价 × k，输入 / 输出倍率分别按 `k × 单价` 生成。只在后台「建议倍率」与 `apply-pricing.sh` 回填时生效，网关扣点读 `model_pricing` 实际两列。改值后必须重启网关并重新跑 `bash scripts/apply-pricing.sh --apply --pricing-only` 回填，否则建议值与实际扣点漂移 | 用默认值 0.9（比官方按量价便宜 10%） |
 
 > `.env` 的值不要加引号，不要在行尾写 `#` 注释，否则程序会按原样读取。
 
@@ -47,15 +48,15 @@ done
 
 容器版命令见 `DEPLOYMENT.md` 第 6 节。看到所有语句执行完、没有 ERROR 即可；这些脚本只新增表/列/索引，不改动已有数据。
 
-后续版本用 `bash scripts/update.sh` 自动补跑迁移。其中 `006_credits.sql` 加点数倍率/额度，`007_upgrade_merge.sql` 给 `orders` 加 `order_kind` 与 `upgrade_meta`（升级补差价快照），`008_billing_period.sql` 给 `subscriptions` 加 `period_start`（计费周期锚点），`009_downgrade.sql` 给 `subscriptions` 加 `pending_plan_id` / `pending_effective_at` 并把 `order_kind` 放宽到 `purchase` / `upgrade` / `downgrade`——**007 / 008 / 009 都只做幂等 DDL，不含业务数据、不回填存量**（回填 `period_start` 会把存量用户当月已用点数清零，存量订阅必须保持 `NULL` 继续按自然月）；存量「多套餐 / 多把 Key」合并必须显式跑 `bash scripts/fix-upgrade-merge.sh`，不要写进迁移。
+后续版本用 `bash scripts/update.sh` 自动补跑迁移。其中 `006_credits.sql` 加点数倍率/额度，`007_upgrade_merge.sql` 给 `orders` 加 `order_kind` 与 `upgrade_meta`（升级补差价快照），`008_billing_period.sql` 给 `subscriptions` 加 `period_start`（计费周期锚点），`009_downgrade.sql` 给 `subscriptions` 加 `pending_plan_id` / `pending_effective_at` 并把 `order_kind` 放宽到 `purchase` / `upgrade` / `downgrade`，`010_split_multiplier.sql` 给 `model_pricing` 加 `input_multiplier` / `output_multiplier`、给 `usage_logs` 加两个倍率快照并重建 `v_usage_cost` / `v_tenant_balance`——**007 / 008 / 009 / 010 都只做幂等 DDL，不含业务数据、不回填存量**（回填 `period_start` 会把存量用户当月已用点数清零；010 两列保持 NULL 才能让网关先按旧口径运行，回填由显式脚本完成）；存量「多套餐 / 多把 Key」合并必须显式跑 `bash scripts/fix-upgrade-merge.sh`，不要写进迁移。
 
 ## 4. 需要你录入的业务数据（没有预置假数据）
 
 | 数据 | 在哪里填 | 说明 |
 | --- | --- | --- |
-| 套餐 + 模型价格/倍率（推荐一次完成） | 服务器执行 `bash scripts/apply-pricing.sh` | 先不带参数预演，再 `--apply`：按 `PRICING-CONFIG.csv` 一次幂等写入 63 行生产价格倍率 + 三档套餐（¥50 / ¥300 / ¥1,000），自动跑验收自检；`--verify` 可只读复核。默认跳过 8 行方舟测算与 `qwen-deep-research`，已有 active 订阅时拒绝原地改月费。详见 `PRICING-SETUP.md` §4 方式三 |
+| 套餐 + 模型价格/倍率（推荐一次完成） | 服务器执行 `bash scripts/apply-pricing.sh` | 先不带参数预演，再 `--apply`：按 `PRICING-CONFIG.csv` 一次幂等写入 63 行生产价格 + 三档套餐（¥50 / ¥300 / ¥1,000），并**按官方按量原价 × k（默认 0.9）生成输入 / 输出倍率**、保留旧单倍率作兜底；自动跑验收自检。`--verify` 可只读复核（⑥ 倍率下限：只拦调低、允许按量通道手工调高；⑦ 按量通道中仍会亏本的待办清单，调够倍率后自动消失；⑧ 未回填行数）。默认跳过 8 行方舟测算与 `qwen-deep-research`，已有 active 订阅时拒绝原地改月费。**前提：`010_split_multiplier.sql` 已执行**，脚本会断言三列存在。详见 `PRICING-SETUP.md` §0.1 / §4 方式三 |
 | 套餐 | 运营后台 →「套餐与价格」 | 先建套餐，创建租户时填它的 code。「每月/每日 token 额度」字段的语义是**点数额度**；网关按「已用 + 本次请求预扣 > 上限」拦截，不是等额度用尽才 429，剩余不够一次请求时也会拒 |
-| 模型价格 + 点数倍率 | 运营后台 →「套餐与价格」 | 模型名必须与 `usage_logs.model_resolved` 完全一致；**漏配不会免费也不会亏本**，会按兜底倍率（默认 80 起，导入价格表后自动抬到全表最大值）扣点，但客户点数消耗很快，务必按 `PRICING-CONFIG.csv` 补齐。倍率留空按兜底保存；「一键采用全部建议倍率」按同一口径（6 位小数）折算，可安全使用。也可用页面下方「模型路由 · 参考价提取」的**一键提取各模型价格**按内置参考库补齐漏配（只写未配置的模型，已配置不覆盖），详见 `PRICING-SETUP.md` §4 方式一 |
+| 模型价格 + 点数倍率 | 运营后台 →「套餐与价格」 | 模型名必须与 `usage_logs.model_resolved` 完全一致；**漏配不会免费也不会亏本**，会按兜底倍率（默认 80 起，导入价格表后自动抬到三类倍率最大值）扣点，但客户点数消耗很快，务必按 `PRICING-CONFIG.csv` 补齐。客户价填 `input_multiplier` / `output_multiplier`（= 官方按量单价 × k，必须成对），旧单倍率按 W/0.8 保留作兜底；「一键采用全部建议倍率」按同一口径（6 位小数）折算。也可用页面下方「模型路由 · 参考价提取」的**一键提取各模型价格**补齐漏配（只写未配置的模型，已配置不覆盖）。**页面会标出落在按量端点的路由并提示手工调倍率，系统不自动改价**。详见 `PRICING-SETUP.md` §0.1 / §4 方式一 |
 | 租户 + API key | 运营后台 →「租户与 key」→ 创建租户 | 明文只显示一次，立刻复制保存；`cw-` 控制台令牌仅用于运营侧遗留 `/console` |
 | 额度 | 运营后台 →「套餐与价格」/「租户与 key」→ 设置额度 | 四个维度（月点数 / 当日点数 / RPM / 并发）**全部账户级**，真源是当前生效套餐 `plans`；`api_keys` 上的三列只是开通快照、不参与鉴权，改套餐即生效，同一账户所有 Key 共用一份额度 |
 | 充值 | 运营后台 →「账本流水」→ 手动充值 | 按真实收款填写，流水号用于防重复 |

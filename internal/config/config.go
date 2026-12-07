@@ -39,9 +39,18 @@ const (
 	// 可在 .env 用 PRICING_FALLBACK_MULTIPLIER 覆盖，改后需重启网关。
 	DefaultPricingFallbackMultiplier = 80.0
 
+	// DefaultPricingCustomerCoefficient 是「对外定价系数 k」：客户价 = 官方按量原价 × k，
+	// 输入 / 输出各算一个倍率（m_in = k × 输入单价，m_out = k × 输出单价）。
+	// k=0.9 表示对外比官方按量价便宜 10%。全量走 Agent/Coding Plan 订阅套餐时
+	// 上游 AFP 折算成本约为按量原价的 3%–8%，仍有约 93% 毛利；若流量落到按量端点，
+	// 0.9 倍会亏约 11%，后台与 apply-pricing.sh --verify 会提醒运营手工调高倍率。
+	// 可在 .env 用 PRICING_CUSTOMER_COEFFICIENT 覆盖，改后需重启网关并回填倍率。
+	DefaultPricingCustomerCoefficient = 0.9
+
 	// 包内别名：config_test.go 沿用小写名，避免测试与默认值脱钩。
-	defaultPricingBaseCostPer1M      = DefaultPricingBaseCostPer1M
-	defaultPricingFallbackMultiplier = DefaultPricingFallbackMultiplier
+	defaultPricingBaseCostPer1M       = DefaultPricingBaseCostPer1M
+	defaultPricingFallbackMultiplier  = DefaultPricingFallbackMultiplier
+	defaultPricingCustomerCoefficient = DefaultPricingCustomerCoefficient
 )
 
 type Config struct {
@@ -68,6 +77,11 @@ type Config struct {
 	// BaseCostPer1M 同时是后台「建议倍率」的固定基准，取代旧的「全表最便宜混合价」。
 	PricingFallbackMultiplier float64
 	PricingBaseCostPer1M      float64
+
+	// PricingCustomerCoefficient 是后台「建议倍率」的对外系数 k：
+	// 建议输入倍率 = k × 输入单价，建议输出倍率 = k × 输出单价。
+	// 它只影响后台建议值与一键回填，不参与网关扣点；网关读 model_pricing 的实际两列。
+	PricingCustomerCoefficient float64
 
 	// B 方案：用户端。
 	// UserPortalURL 是用户站点的公网地址（如 https://www.aiporto.net），用于生成回跳链接。
@@ -121,8 +135,9 @@ func Load() (Config, error) {
 		AdminTOTPSecret:       os.Getenv("ADMIN_TOTP_SECRET"),
 		AlertLowBalance:       envFloat("ALERT_LOW_BALANCE_THRESHOLD", 100),
 
-		PricingFallbackMultiplier: envFloat("PRICING_FALLBACK_MULTIPLIER", defaultPricingFallbackMultiplier),
-		PricingBaseCostPer1M:      envFloat("PRICING_BASE_COST_PER_1M", defaultPricingBaseCostPer1M),
+		PricingFallbackMultiplier:  envFloat("PRICING_FALLBACK_MULTIPLIER", defaultPricingFallbackMultiplier),
+		PricingBaseCostPer1M:       envFloat("PRICING_BASE_COST_PER_1M", defaultPricingBaseCostPer1M),
+		PricingCustomerCoefficient: envFloat("PRICING_CUSTOMER_COEFFICIENT", defaultPricingCustomerCoefficient),
 
 		UserPortalURL: strings.TrimRight(os.Getenv("USER_PORTAL_URL"), "/"),
 		PublicBaseURL: strings.TrimRight(os.Getenv("PUBLIC_BASE_URL"), "/"),
@@ -161,6 +176,11 @@ func Load() (Config, error) {
 	if c.PricingBaseCostPer1M <= 0 || math.IsNaN(c.PricingBaseCostPer1M) ||
 		math.IsInf(c.PricingBaseCostPer1M, 0) || c.PricingBaseCostPer1M > 1000 {
 		return c, fmt.Errorf("PRICING_BASE_COST_PER_1M must be a finite number in (0, 1000]")
+	}
+	// 系数必须 > 0 且有限；上限 10 防止误填把客户点数放大到离谱。
+	if c.PricingCustomerCoefficient <= 0 || math.IsNaN(c.PricingCustomerCoefficient) ||
+		math.IsInf(c.PricingCustomerCoefficient, 0) || c.PricingCustomerCoefficient > 10 {
+		return c, fmt.Errorf("PRICING_CUSTOMER_COEFFICIENT must be a finite number in (0, 10]")
 	}
 
 	var err error

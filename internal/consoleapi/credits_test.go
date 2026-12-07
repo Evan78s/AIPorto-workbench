@@ -282,6 +282,31 @@ func TestNewPointStandardIsEconomicallyEquivalent(t *testing.T) {
 		}
 	}
 
+	// --verify ⑥/⑦ 必须与「按量通道只提示、不自动改价」一致：
+	// ⑥ 只能拦截把倍率调低到 原价 × k 以下（会亏本），不能要求严格等于；
+	// ⑦ 只列「仍会亏本」的模型，运营调高倍率后应自动消失。
+	// 否则运营按提示改完倍率，验收脚本会一直报警，等于把提示变成噪音。
+	script, err := os.ReadFile("../../scripts/apply-pricing.sh")
+	if err != nil {
+		t.Fatalf("read apply-pricing.sh: %v", err)
+	}
+	sql := string(script)
+	if !strings.Contains(sql, "⑥ 分开计费倍率下限") {
+		t.Error("⑥ 应为「倍率下限」（只拦调低），否则按量通道手工调高会误报")
+	}
+	if strings.Contains(sql, "abs(input_multiplier - round(") {
+		t.Error("⑥ 不应用 abs(...) 判等，那会把合法手工价当成错误")
+	}
+	if !strings.Contains(sql, "input_multiplier < round(input_price_per_1m * __CUSTOMER_K__, 6)") {
+		t.Error("⑥ 必须按下限比较，允许调高")
+	}
+	if !strings.Contains(sql, "⑦ 按量计费通道中仍会亏本") || !strings.Contains(sql, "min_in_no_loss") {
+		t.Error("⑦ 必须是「仍会亏本」清单并给出不亏下限倍率")
+	}
+	if !strings.Contains(sql, "mp.input_multiplier < mp.input_price_per_1m * 1.25") {
+		t.Error("⑦ 必须在倍率达标后不再列出该模型")
+	}
+
 	// 不亏证明：任意模型 W/m ≤ 0.8 元/百万点，售价 1 元/百万点因此保底毛利 ≥ 20%。
 	f, err := os.Open("../../PRICING-CONFIG.csv")
 	if err != nil {

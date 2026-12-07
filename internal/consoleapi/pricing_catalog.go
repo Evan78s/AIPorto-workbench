@@ -2,6 +2,7 @@ package consoleapi
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -41,6 +42,80 @@ func pricingBaseCost(cfg config.Config) float64 {
 	return base
 }
 
+// pricingCustomerCoefficient 让 listPricing / pricingRouteModels / bulkPricingFromCatalog
+// 共用同一对外系数 k（默认 0.9，可在 .env 覆盖），避免后台建议倍率与实际回填漂移。
+func pricingCustomerCoefficient(cfg config.Config) float64 {
+	k := cfg.PricingCustomerCoefficient
+	if k <= 0 || math.IsNaN(k) || math.IsInf(k, 0) {
+		return config.DefaultPricingCustomerCoefficient
+	}
+	return k
+}
+
+// suggestedSplitMultipliers 是 v7 客户价口径的建议倍率：
+//
+//	m_in  = k × 输入单价
+//	m_out = k × 输出单价
+//
+// 单位天然对齐：1 元 = 100 万点，所以「每 token 扣 m 点」的数值就等于「m 元/百万 token」。
+// 价格非正 / 系数非法时返回 (0,0)，表示不能生成建议，让模型继续走旧单倍率兜底，
+// 绝不写出一个偏低的倍率。
+func suggestedSplitMultipliers(in, out, k float64) (float64, float64) {
+	if in <= 0 || out <= 0 || k <= 0 ||
+		math.IsNaN(in) || math.IsNaN(out) || math.IsNaN(k) ||
+		math.IsInf(in, 0) || math.IsInf(out, 0) || math.IsInf(k, 0) {
+		return 0, 0
+	}
+	mi, mo := roundPricing6(in*k), roundPricing6(out*k)
+	if mi <= 0 || mo <= 0 || math.IsInf(mi, 0) || math.IsInf(mo, 0) {
+		return 0, 0
+	}
+	return mi, mo
+}
+
+// classifyPricingChannel 按「启用的路由」判断该真实模型走订阅套餐还是按量端点。
+// 只看 enabled 路由（停用的不算），与网关 Resolve 的可见范围一致。
+func classifyPricingChannel(rows []pricingRouteRow, model string) string {
+	sub, payg := false, false
+	for _, rr := range rows {
+		if rr.model != model || !rr.enabled {
+			continue
+		}
+		if isSubscriptionPlanBaseURL(rr.baseURL) {
+			sub = true
+		} else {
+			payg = true
+		}
+	}
+	switch {
+	case sub && payg:
+		return "mixed"
+	case sub:
+		return "subscription"
+	case payg:
+		return "payg"
+	default:
+		return "none"
+	}
+}
+
+// pricingChannelWarning 只给提示，不自动改倍率（运营明确要求）。
+// 按量通道下客户价 = 官方价 × k（k<1），毛利约为 (k−1)，缓存创建按输入价 125%
+// 计费的通道亏得更多，必须由运营把该模型的两个倍率手工调到 ≥ 官方单价。
+func pricingChannelWarning(kind string, k float64) string {
+	switch kind {
+	case "payg", "mixed":
+		return fmt.Sprintf(
+			"该模型存在按量计费通道：客户价按官方原价 × %.2f 售卖时，落到按量端点的流量毛利约 %.0f%%（缓存创建按输入价 125%% 计费时更差）。请到「模型价格与点数倍率」把该模型的输入 / 输出倍率手工调到 ≥ 官方单价（建议输入 ×1.25），或把这些流量改走订阅套餐通道。系统不会自动改价。",
+			k, (k-1)*100)
+	case "subscription":
+		return fmt.Sprintf(
+			"全部走订阅套餐通道：按 %.2f 系数售卖仍有充足毛利（套餐 AFP 折算成本约为官方按量价的 3%%–8%%）。注意 5 小时 / 周 / 月 AFP 共享限额，以及官方禁止把套餐文本模型用于对外 API 调用的风险。", k)
+	default:
+		return "该模型当前没有启用路由，倍率配置不会生效。"
+	}
+}
+
 func lookupPricingCatalog(model string) (pricingCatalogEntry, bool) {
 	for _, e := range pricingCatalog {
 		if e.Model == model {
@@ -63,30 +138,53 @@ func sortedPricingKeys(m map[string]bool) []string {
 	return out
 }
 
+// maxPricingMultiplier 是「生效兜底倍率」的单一真源：旧单倍率、v7 输入倍率、
+// 输出倍率三者取最大。必须与 routing.routesSQL、pricingFallbackMaxSQL、
+// userapi.userLimitsMaxMultiplierSQL 的 GREATEST 同口径，否则运营手工把某模型
+// 输入/输出倍率调高后，后台「模型路由 · 参考价提取」展示的兜底会偏低。
+func maxPricingMultiplier(mult, mIn, mOut float64) float64 {
+	m := mult
+	for _, v := range []float64{mIn, mOut} {
+		if v > m {
+			m = v
+		}
+	}
+	return m
+}
+
 const pricingRouteModelsSQL = `
-	SELECT rr.model, rr.model_alias, p.code, rr.enabled
+	SELECT rr.model, rr.model_alias, p.code, p.base_url, rr.enabled
 	FROM routing_rules rr
 	JOIN upstream_providers p ON p.id = rr.provider_id
 	ORDER BY rr.model, rr.model_alias`
 
 const pricingConfiguredSQL = `
-	SELECT model, input_price_per_1m::float8, output_price_per_1m::float8, credit_multiplier::float8
+	SELECT model, input_price_per_1m::float8, output_price_per_1m::float8, credit_multiplier::float8,
+	       COALESCE(input_multiplier::float8, 0), COALESCE(output_multiplier::float8, 0)
 	FROM model_pricing`
 
+// $6/$7 为可空的输入 / 输出倍率，$9=true 时显式清空两列（回滚到旧单倍率）。
+// 两者都为 NULL 且 $9=false 时保留原有值，避免运营只改价格时把分开计费配置意外抹掉。
 const pricingUpsertSQL = `
-	INSERT INTO model_pricing(id, model, input_price_per_1m, output_price_per_1m, credit_multiplier, currency)
-	VALUES($1,$2,$3,$4,$5,$6)
+	INSERT INTO model_pricing(id, model, input_price_per_1m, output_price_per_1m,
+	                          credit_multiplier, input_multiplier, output_multiplier, currency)
+	VALUES($1,$2,$3,$4,$5,$6,$7,$8)
 	ON CONFLICT (model) DO UPDATE SET input_price_per_1m=EXCLUDED.input_price_per_1m,
 	output_price_per_1m=EXCLUDED.output_price_per_1m, credit_multiplier=EXCLUDED.credit_multiplier,
-	currency=EXCLUDED.currency, updated_at=now()`
+	currency=EXCLUDED.currency,
+	input_multiplier = CASE WHEN $9::bool THEN NULL
+	                        ELSE COALESCE(EXCLUDED.input_multiplier, model_pricing.input_multiplier) END,
+	output_multiplier = CASE WHEN $9::bool THEN NULL
+	                         ELSE COALESCE(EXCLUDED.output_multiplier, model_pricing.output_multiplier) END,
+	updated_at=now()`
 
 type pricingRouteRow struct {
-	model, alias, provider string
-	enabled                bool
+	model, alias, provider, baseURL string
+	enabled                         bool
 }
 
 type configuredPriceRow struct {
-	in, out, mult float64
+	in, out, mult, mIn, mOut float64
 }
 
 // readPricingRouteRows 读出路由列表。按真实模型名去重合并的动作放在纯函数里，
@@ -100,7 +198,7 @@ func (a *API) readPricingRouteRows(r *http.Request) ([]pricingRouteRow, error) {
 	out := []pricingRouteRow{}
 	for rows.Next() {
 		var v pricingRouteRow
-		if err := rows.Scan(&v.model, &v.alias, &v.provider, &v.enabled); err != nil {
+		if err := rows.Scan(&v.model, &v.alias, &v.provider, &v.baseURL, &v.enabled); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -119,12 +217,13 @@ func (a *API) readConfiguredPrices(r *http.Request) (map[string]configuredPriceR
 	for rows.Next() {
 		var model string
 		var p configuredPriceRow
-		if err := rows.Scan(&model, &p.in, &p.out, &p.mult); err != nil {
+		if err := rows.Scan(&model, &p.in, &p.out, &p.mult, &p.mIn, &p.mOut); err != nil {
 			return nil, 0, err
 		}
 		out[model] = p
-		if p.mult > maxMult {
-			maxMult = p.mult
+		// 三类倍率一并参与，口径与 listPricing / pricingFallbackMaxSQL 同源。
+		if m := maxPricingMultiplier(p.mult, p.mIn, p.mOut); m > maxMult {
+			maxMult = m
 		}
 	}
 	return out, maxMult, rows.Err()
@@ -170,6 +269,9 @@ func buildPricingRouteEntry(model string, aliases, providers []string, enabled b
 		entry["configured_input"] = configured.in
 		entry["configured_output"] = configured.out
 		entry["configured_multiplier"] = configured.mult
+		entry["configured_input_multiplier"] = configured.mIn
+		entry["configured_output_multiplier"] = configured.mOut
+		entry["split_configured"] = configured.mIn > 0 && configured.mOut > 0
 	}
 	ref, hasRef := lookupPricingCatalog(model)
 	if !hasRef {
@@ -204,21 +306,38 @@ func (a *API) pricingRouteModels(w http.ResponseWriter, r *http.Request) {
 	baseCost := pricingBaseCost(a.cfg)
 	fallback := effectiveFallbackMultiplier(a.cfg.PricingFallbackMultiplier, maxMult)
 
+	k := pricingCustomerCoefficient(a.cfg)
 	order, aliases, providers, enabled := groupPricingRoutes(routeRows)
 	out := []map[string]any{}
 	for _, model := range order {
 		cp, isConfigured := configured[model]
-		out = append(out, buildPricingRouteEntry(model,
+		entry := buildPricingRouteEntry(model,
 			sortedPricingKeys(aliases[model]), sortedPricingKeys(providers[model]),
-			enabled[model], cp, isConfigured, baseCost, fallback))
+			enabled[model], cp, isConfigured, baseCost, fallback)
+		// v7 客户价：输入 / 输出各一个倍率，按官方按量原价 × k 建议。
+		if ref, ok := lookupPricingCatalog(model); ok {
+			mi, mo := suggestedSplitMultipliers(ref.InputPricePer1M, ref.OutputPricePer1M, k)
+			entry["suggested_input_multiplier"] = mi
+			entry["suggested_output_multiplier"] = mo
+		} else {
+			entry["suggested_input_multiplier"] = 0.0
+			entry["suggested_output_multiplier"] = 0.0
+		}
+		entry["customer_coefficient"] = k
+		// 只提示、不自动改价：按量通道在 k<1 时会亏，让运营自己决定是否调倍率。
+		kind := classifyPricingChannel(routeRows, model)
+		entry["channel_kind"] = kind
+		entry["channel_warning"] = pricingChannelWarning(kind, k)
+		out = append(out, entry)
 	}
 	writeJSON(w, 200, out)
 }
 
 type bulkPricingItem struct {
-	model   string
-	in, out float64
-	mult    float64
+	model     string
+	in, out   float64
+	mult      float64 // 旧口径单倍率，保留作兜底 / 回滚开关
+	mIn, mOut float64 // v7 客户价：输入 / 输出倍率
 }
 
 // selectBulkPricingItems 是纯函数，便于单测锁住一键提取的四条安全规则：
@@ -227,10 +346,11 @@ type bulkPricingItem struct {
 //  3. 参考库无此模型时跳过，绝不按 1 倍或 0 价写入；
 //  4. 方舟仅测算 / 超高价模型默认跳过。
 //
-// 倍率一律用上游原价按 W/0.8 计算，不使用上浮 20% 的展示价。
+// 旧单倍率一律用上游原价按 W/0.8 计算（不使用上浮 20% 的展示价）；
+// v7 客户价两列按上游原价 × k 生成。coefficient 与后台展示同源。
 func selectBulkPricingItems(routeRows []pricingRouteRow, configured map[string]configuredPriceRow,
 	requested map[string]bool, onlyUnconfigured, includeNonProduction bool,
-	baseCost, fallback float64) ([]bulkPricingItem, []map[string]string) {
+	baseCost, fallback, coefficient float64) ([]bulkPricingItem, []map[string]string) {
 	items := []bulkPricingItem{}
 	skipped := []map[string]string{}
 	order, _, _, _ := groupPricingRoutes(routeRows)
@@ -253,8 +373,14 @@ func selectBulkPricingItems(routeRows []pricingRouteRow, configured map[string]c
 			skipped = append(skipped, map[string]string{"model": model, "reason": "仅测算 / 不建议上架，已跳过"})
 			continue
 		}
+		mi, mo := suggestedSplitMultipliers(ref.InputPricePer1M, ref.OutputPricePer1M, coefficient)
+		if mi <= 0 || mo <= 0 {
+			skipped = append(skipped, map[string]string{"model": model, "reason": "原价为空或系数非法，无法生成分开计费倍率"})
+			continue
+		}
 		items = append(items, bulkPricingItem{model: model, in: ref.InputPricePer1M, out: ref.OutputPricePer1M,
-			mult: suggestedMultiplier(ref.InputPricePer1M, ref.OutputPricePer1M, baseCost, fallback)})
+			mult: suggestedMultiplier(ref.InputPricePer1M, ref.OutputPricePer1M, baseCost, fallback),
+			mIn:  mi, mOut: mo})
 	}
 	return items, skipped
 }
@@ -295,9 +421,10 @@ func (a *API) bulkPricingFromCatalog(w http.ResponseWriter, r *http.Request) {
 	}
 	baseCost := pricingBaseCost(a.cfg)
 	fallback := effectiveFallbackMultiplier(a.cfg.PricingFallbackMultiplier, maxMult)
+	coefficient := pricingCustomerCoefficient(a.cfg)
 
 	items, skipped := selectBulkPricingItems(routeRows, configured, requested,
-		onlyUnconfigured, req.IncludeNonProduction, baseCost, fallback)
+		onlyUnconfigured, req.IncludeNonProduction, baseCost, fallback, coefficient)
 
 	tx, err := a.pg.Begin(r.Context())
 	if err != nil {
@@ -306,7 +433,8 @@ func (a *API) bulkPricingFromCatalog(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 	for _, it := range items {
-		if _, err := tx.Exec(r.Context(), pricingUpsertSQL, util.NewID(), it.model, it.in, it.out, it.mult, "CNY"); err != nil {
+		if _, err := tx.Exec(r.Context(), pricingUpsertSQL, util.NewID(), it.model, it.in, it.out,
+			it.mult, it.mIn, it.mOut, "CNY", false); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
@@ -321,5 +449,6 @@ func (a *API) bulkPricingFromCatalog(w http.ResponseWriter, r *http.Request) {
 		"skipped_reasons":               skipped,
 		"base_cost_per_1m":              baseCost,
 		"effective_fallback_multiplier": fallback,
+		"customer_coefficient":          coefficient,
 	})
 }

@@ -31,7 +31,7 @@
 | `/admin/usage` | 用量看板 | 按天/按租户/按模型聚合，含 token、点数与费用，按天有曲线 |
 | `/admin/ledger` | 账本流水 | 手动充值、流水列表 |
 | `/admin/alerts` | 异常告警 | 余额低、单日用量 3 倍突增、上游 429 激增 |
-| `/admin/plans` | 套餐与价格 | 新增可售套餐（点数额度，带字段说明）、套餐列表、模型价格 + 点数倍率录入（每个填写格上方带名称与说明）、「一键采用建议倍率」、**模型路由 · 参考价提取**（列出路由真实模型名、内置上游原价、上浮 20% 展示参考价、建议倍率、未配置提示、一键填入 / 保存 / 一键提取），以及**未配价格兜底**的生效倍率 / 记账成本展示 |
+| `/admin/plans` | 套餐与价格 | 新增可售套餐（点数额度，带字段说明）、套餐列表、模型价格 + **输入 / 输出双客户价倍率**录入（含旧单倍率兜底列）、「一键采用建议倍率」、**模型路由 · 参考价提取**（列出路由真实模型名、内置上游原价、建议客户价倍率入/出、通道类型、按量通道亏本红色提醒、未配置提示、一键填入 / 保存 / 一键提取），以及**未配价格兜底**的生效倍率 / 记账成本展示 |
 | `/admin/system` | 系统更新 | 查看当前版本、复制一键升级命令、手动回滚说明（不执行系统操作） |
 | `/console/overview` | 本月总览 | 本月点数、剩余点数、费用、余额、30 天点数/token 双曲线 |
 | `/console/usage` | 用量曲线 | 按天点数曲线 + 原始 token 曲线 + 按模型表格（含点数） |
@@ -98,8 +98,9 @@
 | GET | `/api/admin/ledger?tenant_id=` | 账本流水 |
 | POST | `/api/admin/recharge` | 手动充值（reference_id 幂等） |
 | GET | `/api/admin/alerts` | 三类异常告警 |
-| PUT | `/api/admin/pricing` | 录入/更新模型价格与 `credit_multiplier` 点数倍率 |
-| GET | `/api/admin/pricing` | 价格列表（含 `credit_multiplier` 与按价格表算出的 `suggested_multiplier`） |
+| PUT | `/api/admin/pricing` | 录入/更新模型价格与三组倍率：`credit_multiplier`（旧口径兜底）+ `input_multiplier` / `output_multiplier`（v7 客户价，必须成对；`clear_split=true` 显式回退旧口径） |
+| GET | `/api/admin/pricing` | 价格列表（含三组倍率、`suggested_input_multiplier` / `suggested_output_multiplier` = 官方按量原价 × k、旧 `suggested_multiplier`、`split_configured`、`customer_coefficient`） |
+| GET | `/api/admin/pricing/route-models` | 按真实模型名聚合路由，返回内置上游原价、建议客户价倍率、`channel_kind`（subscription / payg / mixed / none）与 `channel_warning`（按量通道只提示、不自动改价） |
 | GET / POST | `/api/admin/providers` | 厂商列表（含活跃 key 数）/ 新增厂商 |
 | PUT / DELETE | `/api/admin/providers/{id}` | 修改厂商（地址/协议/启停）/ 归档厂商并停用其 key 与路由 |
 | GET / POST | `/api/admin/providers/{id}/keys` | 厂商 key 列表（仅掩码）/ 加密写入新 key（明文只收一次） |
@@ -192,32 +193,39 @@
 
 ### 2.1 计费：点数制
 
-**套餐额度的单位是「点数」，不是原始 token。** 每次调用：
+**套餐额度的单位是「点数」，不是原始 token。** v7 起客户价按输入 / 输出分开计费：
 
 ```
-扣点 = (输入 token + 输出 token) × 该真实模型的点数倍率
+对外系数 k = 0.9（.env 的 PRICING_CUSTOMER_COEFFICIENT）
+m_in  = k × 官方按量输入单价
+m_out = k × 官方按量输出单价
+扣点 = ceil(输入 token × m_in + 输出 token × m_out)
 ```
+
+`model_pricing` 的 `input_multiplier` / `output_multiplier` 任一为 NULL 时**回退旧口径**
+`扣点 = (输入 + 输出 token) × credit_multiplier`，这是灰度与回滚开关。
+客户价固定、全通道统一；通道成本差异只沉淀成毛利，不让扣点随路由抖动。
 
 | 环节 | 位置 | 行为 |
 | --- | --- | --- |
 | **一键配置** | `scripts/apply-pricing.sh` | 服务器执行 `--apply`，按 `PRICING-CONFIG.csv` 一次幂等写入 63 行生产价格倍率 + 三档套餐（¥50 / ¥300 / ¥1,000），带单事务、存量订阅保护与验收自检；默认只读预演、`--verify` 只复核。见 `PRICING-SETUP.md` §4 方式三 |
-| 倍率配置 | 后台「套餐与价格」下半页 | 按真实模型名填 `credit_multiplier`，公式 `m = max(1.25 × 输入单价, 输出单价) ÷ PRICING_BASE_COST_PER_1M`（默认 0.8）。列表的 `suggested_multiplier` 用同一固定基准算出、**保留 6 位小数**（与 `NUMERIC(12,6)`、CSV 一致），可安全「一键采用全部建议倍率」；新建时倍率留空会按兜底倍率保存 |
-| **参考价提取** | 后台「套餐与价格」→「模型路由 · 参考价提取」 | `GET /admin/pricing/route-models` 按 `routing_rules` 的真实模型名去重，关联 `model_pricing` 标出「已配置 / 未配置」，未配置的行后追加兜底扣点提示；上游原价来自编译进后端的内置参考库（`PRICING-CONFIG.csv`，`scripts/gen-pricing-catalog.py` 生成），厂商 `/models` 不返回价格故无法实时抓取。「上浮 20% 参考价」**仅展示**，建议倍率仍按 `W/0.8`（已含 20% 毛利），再乘 1.2 会双重加价。`POST /admin/pricing/bulk` 单事务只为「尚未配置」的生产模型写入，已配置不覆盖，方舟仅测算与 `qwen-deep-research` 跳过 |
-| 倍率生效 | `routing.routesFor` | 路由缓存 SQL `LEFT JOIN model_pricing`，倍率随候选通道一起返回；非法值（0 / 负 / 非有限）收敛到兜底倍率而非低倍率 |
-| **未配价格兜底** | `routing.routesSQL` 的 `fb` CTE | 路由放行但价格表无对应真实模型名时，按 `max(PRICING_FALLBACK_MULTIPLIER, 全表最大倍率)` 扣点、按 `生效倍率 × 0.8` 元/百万 token 写成本快照；**不免费、不亏本、账单不虚高**。后台 `GET /admin/pricing-fallback` 显示当前生效值 |
+| 倍率配置 | 后台「套餐与价格」下半页 | 按真实模型名填 `input_multiplier` / `output_multiplier` = `官方按量单价 × k`（默认 0.9，6 位小数），两列必须成对；`credit_multiplier` = `max(1.25 × 输入单价, 输出单价) ÷ PRICING_BASE_COST_PER_1M` 保留作旧口径兜底 / 回滚开关。列表给出 `suggested_input_multiplier` / `suggested_output_multiplier`，「一键采用全部建议倍率」同时刷新两列与旧单倍率 |
+| **参考价提取** | 后台「套餐与价格」→「模型路由 · 参考价提取」 | `GET /admin/pricing/route-models` 按 `routing_rules` 的真实模型名去重，关联 `model_pricing` 标出「分开计费 / 旧口径 / 未配置」；额外带出 `channel_kind`（subscription / payg / mixed / none）与 `channel_warning`。**按量通道 × k<1 会亏约 10%**，页面与 `apply-pricing.sh --verify` ⑦ 只提示、不自动改价（⑦ 是「仍会亏本」待办清单，倍率调够不亏下限后自动消失）。上游原价来自编译进后端的内置参考库（`PRICING-CONFIG.csv`），厂商 `/models` 不返回价格。`POST /admin/pricing/bulk` 单事务只为「尚未配置」的生产模型写入，已配置不覆盖，方舟仅测算与 `qwen-deep-research` 跳过 |
+| 倍率生效 | `routing.routesFor` | 路由缓存 SQL `LEFT JOIN model_pricing`，三组倍率随候选通道一起返回；只有 `input_multiplier` 与 `output_multiplier` **都为正**才置 `Candidate.Split=true`，否则完全回退旧单倍率。非法值收敛到兜底倍率而非低倍率 |
+| **未配价格兜底** | `routing.routesSQL` 的 `fb` CTE | 路由放行但价格表无对应真实模型名时，按 `max(PRICING_FALLBACK_MULTIPLIER, 三类倍率最大值)` 扣点、按 `生效倍率 × 0.8` 元/百万 token 写成本快照；**不免费、不亏本、账单不虚高**。后台 `GET /admin/pricing-fallback` 显示当前生效值与 `customer_coefficient` |
 | 月度硬闸 | `quota` Redis Lua `gw:cr:month:<tenant>:<YYYYMM>`（存量）/ `gw:cr:cycle:<tenant>:<periodStartUnix>`（新购 · 升级） | 请求前原子预扣点数，用尽返回 `429 quota exceeded: monthly_credits`，**周期结束自动换 key 归零、无需 `DEL`**；请求结束按真实用量校正。周期由 `quota.CreditPeriod` 按 `subscriptions.period_start` 派生：`NULL` 走自然月次月 1 号 `EXPIREAT`，非 NULL 从支付时刻按日历月推进（月末 clamp） |
 | 每日硬闸 | `gw:cr:day2:<tenant>:<YYYYMMDD>` | **账户级**：按 tenantID + 日期，零点重置。放行条件是 `已用 + 本次预扣 ≤ 上限`（不是「已用 < 上限」），所以剩余点数不够一次请求时，进度条即使只有 90% 也会返回 `429 daily_credits`。前缀带 `2` 是为了切换瞬间不与旧按 Key 计数混读 |
 | RPM / 并发硬闸 | `gw:rpm2:<tenant>` / `gw:conc2:<tenant>` | 同为**账户级**：同一账户所有 Key 共用一个 60 秒滚动窗口与一个并发集合，不再按 `<keyID>` 拆成 N 份。四个维度额度都由 `auth.go` 实时 JOIN `subscriptions → plans` 读取，`api_keys` 三列快照不参与鉴权 |
-| 请求预扣 | `proxy.outputPreEstimate` + `quota.EstimateCredits` | 预扣 =（输入 token 估算 + `min(max_tokens, 4096)`，`max_tokens` 缺省 512）× 该候选倍率，向上取整；请求结束由 `Settle` 按真实用量校正。**故障转移时预扣用首个候选倍率、结算用实际命中倍率**，两者分开传，否则计数器会残留差额 |
+| 请求预扣 | `proxy.outputPreEstimate` + `quota.EstimateCreditsSplit` | 分开计费：预扣 = `ceil(输入估算 × m_in + min(max_tokens, 4096) × m_out)`；旧口径为 `(输入估算 + 输出估算) × credit_multiplier`。请求结束由 `SettleCredits` 把预扣校正为真实用量。**预扣口径与最终命中口径分别折算**（故障转移可跨越新旧配置），否则计数器会残留差额 |
 | 预扣诊断 | `/api/user/limits` → `diagnosis` | 用「今日已入账点数 ÷ token」反算**实际扣点倍率**（今日无成功请求才回退到 `max(PRICING_FALLBACK_MULTIPLIER, 价格表最大倍率)`），据此算典型预扣并标出账户 `daily_blocked`（已用尽 / 剩余不足一次请求）。不能直接用兜底倍率估算——价格表导入后它约为 170（= max(80, 全表最大倍率 170)），仍会把正常 10 倍模型误判成「剩余不足一次请求」。四个维度都按账户汇总，不再逐把 Key 判定 |
-| 价格快照 | `usage_logs` | 写入 `credits`、`credit_multiplier_snapshot`、`input_price_snapshot`、`output_price_snapshot`；`v_usage_cost` 优先用快照算 cost，**改价/改倍率不重算历史账单** |
+| 价格快照 | `usage_logs` | 写入 `credits`、`credit_multiplier_snapshot`、`input_price_snapshot`、`output_price_snapshot`；分开计费请求另写 `input_multiplier_snapshot` / `output_multiplier_snapshot`（旧口径为 NULL）。`v_usage_cost` 优先用快照算 cost，**改价/改倍率不重算历史账单** |
 | 余额 | `v_tenant_balance` | 充值/退款/调整 − 已计量费用，只用于展示与告警，不拦调用 |
 | **升级副作用** | `internal/userapi/upgrade_effects.go` | 升级单支付成功后 `SETNX gw:upgrade:applied:<orderNo>` 幂等、`DEL gw:auth:v4:<key_hash>` 清鉴权缓存；**不再向月计数器注入任何折算量**——支付时刻写入 `subscriptions.period_start=now()` 后，月计数器按新周期换 key，用量自然归零并给完整新套餐额度。降级单不重开周期、不清零用量、不写 `billing_ledger` 的 0 元流水，只写 `pending_plan_id` / `pending_effective_at`。详见 `PRICING-SETUP.md` §9 |
 | **生效套餐表达式** | `internal/billing/planexpr.go` → `EffectivePlanIDExpr` | 网关鉴权、用户端 `myPlan` / `limits` / `upgradeQuotes` / `createKey` / `rotateKey` 共用：`pending_plan_id` 且 `now() >= pending_effective_at` 时用低档，否则用 `s.plan_id`。这是「降级下周期生效」的唯一判定口径 |
 
 列名兼容：`plans.monthly_token_limit` / `api_keys.daily_token_limit` 沿用旧名不改（避免动支付回调与租户创建），语义已是点数；但 **`api_keys` 的 `rpm_limit` / `concurrency_limit` / `daily_token_limit` 三列只是开通快照，不再参与鉴权**——四个维度额度全部由 `auth.go` 实时 JOIN `subscriptions → plans` 读取，计数器按 `tenantID` 分区。`auth.Identity` 带出 `TenantID`（计数器分区）与 `subscriptions.period_start`（`PeriodStartUnix`）。缓存键升到 `gw:auth:v4:*`（v3 缓存存的是按 Key 的快照额度，必须换前缀）；新购 / 升级支付成功后主动 `DEL gw:auth:v4:<key_hash>` 让新周期立即生效。`scripts/migrate-all.sh` 仍会调用 `scripts/sync-credit-counters.sh`，把当前周期已计量点数以 `SET ... NX` 补齐到 Redis，只初始化缺失键。
 
-参考取值与全量倍率表见 `PRICING-STRATEGY.md`（v4）与 `PRICING-CONFIG.csv`：基准 `deepseek-flash` 输入 2.00 / 输出 8.00 / 倍率 **10.0000**，每点成本上界 0.8 元/百万点、售价 1 元/百万点（1 元 = 100 万点），三档套餐 5,000 万 / 3 亿 / 10 亿点对应 **¥50 / ¥300 / ¥1,000**。旧的「3:1 混合价 + ¥19.9 / ¥119 / ¥399」在 Agent 高输出占比下会亏本，已废弃。
+参考取值与全量倍率表见 `PRICING-STRATEGY.md`（v7 §11）与 `PRICING-CONFIG.csv`：售价仍是 **1 元 = 100 万点**，每点成本上界 0.8 元/百万点；基准 `deepseek-flash` 官方 2.00 / 8.00，v7 客户价倍率 **1.800000 / 7.200000**（k=0.9），旧单倍率 **10.0000** 保留作兜底。三档套餐 5,000 万 / 3 亿 / 10 亿点对应 **¥50 / ¥300 / ¥1,000**。旧的「3:1 混合价 + ¥19.9 / ¥119 / ¥399」与「单一倍率 × 全部 token」都已废弃：后者给输入侧多收约 3 倍。
 
 套餐变更口径：升级补差价（**新套餐全价 − 旧套餐剩余价值抵扣**）、降级下周期生效（`migrations/009_downgrade.sql` 新增 `subscriptions.pending_plan_id` / `pending_effective_at` 并放宽 `orders.order_kind_check`）、支付起算完整计费周期（`migrations/008_billing_period.sql`）与存量单 Key 合并脚本见 `PRICING-SETUP.md` §9 与 `USER-PORTAL.md`「唯一套餐 + 全局 API Key 页」。用户端主导航收敛为 5 个（`/workbench` / `/plans` / `/quota` / `/keys` / `/usage`），`/my-plan` 砍掉并重定向到 `/quota`；订单详情不再领取 Key，改引导到 `/keys`。`/plans` 的升降级报价来自 `/api/user/upgrade/quotes`，`/quota` 的「周期重置」显示当前周期结束时间。旧版 10% 最低计费比例、护栏折算量与 `upgrade_guard` 字段已移除。
 

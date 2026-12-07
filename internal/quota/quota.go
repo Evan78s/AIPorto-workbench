@@ -18,24 +18,53 @@ const (
 	PreEstimateOutputCap     = 4096
 )
 
-// EstimateCredits 把 token 估算量按模型倍率折算成点数。
-// 倍率 <= 0 或非法值一律按基准 1 处理（不配价格的模型不放大额度）；
-// 结果向上取整，保证预扣只多不少，Settle 时再按真实用量校正回来。
+// safeMultiplier 把非法倍率收敛到基准 1（绝不返回 0，那等于白送额度）。
+func safeMultiplier(m float64) float64 {
+	if m <= 0 || math.IsNaN(m) || math.IsInf(m, 0) {
+		return 1
+	}
+	return m
+}
+
+// capCredits 统一做向上取整与 int 溢出封顶，两个估算函数共用。
+func capCredits(credits float64) int {
+	maxInt := int(^uint(0) >> 1)
+	// 极大倍率不能溢出成负数，否则会绕过额度判断；封顶后 Lua 会以额度不足
+	// 或安全错误拒绝请求，而不是放行。
+	if credits >= float64(maxInt) || math.IsInf(credits, 0) || math.IsNaN(credits) {
+		return maxInt
+	}
+	return int(credits)
+}
+
+// EstimateCredits 把 token 估算量按模型倍率折算成点数（旧单倍率口径）。
+// 倍率 <= 0 或非法值一律按基准 1 处理；结果向上取整，保证预扣只多不少。
 func EstimateCredits(tokens int, multiplier float64) int {
 	if tokens <= 0 {
 		return 0
 	}
-	if multiplier <= 0 || math.IsNaN(multiplier) || math.IsInf(multiplier, 0) {
-		multiplier = 1
+	return capCredits(math.Ceil(float64(tokens) * safeMultiplier(multiplier)))
+}
+
+// EstimateCreditsSplit 是「输入 / 输出分开计费」的点数估算：
+//
+//	credits = ceil(输入 token × m_in + 输出 token × m_out)
+//
+// m_in / m_out 与客户价列的语义一致（每 1 token 扣多少点）。
+// 两个倍率都必须 > 0 才会进入分开计费；routing 用 NULL/0 判定回退旧口径，
+// 所以这里保留 safeMultiplier 只是防御非法值，不构成业务分支。
+func EstimateCreditsSplit(inputTokens, outputTokens int, mIn, mOut float64) int {
+	in, out := 0, 0
+	if inputTokens > 0 {
+		in = inputTokens
 	}
-	credits := math.Ceil(float64(tokens) * multiplier)
-	maxInt := int(^uint(0) >> 1)
-	// 极大倍率不能溢出成负数，否则会绕过额度判断；封顶后 Lua 会以额度不足
-	// 或安全错误拒绝请求，而不是放行。
-	if credits >= float64(maxInt) || math.IsInf(credits, 0) {
-		return maxInt
+	if outputTokens > 0 {
+		out = outputTokens
 	}
-	return int(credits)
+	if in == 0 && out == 0 {
+		return 0
+	}
+	return capCredits(math.Ceil(float64(in)*safeMultiplier(mIn) + float64(out)*safeMultiplier(mOut)))
 }
 
 // acquireScript 在一个 Lua 脚本内原子完成：RPM 计数、并发占位、
@@ -210,11 +239,22 @@ func New(rdb redis.UniversalClient) *Limiter {
 }
 
 // Acquire 的 estimate 是 token 估算量，multiplier 是本次解析到的真实模型倍率。
+// 旧单倍率口径：model_pricing.input_multiplier / output_multiplier 任一为 NULL 时走这里。
 func (l *Limiter) Acquire(ctx context.Context, id auth.Identity, reqID string, estimate int, multiplier float64) (Decision, error) {
+	return l.acquireCredits(ctx, id, reqID, EstimateCredits(estimate, multiplier))
+}
+
+// AcquireSplit 是分开计费口径的预扣：输入与输出 token 分别估算、分别乘各自倍率。
+// Lua 脚本本身不关心倍率，只看折算后的点数，因此与 Acquire 共用同一段执行逻辑。
+func (l *Limiter) AcquireSplit(ctx context.Context, id auth.Identity, reqID string,
+	estimateIn, estimateOut int, mIn, mOut float64) (Decision, error) {
+	return l.acquireCredits(ctx, id, reqID, EstimateCreditsSplit(estimateIn, estimateOut, mIn, mOut))
+}
+
+func (l *Limiter) acquireCredits(ctx context.Context, id auth.Identity, reqID string, estCredits int) (Decision, error) {
 	now := time.Now()
 	midnight := nextMidnight(now)
 	monthKey, monthReset := creditPeriodForIdentity(id, now)
-	estCredits := EstimateCredits(estimate, multiplier)
 	keys := []string{
 		RPMKey(id.TenantID),
 		ConcKey(id.TenantID),
@@ -244,6 +284,28 @@ func (l *Limiter) Acquire(ctx context.Context, id auth.Identity, reqID string, e
 // 若两者混用同一个倍率重算预扣量，delta 会多退/少退一个差额，日、月计数器
 // 会永久残留这部分点数，表现为「额度没用多少却开始 429」。
 func (l *Limiter) Settle(ctx context.Context, id auth.Identity, reqID string, estimate, actual int, holdMultiplier, actualMultiplier float64) {
+	hold, act := settleCredits(estimate, actual, holdMultiplier, actualMultiplier)
+	l.settleWithCredits(ctx, id, reqID, hold, act)
+}
+
+// SettleSplit 是分开计费口径的结算。故障转移时预扣用的是首个候选的两组倍率，
+// 实际命中的可能是另一组；两组分别折算，delta 才不会在日/月计数器里残留点数。
+func (l *Limiter) SettleSplit(ctx context.Context, id auth.Identity, reqID string,
+	estimateIn, estimateOut, actualIn, actualOut int,
+	holdMIn, holdMOut, usedMIn, usedMOut float64) {
+	hold := EstimateCreditsSplit(estimateIn, estimateOut, holdMIn, holdMOut)
+	act := EstimateCreditsSplit(actualIn, actualOut, usedMIn, usedMOut)
+	l.settleWithCredits(ctx, id, reqID, hold, act)
+}
+
+// SettleCredits 直接传入已经折算好的预扣点数与实际点数。代理层在故障转移
+// 跨越「新旧两种计费口径」的候选时用这个入口：预扣按当时的口径算，实际按
+// 最终命中的口径算，两者可以不同，delta 仍然精确。
+func (l *Limiter) SettleCredits(ctx context.Context, id auth.Identity, reqID string, holdCredits, actCredits int) {
+	l.settleWithCredits(ctx, id, reqID, holdCredits, actCredits)
+}
+
+func (l *Limiter) settleWithCredits(ctx context.Context, id auth.Identity, reqID string, holdCredits, actCredits int) {
 	now := time.Now()
 	midnight := nextMidnight(now)
 	monthKey, monthReset := creditPeriodForIdentity(id, now)
@@ -252,7 +314,6 @@ func (l *Limiter) Settle(ctx context.Context, id auth.Identity, reqID string, es
 		ConcKey(id.TenantID),
 		monthKey,
 	}
-	holdCredits, actCredits := settleCredits(estimate, actual, holdMultiplier, actualMultiplier)
 	args := []any{reqID, holdCredits, actCredits, midnight, monthReset}
 	_, _ = settleScript.Run(ctx, l.rdb, keys, args...).Result()
 }

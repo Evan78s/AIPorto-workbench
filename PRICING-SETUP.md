@@ -1,6 +1,6 @@
 # Aiporto 智港｜套餐与模型价格配置手册
 
-> **版本**：v3（点数口径 1 元 = 100 万点；新增 §9 套餐升级合并与存量修复）　**日期**：2026-12-06　**适用代码**：含 `migrations/007_upgrade_merge.sql` 的版本及之后
+> **版本**：v4（点数口径 1 元 = 100 万点；新增 §0.1 输入 / 输出分开计费与客户价系数 k）　**日期**：2026-12-07　**适用代码**：含 `migrations/010_split_multiplier.sql` 的版本及之后
 > **价格核对日期**：2026-12-03
 > **配套文件**：`PRICING-CONFIG.csv`（72 行配置清单）、`PRICING-STRATEGY.md`（完整定价推导与风险分析）
 
@@ -22,28 +22,76 @@
 
 > 点数是内部计量单位，用户没有直观概念，前端已把限额换算成「≈ N 次典型对话」（每次约 20,000 点、约 ¥0.02）。三档月额度对应约 2,500 / 15,000 / 50,000 次对话，数值按统一 **1 元 = 100 万点**推导；额度与倍率同步 ×10，客户实际可用量与花费不变，档位与月费同比例，并非虚高。
 
-### 模型价格
+### 模型价格（v7 分开计费）
 
-- 价格表填**上游成本原价**，单位**元 / 百万 token**；利润加在套餐售价里。
-- 倍率公式：`max(1.25 × 输入单价, 输出单价) ÷ 0.8`。
+- 价格表填**上游按量成本原价**，单位**元 / 百万 token**；利润来自套餐售价与通道价差。
+- **客户价 = 官方按量原价 × k**，`k` 默认 `0.9`（`.env` 的 `PRICING_CUSTOMER_COEFFICIENT`）。
+  输入 / 输出各一个倍率：`m_in = k × 输入单价`、`m_out = k × 输出单价`，
+  扣点 = `输入 token × m_in + 输出 token × m_out`。
+  例：deepseek-flash 官方 2 / 8 → `1.800000 / 7.200000`。
+- 旧单倍率 `credit_multiplier = max(1.25 × 输入单价, 输出单价) ÷ 0.8` **保留**，
+  只在新两列任一为 NULL 时兜底，也是回滚开关；迁移不回填、删除价格也不受影响。
 - 价格表按**真实模型名**匹配，不是客户看到的 alias。
-- 未配价格的模型不会免费：自动按 `max(80, 全表最大倍率)` 扣点，并按 `倍率 × 0.8 元/百万 token` 记成本。
+- 未配价格的模型不会免费：自动按 `max(80, 三类倍率最大值)` 扣点，并按 `倍率 × 0.8 元/百万 token` 记成本。
+
+---
+
+## 0.1 v7 分开计费：上线顺序与按量通道提醒
+
+**为什么改**：旧口径把输入 token 也按「最贵的输出价」扣点，Agent 场景输入占 80%–90%，
+客户实际被多收约 3 倍，表现为「¥150 套餐用得飞快」。分开计费后客户价直接对齐官方按量原价 × k。
+
+**毛利结构（k=0.9）**：
+
+| 上游通道 | 实际成本 | 客户价 | 毛利 |
+|---|---|---|---|
+| Agent / Coding Plan 订阅套餐（AFP 折算） | 约为官方按量价的 3%–8% | 官方价 × 0.9 | **约 93%** |
+| 按量计费端点（`/api/v3`、厂商官方） | 官方按量价 × 1（缓存创建时输入 ×1.25） | 官方价 × 0.9 | **约 −10%，会亏** |
+
+所以**系统只提示、不自动改价**：
+
+- 后台「套餐与价格 → 模型路由 · 参考价提取」对存在按量端点的启用路由显示红色提醒，
+  并列出 `channel_kind = payg / mixed`；`GET /admin/pricing/route-models` 返回 `channel_warning`。
+- `bash scripts/apply-pricing.sh --verify` 的 **⑦** 列出「按量通道中倍率仍低于不亏下限」的模型（应为空的待办清单）；
+  **⑥** 检查两列成对、为正、且**不低于** `原价 × k`（只拦调低，调高是合法手工价）；**⑧** 显示仍为旧口径（NULL）的行数。
+- 运营需手工把该模型的输入 / 输出倍率调到 ≥ 官方单价（建议输入 ×1.25 覆盖缓存创建、输出 ×1），
+  或把这些流量改走订阅套餐通道。调高后 ⑥ 与 ⑦ 都不会再报该模型，无需再手工判读「预期告警」；
+  ⑦ 只列「还会亏本」的，不重复骚扰已处理过的模型。
+
+**灰度顺序（务必按此顺序）**：
+
+1. `bash scripts/update.sh` 会执行 `migrations/010_split_multiplier.sql`：
+   `model_pricing` 加 `input_multiplier` / `output_multiplier`（可空）、`usage_logs` 加两个倍率快照、重建两个视图。
+   **只加列、不回填，行为与 v6 完全一致**。
+2. 部署新版网关二进制 / 前端，此时两列仍为 NULL，网关继续走旧单倍率。
+3. 执行 `bash scripts/apply-pricing.sh --apply --pricing-only` 回填两列（同时保留旧单倍率），
+   等 `ROUTE_CACHE_TTL`（默认 5s）后新口径生效。脚本会断言三列都存在，迁移没跑会直接报错回滚。
+
+**回滚**：`UPDATE model_pricing SET input_multiplier = NULL, output_multiplier = NULL;`
+等 5 秒后自动恢复旧口径，无需回滚代码。历史账单不受影响（`credits` 与倍率快照在写库时固化）。
+
+> 合规提醒：官方明确 Agent/Coding Plan 的文本生成模型不可用于对外 API 调用，且有
+> 5 小时 / 周 / 月 AFP 共享限额。订阅套餐只宜作为成本优化通道，不要写进 SLA；
+> 每个模型应保留一条按量通道用于故障转移。
 
 ---
 
 ## 1. 配置前检查
 
-1. 服务器已升级到 `2bcc047` 或之后，并执行过 `migrations/006_credits.sql`。
+1. 服务器已执行过 `migrations/006_credits.sql` 与 `migrations/010_split_multiplier.sql`（`scripts/update.sh` 会自动补跑）。
 2. 后台地址：`https://admin.aiporto.net/admin/plans`。
 3. 上游 Base URL 固定为**中国内地 / 华北 2（北京）**，不要用国际或美国节点。
-4. 网关 `.env` 建议显式写入以下两项（不写也会使用相同默认值）：
+4. 网关 `.env` 建议显式写入以下三项（不写也会使用相同默认值）：
 
    ```dotenv
    PRICING_FALLBACK_MULTIPLIER=80
    PRICING_BASE_COST_PER_1M=0.8
+   PRICING_CUSTOMER_COEFFICIENT=0.9
    ```
 
-   改 `.env` 后需重启网关；`scripts/update.sh` 重建容器时会自动读取。
+   改 `.env` 后需重启网关；`PRICING_CUSTOMER_COEFFICIENT` 改了必须重新跑
+   `bash scripts/apply-pricing.sh --apply --pricing-only` 回填倍率，否则后台建议值与实际扣点会漂移。
+   `scripts/update.sh` 重建容器时会自动读取。
 
 5. 整理好准备上架的路由：一个真实模型名尽量只绑定一个上游，避免同名跨厂商价差。
 
@@ -149,8 +197,12 @@ https://docs.volcengine.com/docs/ark/model-pricing?lang=zh （后台「套餐与
 | `model` | 后台「真实模型名」 |
 | `input_price_per_1m` | 输入单价 |
 | `output_price_per_1m` | 输出单价 |
-| `credit_multiplier` | **本方案采用的点数倍率** |
+| `credit_multiplier` | **旧口径单倍率**（W/0.8），v7 起只作兜底 / 回滚开关 |
 | `credit_multiplier_plan_a` | 备选方案 A，不使用 |
+
+> v7 的 `input_multiplier` / `output_multiplier` **不在 CSV 里**：由脚本与后台按
+> `官方按量原价 × PRICING_CUSTOMER_COEFFICIENT`（默认 0.9）实时生成，避免给 CSV 加列破坏
+> `scripts/gen-pricing-catalog.py` 与 `credits_test.go` 的表头契约。
 | `currency` | 币种，CNY |
 | `group` | 来源分组；含「仅测算」的行默认跳过 |
 | `price_basis` | 取价依据，便于复核 |
@@ -224,7 +276,7 @@ bash scripts/apply-pricing.sh --apply
 
 - **幂等**：全部用 `ON CONFLICT (model) / (code) DO UPDATE`，重复执行结果一致。会覆盖同名价格行与三档套餐当前值，这是「按 CSV 配置」的预期行为；运营后续若要调价，请改 CSV 后再跑，或在后台改（不要重复跑脚本把它覆盖回去）。
 - **不进 `migrations/`**：`scripts/update.sh` 每次升级都会重跑全部迁移，价格与月费是运营可调整的业务数据，放进迁移会在升级时被反复覆盖。本脚本只在显式调用时执行。
-- **前置检查**：脚本断言 `model_pricing.credit_multiplier` 列存在（即 `migrations/006_credits.sql` 已执行），缺失立即报错回滚。
+- **前置检查**：脚本断言 `credit_multiplier` / `input_multiplier` / `output_multiplier` 三列都存在（即 `006_credits.sql` 与 `010_split_multiplier.sql` 已执行），缺失立即报错回滚。导入时按 `官方按量原价 × PRICING_CUSTOMER_COEFFICIENT`（默认 0.9）生成两个客户价倍率，旧单倍率仍按 CSV 的 W/0.8 保留作兜底。
 - **存量订阅保护**：若 `starter/standard/pro` 已有 `active` 订阅，默认拒绝原地改月费（避免静默涨价），按 §2.4 另建套餐 code 或显式 `--force`。
 - **可拆分**：`--pricing-only` 只导价格、`--plans-only` 只调套餐；`INCLUDE_ARK_MEDIUM=1` 才导入 8 行方舟测算数据（生产不建议）；`SKIP_MODELS=模型A,模型B` 可额外跳过（默认已跳过 `qwen-deep-research`）。
 - 令牌无关的直连方式：脚本通过 `docker compose exec postgres psql` 写库，只需 `.env` 里的 `POSTGRES_USER` / `POSTGRES_DB`，**不需要登录后台**。
@@ -254,19 +306,25 @@ def put(path, body):
     with urllib.request.urlopen(req, timeout=20) as resp:
         return resp.status
 
+K = float(os.environ.get("PRICING_CUSTOMER_COEFFICIENT", "0.9"))
+
 ok = skipped = failed = 0
 with open("PRICING-CONFIG.csv", encoding="utf-8-sig", newline="") as f:
     for row in csv.DictReader(f):
         model = row["model"].strip()
         if not model or model in SKIP or (not INCLUDE_ARK and "仅测算" in row.get("group", "")):
             skipped += 1; continue
+        inp = float(row["input_price_per_1m"])
+        outp = float(row["output_price_per_1m"])
         body = {"model": model,
-                "input_price_per_1m": float(row["input_price_per_1m"]),
-                "output_price_per_1m": float(row["output_price_per_1m"]),
+                "input_price_per_1m": inp,
+                "output_price_per_1m": outp,
                 "credit_multiplier": float(row["credit_multiplier"]),
+                "input_multiplier": round(inp * K, 6),
+                "output_multiplier": round(outp * K, 6),
                 "currency": row.get("currency") or "CNY"}
         if DRY_RUN:
-            print("DRY ", model, body["credit_multiplier"]); ok += 1; continue
+            print("DRY ", model, body["input_multiplier"], body["output_multiplier"]); ok += 1; continue
         try:
             put("/api/admin/pricing", body); print("OK  ", model); ok += 1
         except urllib.error.HTTPError as e:
@@ -364,8 +422,10 @@ LIMIT 20;
 
 核对：
 
-- `credits = (prompt_tokens + completion_tokens) × credit_multiplier_snapshot`；
-- 三个快照与价格表当前值一致；
+- 分开计费（`input_multiplier_snapshot` / `output_multiplier_snapshot` 非空）：
+  `credits = prompt_tokens × input_multiplier_snapshot + completion_tokens × output_multiplier_snapshot`（向上取整）；
+  旧口径（两快照为 NULL）：`credits = (prompt_tokens + completion_tokens) × credit_multiplier_snapshot`；
+- 各快照与价格表当前值一致；
 - 不同模型扣点速度符合倍率；
 - 请求失败不计量、不扣点（或按既有失败规则回滚）。
 

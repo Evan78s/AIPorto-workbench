@@ -33,6 +33,10 @@ type Record struct {
 	Multiplier  float64
 	InputPrice  *float64
 	OutputPrice *float64
+
+	// 分开计费（v7）时固化的输入 / 输出倍率；旧单倍率口径为 nil，写库为 NULL。
+	InputMultiplier  *float64
+	OutputMultiplier *float64
 }
 
 type Reporter struct {
@@ -126,6 +130,7 @@ func (r *Reporter) flush(ctx context.Context, rows []Record) {
 		"prompt_tokens", "completion_tokens", "status_code",
 		"latency_ms", "ttft_ms", "created_at",
 		"credits", "credit_multiplier_snapshot", "input_price_snapshot", "output_price_snapshot",
+		"input_multiplier_snapshot", "output_multiplier_snapshot",
 	}
 	_, err := r.pg.CopyFrom(ctx, pgx.Identifier{"usage_logs"}, cols, pgx.CopyFromSlice(len(rows), func(i int) ([]any, error) {
 		x := rows[i]
@@ -136,12 +141,19 @@ func (r *Reporter) flush(ctx context.Context, rows []Record) {
 		if x.OutputPrice != nil {
 			outPrice = *x.OutputPrice
 		}
+		var inMult, outMult any
+		if x.InputMultiplier != nil {
+			inMult = *x.InputMultiplier
+		}
+		if x.OutputMultiplier != nil {
+			outMult = *x.OutputMultiplier
+		}
 		return []any{
 			x.RequestID, x.TenantID, x.KeyID, x.ProviderID, x.UpstreamKeyID,
 			x.ModelAlias, x.ModelResolved, x.Endpoint, x.Stream,
 			x.PromptTokens, x.CompletionTokens, x.StatusCode,
 			x.LatencyMS, x.TTFTMS, x.CreatedAt,
-			x.Credits, x.Multiplier, inPrice, outPrice,
+			x.Credits, x.Multiplier, inPrice, outPrice, inMult, outMult,
 		}, nil
 	}))
 	if err != nil {

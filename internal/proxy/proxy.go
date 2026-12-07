@@ -100,8 +100,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	requestID := util.NewID()
-	estimate := inputTokens + outputPreEstimate(body)
-	decision, err := h.limiter.Acquire(r.Context(), identity, requestID, estimate, candidates[0].Multiplier)
+	// 输入 / 输出分开估算：旧口径把两者相加乘单一倍率，新口径各自乘自己的倍率。
+	estimateIn := inputTokens
+	estimateOut := outputPreEstimate(body)
+	hold := candidates[0]
+	var decision quota.Decision
+	if hold.Split {
+		decision, err = h.limiter.AcquireSplit(r.Context(), identity, requestID,
+			estimateIn, estimateOut, hold.InputMultiplier, hold.OutputMultiplier)
+	} else {
+		decision, err = h.limiter.Acquire(r.Context(), identity, requestID,
+			estimateIn+estimateOut, hold.Multiplier)
+	}
 	if err != nil {
 		metrics.QuotaErrors.Add(1)
 		writeError(w, http.StatusServiceUnavailable, "quota service unavailable")
@@ -121,8 +131,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		metrics.Observe(time.Since(started))
 		bg := context.Background()
-		actualTokens := promptTokens + completionTokens
-		h.limiter.Settle(bg, identity, requestID, estimate, actualTokens, candidates[0].Multiplier, used.Multiplier)
+		actualIn, actualOut := promptTokens, completionTokens
+		// 预扣口径与最终命中口径可能不同（故障转移跨越新旧配置），分别折算，
+		// 结算 delta 才精确，日 / 月点数计数器不会残留或倒退。
+		holdCredits := quota.EstimateCredits(estimateIn+estimateOut, hold.Multiplier)
+		actCredits := quota.EstimateCredits(actualIn+actualOut, used.Multiplier)
+		if hold.Split {
+			holdCredits = quota.EstimateCreditsSplit(estimateIn, estimateOut, hold.InputMultiplier, hold.OutputMultiplier)
+		}
+		if used.Split {
+			actCredits = quota.EstimateCreditsSplit(actualIn, actualOut, used.InputMultiplier, used.OutputMultiplier)
+		}
+		h.limiter.SettleCredits(bg, identity, requestID, holdCredits, actCredits)
 		var inPrice, outPrice *float64
 		if used.InputPrice != 0 || used.OutputPrice != 0 {
 			in, out := used.InputPrice, used.OutputPrice
@@ -144,10 +164,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			LatencyMS:        int(time.Since(started).Milliseconds()),
 			TTFTMS:           ttftMS,
 			CreatedAt:        time.Now().UTC(),
-			Credits:          float64(quota.EstimateCredits(actualTokens, used.Multiplier)),
+			Credits:          float64(actCredits),
 			Multiplier:       used.Multiplier,
 			InputPrice:       inPrice,
 			OutputPrice:      outPrice,
+			InputMultiplier:  splitSnapshot(used, true),
+			OutputMultiplier: splitSnapshot(used, false),
 		})
 	}()
 
@@ -310,8 +332,18 @@ func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
 	}
 
 	requestID := util.NewID()
-	estimate := inputTokens + outputPreEstimate(body)
-	decision, err := h.limiter.Acquire(r.Context(), identity, requestID, estimate, candidates[0].Multiplier)
+	// 输入 / 输出分开估算：旧口径把两者相加乘单一倍率，新口径各自乘自己的倍率。
+	estimateIn := inputTokens
+	estimateOut := outputPreEstimate(body)
+	hold := candidates[0]
+	var decision quota.Decision
+	if hold.Split {
+		decision, err = h.limiter.AcquireSplit(r.Context(), identity, requestID,
+			estimateIn, estimateOut, hold.InputMultiplier, hold.OutputMultiplier)
+	} else {
+		decision, err = h.limiter.Acquire(r.Context(), identity, requestID,
+			estimateIn+estimateOut, hold.Multiplier)
+	}
 	if err != nil {
 		metrics.QuotaErrors.Add(1)
 		writeAnthropicError(w, http.StatusServiceUnavailable, anthropicErrBody("quota service unavailable"))
@@ -329,8 +361,18 @@ func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		metrics.Observe(time.Since(started))
 		bg := context.Background()
-		actualTokens := promptTokens + completionTokens
-		h.limiter.Settle(bg, identity, requestID, estimate, actualTokens, candidates[0].Multiplier, used.Multiplier)
+		actualIn, actualOut := promptTokens, completionTokens
+		// 预扣口径与最终命中口径可能不同（故障转移跨越新旧配置），分别折算，
+		// 结算 delta 才精确，日 / 月点数计数器不会残留或倒退。
+		holdCredits := quota.EstimateCredits(estimateIn+estimateOut, hold.Multiplier)
+		actCredits := quota.EstimateCredits(actualIn+actualOut, used.Multiplier)
+		if hold.Split {
+			holdCredits = quota.EstimateCreditsSplit(estimateIn, estimateOut, hold.InputMultiplier, hold.OutputMultiplier)
+		}
+		if used.Split {
+			actCredits = quota.EstimateCreditsSplit(actualIn, actualOut, used.InputMultiplier, used.OutputMultiplier)
+		}
+		h.limiter.SettleCredits(bg, identity, requestID, holdCredits, actCredits)
 		var inPrice, outPrice *float64
 		if used.InputPrice != 0 || used.OutputPrice != 0 {
 			in, out := used.InputPrice, used.OutputPrice
@@ -352,10 +394,12 @@ func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
 			LatencyMS:        int(time.Since(started).Milliseconds()),
 			TTFTMS:           ttftMS,
 			CreatedAt:        time.Now().UTC(),
-			Credits:          float64(quota.EstimateCredits(actualTokens, used.Multiplier)),
+			Credits:          float64(actCredits),
 			Multiplier:       used.Multiplier,
 			InputPrice:       inPrice,
 			OutputPrice:      outPrice,
+			InputMultiplier:  splitSnapshot(used, true),
+			OutputMultiplier: splitSnapshot(used, false),
 		})
 	}()
 
@@ -588,6 +632,19 @@ func outputPreEstimate(body []byte) int {
 		out = quota.PreEstimateOutputCap
 	}
 	return out
+}
+
+// splitSnapshot 固化本次实际使用的输入 / 输出倍率到用量日志。
+// 旧单倍率口径返回 nil（写库为 NULL），历史账单不会被新列误读。
+func splitSnapshot(c routing.Candidate, input bool) *float64 {
+	if !c.Split {
+		return nil
+	}
+	v := c.OutputMultiplier
+	if input {
+		v = c.InputMultiplier
+	}
+	return &v
 }
 
 func rewriteModel(body []byte, resolved string) []byte {

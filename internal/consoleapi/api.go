@@ -723,11 +723,14 @@ func (a *API) alerts(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) upsertPricing(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Model            string  `json:"model"`
-		Input1M          float64 `json:"input_price_per_1m"`
-		Output1M         float64 `json:"output_price_per_1m"`
-		CreditMultiplier float64 `json:"credit_multiplier"`
-		Currency         string  `json:"currency"`
+		Model            string   `json:"model"`
+		Input1M          float64  `json:"input_price_per_1m"`
+		Output1M         float64  `json:"output_price_per_1m"`
+		CreditMultiplier float64  `json:"credit_multiplier"`
+		Currency         string   `json:"currency"`
+		InputMultiplier  *float64 `json:"input_multiplier"`
+		OutputMultiplier *float64 `json:"output_multiplier"`
+		ClearSplit       bool     `json:"clear_split"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.Model == "" {
 		writeJSON(w, 400, map[string]string{"error": "model required"})
@@ -738,6 +741,21 @@ func (a *API) upsertPricing(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "prices must be finite non-negative numbers"})
 		return
 	}
+	// 分开计费的两个倍率必须成对：只填一个会让路由落回旧口径，页面与网关不一致。
+	if !req.ClearSplit && (req.InputMultiplier == nil) != (req.OutputMultiplier == nil) {
+		writeJSON(w, 400, map[string]string{"error": "input_multiplier and output_multiplier must be provided together"})
+		return
+	}
+	var mIn, mOut any
+	if !req.ClearSplit && req.InputMultiplier != nil {
+		mi, mo := *req.InputMultiplier, *req.OutputMultiplier
+		if mi <= 0 || mo <= 0 || math.IsNaN(mi) || math.IsNaN(mo) ||
+			math.IsInf(mi, 0) || math.IsInf(mo, 0) {
+			writeJSON(w, 400, map[string]string{"error": "split multipliers must be finite positive numbers"})
+			return
+		}
+		mIn, mOut = mi, mo
+	}
 	currency := req.Currency
 	if currency == "" {
 		currency = "CNY"
@@ -745,7 +763,8 @@ func (a *API) upsertPricing(w http.ResponseWriter, r *http.Request) {
 	// 倍率必须为有限正数。留空 / 0 / 负数一律收敛到「兜底倍率」而不是基准 1：
 	// 按 1 倍保存会让该模型以最低价扣点，在真实成本未知的情况下最容易亏。
 	mult := normalizeRequestedMultiplier(req.CreditMultiplier, a.cfg.PricingFallbackMultiplier)
-	_, err := a.pg.Exec(r.Context(), pricingUpsertSQL, util.NewID(), req.Model, req.Input1M, req.Output1M, mult, currency)
+	_, err := a.pg.Exec(r.Context(), pricingUpsertSQL, util.NewID(), req.Model, req.Input1M, req.Output1M,
+		mult, mIn, mOut, currency, req.ClearSplit)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
@@ -754,7 +773,10 @@ func (a *API) upsertPricing(w http.ResponseWriter, r *http.Request) {
 }
 
 // pricingFallbackMaxSQL 供后台展示生效兜底倍率；COALESCE 保证空价格表时返回 0。
-const pricingFallbackMaxSQL = `SELECT COALESCE(MAX(credit_multiplier)::float8, 0) FROM model_pricing`
+// 生效兜底 = 三类倍率（旧单倍率 + 新输入/输出倍率）中的最大值，
+// 保证新客户价普遍低于旧口径时，漏配价格的模型仍按最贵口径扣点。
+const pricingFallbackMaxSQL = `SELECT COALESCE(GREATEST(MAX(credit_multiplier)::float8,
+       MAX(input_multiplier)::float8, MAX(output_multiplier)::float8), 0) FROM model_pricing`
 
 // effectiveFallbackMultiplier 与 routing.routesSQL 里的 GREATEST 口径一致：
 // 生效兜底 = max(配置下限, 价格表当前最大倍率)，上架更贵模型时自动抬升。
@@ -821,6 +843,7 @@ func (a *API) pricingFallback(w http.ResponseWriter, r *http.Request) {
 		"max_configured_multiplier": maxMult,
 		"base_cost_per_1m":          base,
 		"fallback_price_per_1m":     effective * base,
+		"customer_coefficient":      pricingCustomerCoefficient(a.cfg),
 	})
 }
 
@@ -828,7 +851,8 @@ func (a *API) pricingFallback(w http.ResponseWriter, r *http.Request) {
 func (a *API) listPricing(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.pg.Query(r.Context(), `
 		SELECT id::text, model, input_price_per_1m::float8, output_price_per_1m::float8,
-		       credit_multiplier::float8, currency
+		       credit_multiplier::float8,
+		       COALESCE(input_multiplier::float8, 0), COALESCE(output_multiplier::float8, 0), currency
 		FROM model_pricing ORDER BY model`)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
@@ -838,11 +862,12 @@ func (a *API) listPricing(w http.ResponseWriter, r *http.Request) {
 	type pricingRow struct {
 		id, model, currency string
 		in, out, mult       float64
+		mIn, mOut           float64
 	}
 	list := []pricingRow{}
 	for rows.Next() {
 		var p pricingRow
-		if err := rows.Scan(&p.id, &p.model, &p.in, &p.out, &p.mult, &p.currency); err != nil {
+		if err := rows.Scan(&p.id, &p.model, &p.in, &p.out, &p.mult, &p.mIn, &p.mOut, &p.currency); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
@@ -850,18 +875,23 @@ func (a *API) listPricing(w http.ResponseWriter, r *http.Request) {
 	}
 	maxMult := 0.0
 	for _, p := range list {
-		if p.mult > maxMult {
-			maxMult = p.mult
+		if m := maxPricingMultiplier(p.mult, p.mIn, p.mOut); m > maxMult {
+			maxMult = m
 		}
 	}
 	baseCost := pricingBaseCost(a.cfg)
 	fallback := effectiveFallbackMultiplier(a.cfg.PricingFallbackMultiplier, maxMult)
+	k := pricingCustomerCoefficient(a.cfg)
 	out := []map[string]any{}
 	for _, p := range list {
 		suggested := suggestedMultiplier(p.in, p.out, baseCost, fallback)
+		sIn, sOut := suggestedSplitMultipliers(p.in, p.out, k)
 		out = append(out, map[string]any{"id": p.id, "model": p.model,
 			"input_price_per_1m": p.in, "output_price_per_1m": p.out,
-			"credit_multiplier": p.mult, "suggested_multiplier": suggested, "currency": p.currency})
+			"credit_multiplier": p.mult, "suggested_multiplier": suggested, "currency": p.currency,
+			"input_multiplier": p.mIn, "output_multiplier": p.mOut,
+			"suggested_input_multiplier": sIn, "suggested_output_multiplier": sOut,
+			"split_configured": p.mIn > 0 && p.mOut > 0, "customer_coefficient": k})
 	}
 	writeJSON(w, 200, out)
 }
