@@ -1,8 +1,6 @@
 package consoleapi
 
 import (
-	"context"
-	"encoding/csv"
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
@@ -10,68 +8,14 @@ import (
 	"time"
 )
 
-// 客户控制台的每一条查询都必须带租户过滤；新增 SQL 常量时本测试会自动覆盖。
-func TestConsoleQueriesHaveTenantFilter(t *testing.T) {
-	queries := map[string]string{
-		"overview":       consoleOverviewSQL,
-		"by_model":       consoleByModelSQL,
-		"daily":          consoleDailySQL,
-		"keys":           consoleKeysSQL,
-		"recharges":      consoleRechargesSQL,
-		"usage_export":   consoleUsageExportSQL,
-		"bill_export":    consoleBillExportSQL,
-		"snippet_models": consoleSnippetModelsSQL,
-	}
-	for name, q := range queries {
-		if !strings.Contains(q, "tenant_id = $1") {
-			t.Errorf("%s query is missing mandatory tenant filter: %s", name, q)
-		}
-	}
-}
-
-func TestTenantComesFromContextOnly(t *testing.T) {
-	req := httptest.NewRequest("GET", "/api/console/overview", nil)
-	if got := tenantIDFrom(req); got != "" {
-		t.Fatalf("expected empty tenant from unauthenticated request, got %q", got)
-	}
-	req = req.WithContext(context.WithValue(req.Context(), tenantCtxKey, "t_only_me"))
-	if got := tenantIDFrom(req); got != "t_only_me" {
-		t.Fatalf("expected t_only_me, got %q", got)
-	}
-}
-
-// CSV 导出列是白名单：不得包含 prompt 正文、客户 key 或租户信息。
-func TestCSVExportAllowlist(t *testing.T) {
-	row := UsageExportRow{
-		RequestID: "req-1", CreatedAt: "2026-11-23 10:00:00", Model: "demo-model",
-		Endpoint: "/v1/chat/completions", PromptTokens: 10, CompletionTokens: 20,
-		StatusCode: 200, LatencyMS: 123, TTFTMS: 45, Cost: 0.12345678,
-	}
-	data := RenderUsageCSV([]UsageExportRow{row})
-	records, err := csv.NewReader(strings.NewReader(string(data))).ReadAll()
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"request_id", "created_at", "model", "endpoint",
-		"prompt_tokens", "completion_tokens", "status_code", "latency_ms", "ttft_ms", "cost"}
-	if strings.Join(records[0], ",") != strings.Join(want, ",") {
-		t.Fatalf("unexpected header: %v", records[0])
-	}
-	joined := strings.ToLower(string(data))
-	for _, forbidden := range []string{"prompt_text", "messages", "api_key", "tenant_id", "sk-wb-"} {
-		if strings.Contains(joined, forbidden) {
-			t.Errorf("CSV contains forbidden field/value %q", forbidden)
-		}
-	}
-}
-
+// rangeDates 仍被运营后台「用量看板」使用，days 上限必须锁住。
 func TestRangeDates(t *testing.T) {
-	req := httptest.NewRequest("GET", "/api/console/usage/daily?days=7", nil)
+	req := httptest.NewRequest("GET", "/api/admin/usage?days=7", nil)
 	from, to := rangeDates(req)
 	if to.Sub(from) < 6*24*time.Hour {
 		t.Fatalf("expected at least 7 days range, got %v", to.Sub(from))
 	}
-	req = httptest.NewRequest("GET", "/api/console/usage/daily?days=9999", nil)
+	req = httptest.NewRequest("GET", "/api/admin/usage?days=9999", nil)
 	from, to = rangeDates(req)
 	if to.Sub(from) > 366*24*time.Hour {
 		t.Fatalf("days must be capped at 365, got %v", to.Sub(from))
@@ -124,30 +68,5 @@ func TestChannelAliasMayEqualModelName(t *testing.T) {
 	planBlank := channelReq{Name: "方舟套餐", Alias: "ark-code-latest", BaseURL: "https://ark.cn-beijing.volces.com/api/plan/v3"}
 	if msg := normalizeChannelReq(&planBlank); msg == "" {
 		t.Fatal("subscription plan channel must reject blank model instead of falling back to alias")
-	}
-}
-
-// 客户控制台的调用示例必须使用公网 /v1 地址，不能写死 127.0.0.1。
-func TestSnippetAPIBase(t *testing.T) {
-	cases := []struct {
-		public string
-		target string
-		want   string
-	}{
-		{"https://gw.aiporto.net", "https://www.aiporto.net/console", "https://gw.aiporto.net/v1"},
-		{"https://gw.aiporto.net/v1/", "https://www.aiporto.net/console", "https://gw.aiporto.net/v1"},
-		{"http://127.0.0.1:8080", "http://127.0.0.1:8081/console", "http://127.0.0.1:8080/v1"},
-	}
-	for _, tc := range cases {
-		req := httptest.NewRequest("GET", tc.target, nil)
-		if got := snippetAPIBase(tc.public, req); got != tc.want {
-			t.Errorf("snippetAPIBase(%q) = %q, want %q", tc.public, got, tc.want)
-		}
-	}
-
-	req := httptest.NewRequest("GET", "http://www.aiporto.net/console", nil)
-	req.Header.Set("X-Forwarded-Proto", "https")
-	if got := snippetAPIBase("", req); got != "https://www.aiporto.net/v1" {
-		t.Fatalf("expected HTTPS request host fallback, got %q", got)
 	}
 }

@@ -63,7 +63,7 @@ func TestNewLimitGauge(t *testing.T) {
 	}
 }
 
-// 所有额度查询都必须由登录会话推导租户，且不能依赖 admin 域的 cw- 令牌。
+// 所有额度查询都必须由登录会话推导租户，且不能依赖运营域的遗留令牌。
 func TestUserLimitsQueriesHaveTenantFilter(t *testing.T) {
 	for name, q := range map[string]string{
 		"plan":    userLimitsPlanSQL,
@@ -74,7 +74,7 @@ func TestUserLimitsQueriesHaveTenantFilter(t *testing.T) {
 			t.Errorf("%s query is missing mandatory tenant filter", name)
 		}
 		if strings.Contains(q, "cw-") {
-			t.Errorf("%s query must not depend on cw- console token", name)
+			t.Errorf("%s query must not depend on legacy console token", name)
 		}
 	}
 }

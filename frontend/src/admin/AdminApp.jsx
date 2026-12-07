@@ -94,7 +94,6 @@ function Shell({ onLogout }) {
           <NavLink to="/admin/system">系统更新</NavLink>
         </nav>
         <div className="switch">
-          <NavLink to="/console">切换到客户控制台 →</NavLink>
           <button className="secondary logout-btn" onClick={onLogout}>退出登录</button>
         </div>
       </aside>

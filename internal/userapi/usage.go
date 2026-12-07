@@ -111,7 +111,7 @@ func (a *API) tenantIDForUser(ctx context.Context, userID string) string {
 }
 
 // userUsage 是 www 用户中心的「用量与账单」数据源。
-// 只依赖用户的登录会话推导租户，完全不需要 admin 域的 cw- 控制台令牌。
+// 只依赖用户的登录会话推导租户，完全不依赖运营域的遗留令牌。
 func (a *API) userUsage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	days := parseUsageDays(r.URL.Query().Get("days"))

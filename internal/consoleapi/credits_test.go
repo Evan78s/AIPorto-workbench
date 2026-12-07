@@ -49,25 +49,6 @@ func TestSuggestedMultiplier(t *testing.T) {
 	}
 }
 
-// 聚合查询必须返回点数，且继续带租户过滤；否则运营看板会退回旧 token 口径。
-func TestConsoleAggQueriesIncludeCredits(t *testing.T) {
-	for name, q := range map[string]string{
-		"by_model": consoleByModelSQL,
-		"daily":    consoleDailySQL,
-	} {
-		if !strings.Contains(q, "SUM(credits)") {
-			t.Errorf("%s query does not aggregate credits", name)
-		}
-		if !strings.Contains(q, "tenant_id = $1") {
-			t.Errorf("%s query is missing tenant filter", name)
-		}
-	}
-	if !strings.Contains(consoleMonthCreditsSQL, "SUM(credits)") ||
-		!strings.Contains(consoleMonthCreditsSQL, "tenant_id = $1") {
-		t.Error("console overview must aggregate credits with a tenant filter")
-	}
-}
-
 // 生效兜底 = max(配置下限, 价格表最贵模型)：配置下限设为 80 后，防亏靠「自动抬升」兜住，
 // 而不是靠下限本身高到覆盖所有模型。
 func TestEffectiveFallbackMultiplier(t *testing.T) {

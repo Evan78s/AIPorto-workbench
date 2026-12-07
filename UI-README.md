@@ -1,4 +1,4 @@
-# 运营后台 + 客户控制台（React）
+# 运营后台（React）
 
 **先读 `CONFIG-CHECKLIST.md` 把配置填完，再回来执行下面的步骤。生产部署请优先看 `DEPLOYMENT.md`（一条 Compose 命令起全套服务）。**
 
@@ -8,15 +8,12 @@
 浏览器  ──(nginx 或 Vite 的 /api 代理)──>  Go 网关 :8080  ──>  PostgreSQL + Redis
    /              根路径自动跳转到 /admin（运营域默认进后台登录页）
    /admin          运营后台 API /api/admin/**     （必须双因素：密码 + TOTP）
-   /console        运营侧遗留控制台 /api/console/**（Bearer cw- 租户令牌，仅 admin 域内部使用）
    /v1/**          模型调用（原有网关逻辑）
 ```
 
 没有引入任何新的付费云服务。前端依赖只有 React / Vite / react-router，后端是 Go + PostgreSQL + Redis，全部跑在你自己的服务器上。
 
-**域名归属**：`admin.aiporto.net` 是运营域，只服务运营方；注册用户一律使用 `www.aiporto.net`（`frontend-user`，邮箱登录 + 模型配置 / 用量账单）。因此 `/console` 侧栏**始终保留**「运营后台登录 →」入口——它是内部域，不能按「客户侧隐藏管理入口」来处理，否则运营方打开根域名会被拦在 `cw-` 令牌页、找不到登录入口。未登录时的说明页会引导注册用户去 `www.aiporto.net`。
-
-客户控制台令牌无效时，前端会自动清除本地 `cw-` 令牌并显示中文提示；徽标只表示「已填写（待验证）」，不再误报为「已配置」，也不会继续渲染假的 `0` 用量。
+**域名归属**：`admin.aiporto.net` 是纯运营域，只服务运营方；注册用户一律使用 `www.aiporto.net`（`frontend-user`，邮箱登录 + 模型配置 / 用量账单）。早期挂在运营域、需要 `cw-` 令牌的遗留客户控制台已整体下线，根路径与所有未知路径都直达 `/admin` 登录页，不再有任何需要令牌却拿不到数据的死页。
 
 ## 2. 路由设计
 
@@ -33,11 +30,6 @@
 | `/admin/alerts` | 异常告警 | 余额低、单日用量 3 倍突增、上游 429 激增 |
 | `/admin/plans` | 套餐与价格 | 新增可售套餐（点数额度，带字段说明）、套餐列表、模型价格 + **输入 / 输出双客户价倍率**录入（含旧单倍率兜底列）、「一键采用建议倍率」、**模型路由 · 参考价提取**（列出路由真实模型名、内置上游原价、建议客户价倍率入/出、通道类型、按量通道亏本红色提醒、未配置提示、一键填入 / 保存 / 一键提取），以及**未配价格兜底**的生效倍率 / 记账成本展示 |
 | `/admin/system` | 系统更新 | 查看当前版本、复制一键升级命令、手动回滚说明（不执行系统操作） |
-| `/console/overview` | 本月总览 | 本月点数、剩余点数、费用、余额、30 天点数/token 双曲线 |
-| `/console/usage` | 用量曲线 | 按天点数曲线 + 原始 token 曲线 + 按模型表格（含点数） |
-| `/console/keys` | API key | 列表、停用、重建（明文只显示一次） |
-| `/console/billing` | 充值与账单 | 充值记录、用量 CSV / 账单 CSV 下载 |
-| `/console/snippets` | 调用示例 | 按 `PUBLIC_BASE_URL` 生成公网 `/v1` 地址和当前租户可用模型名，展示三项配置、curl / Python 示例；占位符不替换成真实 key |
 | （用户端独立站点 `frontend-user`） | 首页/注册/登录/模型配置/**额度用量**/用量账单/套餐/订单 | 登录后默认进入 `/workbench`（模型配置）；`/quota` 按月点数/单日点数/RPM/并发四维度展示实时额度与 429 诊断，见 `USER-PORTAL.md`，公网域名 `www.aiporto.net`，容器端口 8082 |
 
 ### 厂商地址与协议（重要）
@@ -162,7 +154,7 @@
 | GET | `/api/user/orders` | 我的订单（含 `order_kind`：purchase / upgrade / downgrade；纯购买记录） |
 | GET | `/api/user/orders/{order_no}` | 订单详情（含支付二维码/转账信息；套餐变更单 `credentials_status=merged`，不显示「领取密钥」，改为引导 `/keys`） |
 | POST | `/api/user/orders/{order_no}/cancel` | 取消待支付订单 |
-| POST | `/api/user/orders/{order_no}/credentials` | 兼容存量订单的一次性明文领取（新「API Key」页不用，走 `/keys/claim`）；不返回 `cw-` 控制台令牌 |
+| POST | `/api/user/orders/{order_no}/credentials` | 兼容存量订单的一次性明文领取（新「API Key」页不用，走 `/keys/claim`） |
 | GET | `/api/user/keys` | 当前用户 Key 列表（前缀/状态/本月用量/最近使用） |
 | GET | `/api/user/keys/claimable` | 是否有待领取的一次性明文 `{claimable, count}` |
 | POST | `/api/user/keys/claim` | **全局领取**一次性明文（无需订单号），取完立即清空 `pending_credentials` |
@@ -175,21 +167,6 @@
 | --- | --- | --- |
 | GET | `/api/admin/user-orders` | 用户端订单列表 |
 | POST | `/api/admin/user-orders/{order_no}/confirm` | 对公转账收款确认并开通 |
-
-运营侧遗留客户控制台（挂在 `admin.aiporto.net`，全部需要 `Authorization: Bearer cw-...`，仅供运营方内部使用）：
-
-| 方法 | 路径 | 用途 |
-| --- | --- | --- |
-| GET | `/api/console/overview` | 本月点数/token、剩余点数、余额 |
-| GET | `/api/console/usage/by-model?days=` | 按模型用量（含点数） |
-| GET | `/api/console/usage/daily?days=` | 按天用量（含点数） |
-| GET | `/api/console/keys` | 本租户 key 列表 |
-| POST | `/api/console/keys/{id}/disable` | 停用本租户 key |
-| POST | `/api/console/keys/rotate` | 停用全部旧 key 并签发新 key |
-| GET | `/api/console/recharges` | 本租户充值记录 |
-| GET | `/api/console/export/usage.csv?days=` | 用量 CSV（脱敏） |
-| GET | `/api/console/export/bill.csv?days=` | 账单 CSV（脱敏） |
-| GET | `/api/console/snippets` | 返回 `api_base_url`、当前租户可用模型列表、curl / Python 示例；不再写死 `127.0.0.1:8080` |
 
 ### 2.1 计费：点数制
 
@@ -262,8 +239,7 @@ m_out = k × 官方按量输出单价
    ```
    看到 `Local: http://127.0.0.1:5173/` 即成功。
 6. 浏览器打开 `http://127.0.0.1:5173/admin`，在页面顶部输入 `ADMIN_USER` + `ADMIN_PASSWORD`，点「下一步」，再输入验证器里的 6 位动态码，点「登录」。会话只存在 sessionStorage，关闭标签页需重新登录。
-7. 在「套餐与价格」录入套餐（额度填**点数**）和每个真实模型的价格 + 点数倍率；在「租户与 key」创建租户，**立刻复制显示的 API key**。控制台令牌仅供运营侧遗留 `/console` 使用，不发给注册用户。
-8. 如需内部核对单租户数据，浏览器打开 `http://127.0.0.1:5173/console`，填入刚复制的 `cw-` 令牌。真实客户请从 `www.aiporto.net` 登录，在「用量账单」页查看自己的数据。
+7. 在「套餐与价格」录入套餐（额度填**点数**）和每个真实模型的价格 + 点数倍率；在「租户与 key」创建租户，**立刻复制显示的 API key**（只签发客户 Key，明文只显示一次）。注册用户从 `www.aiporto.net` 登录，在「用量账单 / API Key」页查看自己的数据；运营方核对单租户数据请用「用量看板 / 账本流水」按租户筛选。
 
 > 如果只想看界面不启后端，可以 `npm run build` 生成静态文件，但页面会报「请求失败」，因为没有 API。本项目不提供假数据模式，避免误把演示数据当成真实账目。
 

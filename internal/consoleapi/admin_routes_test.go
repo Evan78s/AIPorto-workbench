@@ -6,10 +6,10 @@ import (
 	"testing"
 )
 
-// admin 域是运营域：根路径必须直达运营后台登录页，且 /console 侧栏必须
-// 无条件保留进后台的入口。历史上曾把入口改成「仅已登录时显示」，导致
-// 运营方打开 admin 根域名被拦在 cw- 令牌页、完全找不到登录入口。
-func TestAdminDomainLoginEntryIsAlwaysReachable(t *testing.T) {
+// admin 域是纯运营域：根路径与兜底都必须直达运营后台登录页。
+// 运营侧遗留的客户控制台（需 cw- 令牌的租户数据页）已整体下线，
+// 前端不得再出现该入口或页面组件，避免运营方被拦在无法登录的死页。
+func TestAdminDomainHasNoConsoleEntry(t *testing.T) {
 	app, err := os.ReadFile("../../frontend/src/App.jsx")
 	if err != nil {
 		t.Fatalf("read App.jsx: %v", err)
@@ -17,18 +17,17 @@ func TestAdminDomainLoginEntryIsAlwaysReachable(t *testing.T) {
 	if strings.Count(string(app), `to="/admin"`) < 2 {
 		t.Errorf("root path and fallback must both redirect to /admin, got:\n%s", app)
 	}
-	if strings.Contains(string(app), `to="/console"`) {
-		t.Errorf("root path must not redirect to /console (that page requires a cw- token):\n%s", app)
+	for _, forbidden := range []string{"/console", "ConsoleApp"} {
+		if strings.Contains(string(app), forbidden) {
+			t.Errorf("App.jsx must not reference removed console page %q:\n%s", forbidden, app)
+		}
 	}
 
-	console, err := os.ReadFile("../../frontend/src/console/ConsoleApp.jsx")
+	admin, err := os.ReadFile("../../frontend/src/admin/AdminApp.jsx")
 	if err != nil {
-		t.Fatalf("read ConsoleApp.jsx: %v", err)
+		t.Fatalf("read AdminApp.jsx: %v", err)
 	}
-	if !strings.Contains(string(console), `to="/admin"`) {
-		t.Error("/console sidebar must always expose a link to /admin")
-	}
-	if strings.Contains(string(console), "hasAdminSession && (") {
-		t.Error("/console admin entry must not be gated behind an existing admin session")
+	if strings.Contains(string(admin), "/console") {
+		t.Errorf("admin sidebar must not link to the removed console page:\n%s", admin)
 	}
 }

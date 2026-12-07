@@ -1,5 +1,4 @@
 const ADMIN_SESSION_KEY = 'wb_admin_session'
-const CONSOLE_KEY = 'wb_console_token'
 
 // 管理后台会话只放 sessionStorage，关闭标签页即失效；不持久化账号密码。
 export function saveAdminSession(token) {
@@ -32,27 +31,13 @@ export function loadAdminSession() {
 export function clearAdminSession() {
   sessionStorage.removeItem(ADMIN_SESSION_KEY)
 }
-export function saveConsoleToken(token) {
-  localStorage.setItem(CONSOLE_KEY, token.trim())
-}
-export function loadConsoleToken() {
-  return localStorage.getItem(CONSOLE_KEY) || ''
-}
-export function clearConsoleToken() {
-  localStorage.removeItem(CONSOLE_KEY)
-}
 
-async function call(path, { admin = false, method = 'GET', body, download = false } = {}) {
+// 运营域只服务管理后台：所有请求统一携带双因素会话令牌，不再有租户令牌分支。
+async function call(path, { method = 'GET', body } = {}) {
   const headers = { 'Content-Type': 'application/json' }
-  if (admin) {
-    const session = loadAdminSession()
-    if (!session) throw new Error('请先完成双因素登录')
-    headers.Authorization = 'Bearer ' + session
-  } else {
-    const token = loadConsoleToken()
-    if (!token) throw new Error('请先在页面顶部填写控制台令牌')
-    headers.Authorization = 'Bearer ' + token
-  }
+  const session = loadAdminSession()
+  if (!session) throw new Error('请先完成双因素登录')
+  headers.Authorization = 'Bearer ' + session
   const res = await fetch('/api' + path, {
     method,
     headers,
@@ -60,26 +45,17 @@ async function call(path, { admin = false, method = 'GET', body, download = fals
   })
   if (!res.ok) {
     // 后台会话过期/无效时清掉本地令牌并通知界面回到登录页
-    if (admin && res.status === 401) {
+    if (res.status === 401) {
       clearAdminSession()
       window.dispatchEvent(new Event('admin-session-expired'))
-    }
-    // 客户控制台令牌无效时自动清除，避免「已配置」徽标与 401 同时出现。
-    if (!admin && res.status === 401) {
-      clearConsoleToken()
-      window.dispatchEvent(new Event('console-session-expired'))
     }
     let message = `请求失败 (${res.status})`
     try {
       const data = await res.json()
       if (data.error) message = data.error
     } catch (_) { /* 保留默认错误信息 */ }
-    if (!admin && message === 'invalid console token') {
-      message = '控制台令牌无效或已停用，请重新粘贴完整的 cw- 令牌'
-    }
     throw new Error(message)
   }
-  if (download) return res
   return res.json()
 }
 
@@ -101,26 +77,10 @@ export const adminAuthAPI = {
 }
 
 export const adminAPI = {
-  get: (p) => call(p, { admin: true }),
-  post: (p, body) => call(p, { admin: true, method: 'POST', body }),
-  put: (p, body) => call(p, { admin: true, method: 'PUT', body }),
-  delete: (p) => call(p, { admin: true, method: 'DELETE' }),
-}
-
-export const consoleAPI = {
   get: (p) => call(p),
   post: (p, body) => call(p, { method: 'POST', body }),
-  download: (p) => call(p, { download: true }),
-}
-
-export async function saveResponse(res, filename) {
-  const blob = await res.blob()
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
+  put: (p, body) => call(p, { method: 'PUT', body }),
+  delete: (p) => call(p, { method: 'DELETE' }),
 }
 
 export function formatNumber(n) {

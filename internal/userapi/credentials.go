@@ -62,8 +62,8 @@ func (a *API) takeCredentials(w http.ResponseWriter, r *http.Request) {
 			parts[kv[0]] = kv[1]
 		}
 	}
-	// 客户使用 www 用户中心登录态查看用量与账单，不再向注册用户暴露
-	// admin 域 /console 的 cw- 令牌。加密凭据保留该字段以兼容旧记录。
+	// 客户使用 www 用户中心登录态查看用量与账单；历史加密凭据里可能还带有
+	// CONSOLE_TOKEN 行（运营侧遗留控制台已下线），这里只返回 API Key。
 	writeJSON(w, 200, map[string]any{
 		"api_key_plaintext": parts["API_KEY"],
 		"note":              "API Key 明文只显示这一次，请立即保存到安全的地方",

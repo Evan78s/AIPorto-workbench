@@ -62,7 +62,7 @@ const rootPage = `<!doctype html>
   <span class="ok">网关运行中</span>
   <p>这是 <strong>Aiporto Workbench</strong> 的大模型 API 网关端点，仅提供程序接口，没有可供浏览的官网首页。</p>
   <p>客户端请调用 <code>POST /v1/chat/completions</code>，使用签发的客户 Key 鉴权；健康检查见 <code>GET /healthz</code>。</p>
-  <p>管理后台与客户控制台请通过你配置的<strong>后台域名</strong>访问（默认 <code>/admin</code> 与 <code>/console</code>），不在本端点提供。</p>
+  <p>运营后台请通过你配置的<strong>后台域名</strong>访问（默认 <code>/admin</code>），不在本端点提供；注册用户请前往 <code>www</code> 用户中心。</p>
   <div class="foot">看到此页说明反向代理已连通、网关正常工作。请勿在浏览器直接调用 API，也未配置任何密钥。</div>
 </div>
 </body></html>`

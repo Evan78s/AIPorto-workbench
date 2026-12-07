@@ -55,8 +55,7 @@ export default function Tenants() {
         <div className="card">
           <h2>请立即保存明文（只显示这一次）</h2>
           {secret.api_key_plaintext && <><div className="muted">客户 API key</div><div className="secret">{secret.api_key_plaintext}</div></>}
-          {secret.console_token_plaintext && <><div className="muted" style={{ marginTop: 10 }}>客户控制台令牌</div><div className="secret">{secret.console_token_plaintext}</div></>}
-          <p className="muted">把控制台令牌交给对应租户；API key 用于在他们自己的服务里调用网关。</p>
+          <p className="muted">API Key 只显示这一次，请交给对应租户在他们自己的服务里调用网关；注册用户也可在 www 用户中心「API Key」页自助轮换。</p>
           <button className="secondary" onClick={() => setSecret(null)}>我已保存</button>
         </div>
       )}

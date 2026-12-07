@@ -23,7 +23,7 @@ func checkPassword(hash, plain string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(plain)) == nil
 }
 
-// userTokenPrefix 是用户会话令牌前缀，便于与控制台 cw-、客户 key sk-wb- 区分。
+// userTokenPrefix 是用户会话令牌前缀，便于与客户 key sk-wb- 区分。
 const userTokenPrefix = "us-"
 
 // newSessionToken 生成随机令牌明文，数据库只存哈希。

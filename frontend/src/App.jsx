@@ -1,16 +1,14 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
 import AdminApp from './admin/AdminApp'
-import ConsoleApp from './console/ConsoleApp'
 
 export default function App() {
   return (
     <Routes>
-      {/* admin 域是运营域：根路径必须直达运营后台登录页。
-          /console 只是运营侧遗留的租户数据页，不能作为默认落地页，
-          否则运营方会被拦在 cw- 令牌页且找不到进后台的入口。 */}
+      {/* admin 域是纯运营域：根路径与所有未知路径都直达运营后台登录页。
+          注册用户中心在 www 域（frontend-user，邮箱登录），此处不再提供任何客户页面；
+          历史上的运营侧遗留客户控制台已整体下线。 */}
       <Route path="/" element={<Navigate to="/admin" replace />} />
       <Route path="/admin/*" element={<AdminApp />} />
-      <Route path="/console/*" element={<ConsoleApp />} />
       <Route path="*" element={<Navigate to="/admin" replace />} />
     </Routes>
   )

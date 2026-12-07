@@ -119,7 +119,7 @@ func (a *API) handlePaid(ctx context.Context, res payment.NotifyResult) error {
 		}
 	}
 	// 4. 幂等开通订阅与密钥；明文加密暂存，用户领取一次后清空。
-	_, _, err = a.grantOrder(ctx, res.ExternalID)
+	_, err = a.grantOrder(ctx, res.ExternalID)
 	if err != nil && !strings.Contains(err.Error(), "already") {
 		return fmt.Errorf("grant failed: %w", err)
 	}

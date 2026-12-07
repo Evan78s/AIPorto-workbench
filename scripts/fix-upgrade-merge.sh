@@ -25,7 +25,7 @@
 # 明确不做（红线）：
 #   * 不改 orders 金额与状态：不退款、不补收款、不把历史全额订单伪装成 upgrade；
 #     migrations/007 给存量订单的默认 order_kind='purchase' 保持原样，详情页如实显示。
-#   * 不轮换 / 不重发 API Key 明文，不动 console_tokens。
+#   * 不轮换 / 不重发 API Key 明文，不动遗留 console_tokens 表。
 #   * 不动 Redis 计数器（gw:cr:* / gw:rpm2:* / gw:conc2:*）与鉴权缓存，不改已用量。
 #     鉴权缓存前缀已升到 gw:auth:v4:，旧 v3 缓存不会命中，无需手工清理。
 #   * 不回填 subscriptions.period_start：存量订阅保持 NULL，继续按自然月计费

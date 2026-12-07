@@ -556,7 +556,7 @@ bash scripts/fix-upgrade-merge.sh --apply --keep-extra-keys
 
 脚本**不触碰 `subscriptions.period_start`**：存量订阅保持 `NULL` → 继续按自然月计费，只有新购 / 升级单才会写入支付锚点（见 §9.1）。鉴权缓存前缀已升到 `gw:auth:v4:`，旧 v3 缓存不会命中，停用 Key 后无需手工清缓存。
 
-红线：**不改 orders 金额与状态**（不退款、不补收款、不把历史全额订单伪装成补差价单，存量订单保持 `order_kind='purchase'`）、不轮换 / 不重发 Key 明文、不动 `console_tokens`、不动 Redis 用量计数器、**不回填 `period_start`**。
+红线：**不改 orders 金额与状态**（不退款、不补收款、不把历史全额订单伪装成补差价单，存量订单保持 `order_kind='purchase'`）、不轮换 / 不重发 Key 明文、不动遗留 `console_tokens` 表、不动 Redis 用量计数器、**不回填 `period_start`**。
 
 `bash scripts/apply-pricing.sh --verify` 的第 ⑤ 项会检查「订阅档位低于已付最高档 / 多把 active Key」是否还有残留；第 ④ 项「存量 Key 日点数」只作历史快照提示，不再影响鉴权。
 

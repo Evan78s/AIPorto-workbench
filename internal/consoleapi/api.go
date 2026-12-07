@@ -1,10 +1,8 @@
 package consoleapi
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -23,66 +21,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
-
-// 下面这些 SQL 是客户控制台访问数据的唯一入口。
-// 每一条都必须带 tenant_id = $1，单元测试会逐条校验，防止漏加租户过滤。
-const (
-	consoleOverviewSQL = `SELECT
-		COALESCE((SELECT SUM(prompt_tokens + completion_tokens) FROM v_usage_cost WHERE tenant_id = $1 AND created_at >= date_trunc('month', now())), 0)::bigint,
-		COALESCE((SELECT SUM(cost) FROM v_usage_cost WHERE tenant_id = $1 AND created_at >= date_trunc('month', now())), 0)::float8,
-		COALESCE((SELECT SUM(prompt_tokens + completion_tokens) FROM v_usage_cost WHERE tenant_id = $1 AND created_at >= date_trunc('day', now())), 0)::bigint,
-		COALESCE(b.balance, 0)::float8
-		FROM v_tenant_balance b WHERE b.tenant_id = $1`
-
-	consoleByModelSQL = `SELECT model_resolved AS label,
-		SUM(prompt_tokens + completion_tokens)::bigint AS tokens,
-		SUM(credits)::float8 AS credits,
-		SUM(cost)::float8 AS cost, COUNT(*)::bigint AS requests
-		FROM v_usage_cost WHERE tenant_id = $1 AND created_at >= $2
-		GROUP BY model_resolved ORDER BY tokens DESC`
-
-	consoleDailySQL = `SELECT to_char(created_at, 'YYYY-MM-DD') AS label,
-		SUM(prompt_tokens + completion_tokens)::bigint AS tokens,
-		SUM(credits)::float8 AS credits,
-		SUM(cost)::float8 AS cost, COUNT(*)::bigint AS requests
-		FROM v_usage_cost WHERE tenant_id = $1 AND created_at >= $2
-		GROUP BY 1 ORDER BY 1`
-
-	consoleMonthCreditsSQL = `SELECT COALESCE(SUM(credits), 0)::float8 FROM v_usage_cost
-		WHERE tenant_id = $1 AND created_at >= date_trunc('month', now())`
-
-	consoleKeysSQL = `SELECT id::text, name, key_prefix, status, rpm_limit, concurrency_limit,
-		daily_token_limit, COALESCE(last_used_at::text, ''), created_at::text
-		FROM api_keys WHERE tenant_id = $1 ORDER BY created_at DESC`
-
-	consoleRechargesSQL = `SELECT reference_id, amount::float8, currency, description, created_at::text
-		FROM billing_ledger WHERE tenant_id = $1 AND entry_type IN ('recharge','refund','adjustment')
-		ORDER BY created_at DESC`
-
-	consoleUsageExportSQL = `SELECT request_id::text, to_char(created_at, 'YYYY-MM-DD HH24:MI:SS'), model_resolved,
-		endpoint, prompt_tokens, completion_tokens, status_code, latency_ms, ttft_ms, cost::float8
-		FROM v_usage_cost WHERE tenant_id = $1 AND created_at >= $2 AND created_at < $3
-		ORDER BY created_at DESC`
-
-	consoleBillExportSQL = `SELECT to_char(created_at, 'YYYY-MM-DD') AS day, model_resolved,
-		SUM(prompt_tokens)::bigint, SUM(completion_tokens)::bigint, SUM(cost)::float8
-		FROM v_usage_cost WHERE tenant_id = $1 AND created_at >= $2 AND created_at < $3
-		GROUP BY 1, 2 ORDER BY 1, 2`
-
-	consoleSnippetModelsSQL = `SELECT rr.model_alias
-		FROM routing_rules rr
-		JOIN upstream_providers p ON p.id = rr.provider_id AND p.status = 'active'
-		WHERE rr.enabled = true
-		  AND (rr.tenant_id IS NULL OR rr.tenant_id = $1)
-		  AND EXISTS (SELECT 1 FROM upstream_keys k
-		              WHERE k.provider_id = p.id AND k.status = 'active')
-		GROUP BY rr.model_alias
-		ORDER BY MIN(rr.priority), rr.model_alias`
-)
-
-type ctxKey string
-
-const tenantCtxKey ctxKey = "tenant_id"
 
 type API struct {
 	pg         *pgxpool.Pool
@@ -108,7 +46,7 @@ func New(pg *pgxpool.Pool, cfg config.Config) *API {
 	}
 }
 
-// Mount 挂载管理/控制台 API。extra 用于在管理员双因素鉴权组内追加路由（如用户端订单管理）。
+// Mount 挂载运营后台 API。extra 用于在管理员双因素鉴权组内追加路由（如用户端订单管理）。
 func (a *API) Mount(r chi.Router, extra ...func(chi.Router)) {
 	r.Route("/api/admin", func(r chi.Router) {
 		// 审计在最外层：鉴权失败的写尝试同样留痕。
@@ -167,46 +105,7 @@ func (a *API) Mount(r chi.Router, extra ...func(chi.Router)) {
 			}
 		})
 	})
-	r.Route("/api/console", func(r chi.Router) {
-		r.Use(a.auditWrite)
-		r.Use(a.consoleAuth)
-		r.Get("/overview", a.consoleOverview)
-		r.Get("/usage/by-model", a.consoleByModel)
-		r.Get("/usage/daily", a.consoleDaily)
-		r.Get("/keys", a.consoleKeys)
-		r.Post("/keys/{id}/disable", a.consoleDisableKey)
-		r.Post("/keys/rotate", a.consoleRotateKey)
-		r.Get("/recharges", a.consoleRecharges)
-		r.Get("/export/usage.csv", a.exportUsage)
-		r.Get("/export/bill.csv", a.exportBill)
-		r.Get("/snippets", a.snippets)
-	})
-}
 
-func (a *API) consoleAuth(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-		if !strings.HasPrefix(token, "cw-") {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid console token"})
-			return
-		}
-		hash := util.HashKey(a.pepper, "console:"+token)
-		var tenantID string
-		err := a.pg.QueryRow(r.Context(),
-			`SELECT tenant_id::text FROM console_tokens WHERE token_hash = $1 AND status = 'active'`, hash).Scan(&tenantID)
-		if err != nil {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid console token"})
-			return
-		}
-		_, _ = a.pg.Exec(r.Context(), `UPDATE console_tokens SET last_used_at = now() WHERE token_hash = $1`, hash)
-		ctx := context.WithValue(r.Context(), tenantCtxKey, tenantID)
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
-}
-
-func tenantIDFrom(r *http.Request) string {
-	v, _ := r.Context().Value(tenantCtxKey).(string)
-	return v
 }
 
 type querier interface {
@@ -228,14 +127,6 @@ func (a *API) insertAPIKey(ctx context.Context, q querier, tenantID string, rpm,
 		INSERT INTO api_keys(id, tenant_id, name, key_prefix, key_hash, rpm_limit, concurrency_limit, daily_token_limit)
 		VALUES($1, $2, $3, $4, $5, $6, $7, $8)
 	`, util.NewID(), tenantID, "issued-by-admin", plain[:12], util.HashKey(a.pepper, plain), rpm, conc, daily)
-	return plain, err
-}
-
-func (a *API) insertConsoleToken(ctx context.Context, q querier, tenantID, name string) (string, error) {
-	plain := "cw-" + randomHex(24)
-	_, err := q.Exec(ctx, `
-		INSERT INTO console_tokens(id, tenant_id, token_hash, name) VALUES($1, $2, $3, $4)
-	`, util.NewID(), tenantID, util.HashKey(a.pepper, "console:"+plain), name)
 	return plain, err
 }
 
@@ -344,20 +235,14 @@ func (a *API) createTenant(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	consoleToken, err := a.insertConsoleToken(ctx, tx, tenantID, "默认控制台令牌")
-	if err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
 	if err := tx.Commit(ctx); err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, 201, map[string]string{
-		"tenant_id":               tenantID,
-		"api_key_plaintext":       apiKey,
-		"console_token_plaintext": consoleToken,
-		"note":                    "两项明文只返回这一次，请立即保存",
+		"tenant_id":         tenantID,
+		"api_key_plaintext": apiKey,
+		"note":              "API Key 明文只返回这一次，请立即保存",
 	})
 }
 
@@ -378,6 +263,31 @@ func (a *API) issueKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 201, map[string]string{"api_key_plaintext": plain, "note": "只返回这一次"})
+}
+
+type keyRow struct {
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	KeyPrefix        string `json:"key_prefix"`
+	Status           string `json:"status"`
+	RpmLimit         int    `json:"rpm_limit"`
+	ConcurrencyLimit int    `json:"concurrency_limit"`
+	DailyTokenLimit  int64  `json:"daily_token_limit"`
+	LastUsedAt       string `json:"last_used_at"`
+	CreatedAt        string `json:"created_at"`
+}
+
+func scanKeys(rows pgx.Rows) []keyRow {
+	out := []keyRow{}
+	for rows.Next() {
+		var k keyRow
+		if err := rows.Scan(&k.ID, &k.Name, &k.KeyPrefix, &k.Status, &k.RpmLimit,
+			&k.ConcurrencyLimit, &k.DailyTokenLimit, &k.LastUsedAt, &k.CreatedAt); err != nil {
+			return out
+		}
+		out = append(out, k)
+	}
+	return out
 }
 
 func (a *API) adminListKeys(w http.ResponseWriter, r *http.Request) {
@@ -938,308 +848,6 @@ func (a *API) wechatNotifyURL() string {
 	return strings.TrimRight(a.cfg.PublicBaseURL, "/") + "/api/user/pay/wechat/notify"
 }
 
-// ---------------- 客户控制台 ----------------
-
-type keyRow struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	KeyPrefix        string `json:"key_prefix"`
-	Status           string `json:"status"`
-	RpmLimit         int    `json:"rpm_limit"`
-	ConcurrencyLimit int    `json:"concurrency_limit"`
-	DailyTokenLimit  int64  `json:"daily_token_limit"`
-	LastUsedAt       string `json:"last_used_at"`
-	CreatedAt        string `json:"created_at"`
-}
-
-func scanKeys(rows pgx.Rows) []keyRow {
-	out := []keyRow{}
-	for rows.Next() {
-		var k keyRow
-		if err := rows.Scan(&k.ID, &k.Name, &k.KeyPrefix, &k.Status, &k.RpmLimit,
-			&k.ConcurrencyLimit, &k.DailyTokenLimit, &k.LastUsedAt, &k.CreatedAt); err != nil {
-			return out
-		}
-		out = append(out, k)
-	}
-	return out
-}
-
-func (a *API) consoleOverview(w http.ResponseWriter, r *http.Request) {
-	tid := tenantIDFrom(r)
-	var monthTokens, todayTokens int64
-	var monthCost, balance float64
-	err := a.pg.QueryRow(r.Context(), consoleOverviewSQL, tid).Scan(&monthTokens, &monthCost, &todayTokens, &balance)
-	if err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-	var planName string
-	var monthlyLimit int64
-	_ = a.pg.QueryRow(r.Context(), `
-		SELECT COALESCE(p.name,'未设置'), COALESCE(p.monthly_token_limit,0)::bigint
-		FROM subscriptions s LEFT JOIN plans p ON p.id=s.plan_id WHERE s.tenant_id=$1`, tid).Scan(&planName, &monthlyLimit)
-	remaining := monthlyLimit - monthTokens
-	if remaining < 0 {
-		remaining = 0
-	}
-	// 月度点数直接聚合 v_usage_cost.credits（视图列数与 002 保持一致，不新增视图列）。
-	var monthCredits float64
-	if err := a.pg.QueryRow(r.Context(), consoleMonthCreditsSQL, tid).Scan(&monthCredits); err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-	remainingCredits := float64(monthlyLimit) - monthCredits
-	if remainingCredits < 0 {
-		remainingCredits = 0
-	}
-	writeJSON(w, 200, map[string]any{
-		"tenant_id": tid, "plan": planName, "month_tokens": monthTokens,
-		"month_cost": monthCost, "today_tokens": todayTokens, "balance": balance,
-		"monthly_token_limit": monthlyLimit, "remaining_tokens": remaining,
-		"monthly_credit_limit": monthlyLimit, "month_credits": monthCredits,
-		"remaining_credits": remainingCredits,
-	})
-}
-
-func (a *API) consoleByModel(w http.ResponseWriter, r *http.Request) {
-	from, _ := rangeDates(r)
-	a.writeAgg(w, r, consoleByModelSQL, tenantIDFrom(r), from)
-}
-
-func (a *API) consoleDaily(w http.ResponseWriter, r *http.Request) {
-	from, _ := rangeDates(r)
-	a.writeAgg(w, r, consoleDailySQL, tenantIDFrom(r), from)
-}
-
-func (a *API) consoleKeys(w http.ResponseWriter, r *http.Request) {
-	rows, err := a.pg.Query(r.Context(), consoleKeysSQL, tenantIDFrom(r))
-	if err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-	writeJSON(w, 200, scanKeys(rows))
-}
-
-func (a *API) consoleDisableKey(w http.ResponseWriter, r *http.Request) {
-	tag, err := a.pg.Exec(r.Context(), `
-		UPDATE api_keys SET status='revoked', revoked_at=now()
-		WHERE id=$1 AND tenant_id=$2 AND status='active'`, chi.URLParam(r, "id"), tenantIDFrom(r))
-	if err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-	if tag.RowsAffected() == 0 {
-		writeJSON(w, 404, map[string]string{"error": "key not found or already disabled"})
-		return
-	}
-	writeJSON(w, 200, map[string]string{"status": "disabled"})
-}
-
-func (a *API) consoleRotateKey(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	tid := tenantIDFrom(r)
-	tx, err := a.pg.Begin(ctx)
-	if err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-	defer tx.Rollback(ctx)
-	var rpm, conc int
-	var daily int64
-	if err := tx.QueryRow(ctx, `
-		SELECT rpm_limit, concurrency_limit, daily_token_limit FROM api_keys
-		WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 1`, tid).Scan(&rpm, &conc, &daily); err != nil {
-		writeJSON(w, 400, map[string]string{"error": "no existing key to rotate"})
-		return
-	}
-	if _, err := tx.Exec(ctx, `UPDATE api_keys SET status='revoked', revoked_at=now()
-		WHERE tenant_id=$1 AND status='active'`, tid); err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-	plain, err := a.insertAPIKey(ctx, tx, tid, rpm, conc, daily)
-	if err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, 201, map[string]string{"api_key_plaintext": plain, "note": "旧 key 已停用，新明文只显示这一次"})
-}
-
-func (a *API) consoleRecharges(w http.ResponseWriter, r *http.Request) {
-	rows, err := a.pg.Query(r.Context(), consoleRechargesSQL, tenantIDFrom(r))
-	if err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-	out := []map[string]any{}
-	for rows.Next() {
-		var ref, currency, desc, created string
-		var amount float64
-		if err := rows.Scan(&ref, &amount, &currency, &desc, &created); err != nil {
-			writeJSON(w, 500, map[string]string{"error": err.Error()})
-			return
-		}
-		out = append(out, map[string]any{"reference_id": ref, "amount": amount, "currency": currency,
-			"description": desc, "created_at": created})
-	}
-	writeJSON(w, 200, out)
-}
-
-// UsageExportRow 是导出的白名单字段：没有 prompt、没有 key、没有租户信息。
-type UsageExportRow struct {
-	RequestID        string
-	CreatedAt        string
-	Model            string
-	Endpoint         string
-	PromptTokens     int
-	CompletionTokens int
-	StatusCode       int
-	LatencyMS        int
-	TTFTMS           int
-	Cost             float64
-}
-
-func RenderUsageCSV(rows []UsageExportRow) []byte {
-	var b bytes.Buffer
-	w := csv.NewWriter(&b)
-	_ = w.Write([]string{"request_id", "created_at", "model", "endpoint",
-		"prompt_tokens", "completion_tokens", "status_code", "latency_ms", "ttft_ms", "cost"})
-	for _, r := range rows {
-		_ = w.Write([]string{
-			r.RequestID, r.CreatedAt, r.Model, r.Endpoint,
-			strconv.Itoa(r.PromptTokens), strconv.Itoa(r.CompletionTokens),
-			strconv.Itoa(r.StatusCode), strconv.Itoa(r.LatencyMS),
-			strconv.Itoa(r.TTFTMS), strconv.FormatFloat(r.Cost, 'f', 8, 64),
-		})
-	}
-	w.Flush()
-	return b.Bytes()
-}
-
-func (a *API) exportUsage(w http.ResponseWriter, r *http.Request) {
-	from, to := rangeDates(r)
-	rows, err := a.pg.Query(r.Context(), consoleUsageExportSQL, tenantIDFrom(r), from, to)
-	if err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-	out := []UsageExportRow{}
-	for rows.Next() {
-		var x UsageExportRow
-		if err := rows.Scan(&x.RequestID, &x.CreatedAt, &x.Model, &x.Endpoint,
-			&x.PromptTokens, &x.CompletionTokens, &x.StatusCode, &x.LatencyMS, &x.TTFTMS, &x.Cost); err != nil {
-			writeJSON(w, 500, map[string]string{"error": err.Error()})
-			return
-		}
-		out = append(out, x)
-	}
-	writeCSV(w, "usage.csv", RenderUsageCSV(out))
-}
-
-func (a *API) exportBill(w http.ResponseWriter, r *http.Request) {
-	from, to := rangeDates(r)
-	rows, err := a.pg.Query(r.Context(), consoleBillExportSQL, tenantIDFrom(r), from, to)
-	if err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-	defer rows.Close()
-	var b bytes.Buffer
-	cw := csv.NewWriter(&b)
-	_ = cw.Write([]string{"day", "model", "prompt_tokens", "completion_tokens", "cost"})
-	for rows.Next() {
-		var day, model string
-		var p, c int64
-		var cost float64
-		if err := rows.Scan(&day, &model, &p, &c, &cost); err != nil {
-			writeJSON(w, 500, map[string]string{"error": err.Error()})
-			return
-		}
-		_ = cw.Write([]string{day, model, strconv.FormatInt(p, 10), strconv.FormatInt(c, 10),
-			strconv.FormatFloat(cost, 'f', 8, 64)})
-	}
-	cw.Flush()
-	writeCSV(w, "bill.csv", b.Bytes())
-}
-
-func snippetAPIBase(publicBaseURL string, r *http.Request) string {
-	base := strings.TrimRight(strings.TrimSpace(publicBaseURL), "/")
-	if base == "" {
-		scheme := "https"
-		if r.TLS == nil && !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-			scheme = "http"
-		}
-		base = scheme + "://" + r.Host
-	}
-	if !util.HasVersionedBaseURL(base) {
-		base += "/v1"
-	}
-	return base
-}
-
-func (a *API) snippets(w http.ResponseWriter, r *http.Request) {
-	apiBase := snippetAPIBase(a.cfg.PublicBaseURL, r)
-	chatURL := apiBase + "/chat/completions"
-
-	models := []string{}
-	rows, err := a.pg.Query(r.Context(), consoleSnippetModelsSQL, tenantIDFrom(r))
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var alias string
-			if rows.Scan(&alias) == nil && strings.TrimSpace(alias) != "" {
-				models = append(models, alias)
-			}
-		}
-	}
-	model := "<模型名>"
-	if len(models) > 0 {
-		model = models[0]
-	}
-
-	payload, _ := json.Marshal(map[string]any{
-		"model":    model,
-		"messages": []map[string]string{{"role": "user", "content": "你好"}},
-	})
-	curl := fmt.Sprintf("curl -X POST %q \\\n"+
-		"  -H %q \\\n"+
-		"  -H %q \\\n"+
-		"  -d %q",
-		chatURL,
-		"Authorization: Bearer <YOUR_API_KEY>",
-		"Content-Type: application/json",
-		string(payload))
-	python := fmt.Sprintf("import os, requests\n\n"+
-		"r = requests.post(\n"+
-		"    %q,\n"+
-		"    headers={\"Authorization\": \"Bearer \" + os.environ[\"WB_API_KEY\"]},\n"+
-		"    json=%s,\n"+
-		"    timeout=180,\n"+
-		")\n"+
-		"r.raise_for_status()\n"+
-		"print(r.json()[\"choices\"][0][\"message\"][\"content\"])",
-		chatURL, string(payload))
-
-	note := "三项配置：API Base URL 填 " + apiBase + "，API Key 填 sk-wb- 开头的客户 Key，Model 填下方可用模型名。" +
-		"cw- 令牌只用于登录本控制台，不要填给 Agent。模型名可在用户端「可用模型」页复制；网关会自动处理流式桥接，示例无需写 stream:true。"
-	writeJSON(w, 200, map[string]any{
-		"api_base_url": apiBase,
-		"model":        model,
-		"models":       models,
-		"curl":         curl,
-		"python":       python,
-		"note":         note,
-	})
-}
-
 // ---------------- 公共工具 ----------------
 
 func decodeJSON(r *http.Request, dst any) error {
@@ -1251,13 +859,6 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
-}
-
-func writeCSV(w http.ResponseWriter, filename string, data []byte) {
-	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", "attachment; filename="+filename)
-	w.WriteHeader(200)
-	_, _ = w.Write(data)
 }
 
 func (a *API) writeAgg(w http.ResponseWriter, r *http.Request, sql string, args ...any) {

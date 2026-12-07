@@ -48,17 +48,17 @@ func DecryptKey(masterKey, blob []byte) ([]byte, error) {
 
 `internal/metering/metering.go` 的 `CopyFrom` 使用固定列白名单，即使将来 `Record` 结构体加了字段也不会自动写进去。
 
-响应正文只在代理进程内存里短暂经过 `capture`（上限 256KB），用于提取上游 `usage` 或本地估算 token，随后即丢弃；这段缓冲不写日志、不落库。`internal/consoleapi` 的 CSV 导出同样走白名单结构体，单元测试 `TestCSVExportAllowlist` 校验表头与禁用字段。
+响应正文只在代理进程内存里短暂经过 `capture`（上限 256KB），用于提取上游 `usage` 或本地估算 token，随后即丢弃；这段缓冲不写日志、不落库。系统不再提供任何含请求明细的 CSV 导出端点（运营侧遗留客户控制台已下线）。
 
-**验证**：`./scripts/check-redaction.sh`；`go test ./internal/consoleapi -run 'CSV|Audit'`。
+**验证**：`./scripts/check-redaction.sh`；`go test ./internal/consoleapi -run Audit`。
 
 ---
 
 ## 3. 所有写操作进 audit_logs
 
-`internal/consoleapi/audit.go` 的 `auditWrite` 中间件挂在 `/api/admin` 与 `/api/console` 两个路由组的**最外层**，覆盖除 GET/HEAD/OPTIONS 之外的所有方法，连鉴权失败的写尝试也会记录。
+`internal/consoleapi/audit.go` 的 `auditWrite` 中间件挂在 `/api/admin` 路由组的**最外层**，覆盖除 GET/HEAD/OPTIONS 之外的所有方法，连鉴权失败的写尝试也会记录。
 
-记录内容：request_id、actor（管理员用户名或 `console:<租户>`）、IP、User-Agent、method+path、tenant_id、状态码、耗时。审计写入用 `context.Background()`，客户端中途断连也照样落库。
+记录内容：request_id、actor（管理员用户名）、IP、User-Agent、method+path、tenant_id、状态码、耗时。审计写入用 `context.Background()`，客户端中途断连也照样落库。
 
 关键约束：`AuditDetail()` 只序列化路径、query 字段名、状态码、耗时。**不序列化请求体、Authorization 头或任何 key 字段**——创建租户/轮换 key 的响应里出现过的一次性明文，不会二次进入审计表。单元测试 `TestAuditDetailNeverContainsBodyOrAuth` 直接构造带明文 key 的请求做断言。
 

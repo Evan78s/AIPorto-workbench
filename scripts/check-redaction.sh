@@ -33,8 +33,8 @@ check "日志语句不打印鉴权头或上游明文 key" \
 check "审计 detail 只写元数据" \
   bash -c 'grep -q "AuditDetail" internal/consoleapi/audit.go && ! grep -A12 "func AuditDetail" internal/consoleapi/audit.go | grep -qiE "body|authorization"'
 
-check "客户控制台 SQL 全部带租户过滤" \
-  bash -c 'for q in consoleOverviewSQL consoleByModelSQL consoleDailySQL consoleKeysSQL consoleRechargesSQL consoleUsageExportSQL consoleBillExportSQL; do grep -A8 "^[[:space:]]*$q[[:space:]]*=" internal/consoleapi/api.go | grep -q "tenant_id = \$1" || exit 1; done'
+check "遗留客户控制台已下线（无页面入口、不再签发租户令牌）" \
+  bash -c '! grep -RniE "(ConsoleApp|consoleAPI|saveConsoleToken|loadConsoleToken|clearConsoleToken|console_token_plaintext|CONSOLE_TOKEN=|/console/)" frontend/src/ && ! grep -Rni "cw-" internal/userapi/orders.go internal/userapi/admin_orders.go internal/consoleapi/api.go && ! grep -Rni "INSERT INTO console_tokens" internal/ && ! grep -qi "/api/console" internal/consoleapi/api.go'
 
 check "管理后台已移除 Basic Auth" \
   bash -c '! grep -Rni "BasicAuth" internal/consoleapi/ frontend/src/'

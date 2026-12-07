@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS model_pricing (
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- 遗留表：运营侧客户控制台已下线，不再签发或校验此类令牌。
+-- 保留表结构只为兼容存量订单里的一次性加密凭据，不做 DROP，避免线上数据迁移风险。
 CREATE TABLE IF NOT EXISTS console_tokens (
     id            TEXT PRIMARY KEY,
     tenant_id     TEXT NOT NULL REFERENCES tenants(id),

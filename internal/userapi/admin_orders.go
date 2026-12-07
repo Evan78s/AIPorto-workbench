@@ -109,15 +109,7 @@ func (a *API) AdminReissueCredentials(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	consoleToken := "cw-" + randomHex(24)
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO console_tokens(id, tenant_id, token_hash, name)
-		VALUES($1,$2,$3,'补发令牌')`, util.NewID(), tenantID,
-		util.HashKey(a.pepper, "console:"+consoleToken)); err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-	credentials, err := util.EncryptKey(a.masterKey, []byte("API_KEY="+apiKey+"\nCONSOLE_TOKEN="+consoleToken))
+	credentials, err := util.EncryptKey(a.masterKey, []byte("API_KEY="+apiKey))
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
@@ -180,7 +172,7 @@ func (a *API) AdminConfirmManual(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// grantOrder 自己开事务；提交后再调用，避免嵌套事务。
-	_, _, err = a.grantOrder(ctx, no)
+	_, err = a.grantOrder(ctx, no)
 	if err != nil && !strings.Contains(err.Error(), "already") {
 		writeJSON(w, 500, map[string]string{"error": "grant failed: " + err.Error()})
 		return

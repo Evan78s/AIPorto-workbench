@@ -34,7 +34,7 @@ func New(pg *pgxpool.Pool, rdb redis.UniversalClient, cfg config.Config, m *mail
 		cfg: cfg, mailer: m, providers: providers}
 }
 
-// Mount 挂在网关根路由下，与 /api/admin、/api/console 平级。
+// Mount 挂在网关根路由下，与 /api/admin 平级。
 // 运营后台订单接口也在这里注册，但复用 consoleapi 的管理员鉴权无法直接共享，
 // 因此单独走 /api/admin/user-orders，且同样受 adminAuth 保护（见 consoleapi.MountAdminExtra）。
 func (a *API) Mount(r chi.Router) {

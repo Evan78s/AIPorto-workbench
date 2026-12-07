@@ -8,8 +8,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"aiporto/internal/util"
 )
 
 type statusRecorder struct {
@@ -59,22 +57,13 @@ func AuditDetail(r *http.Request, status int, durationMS int64) map[string]any {
 // auditActor 只写主体标识，不写令牌本身。
 func (a *API) auditActor(r *http.Request) (actor, tenantID string) {
 	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	if strings.HasPrefix(token, "cw-") {
-		var tid string
-		err := a.pg.QueryRow(context.Background(),
-			`SELECT tenant_id::text FROM console_tokens WHERE token_hash=$1`,
-			util.HashKey(a.pepper, "console:"+token)).Scan(&tid)
-		if err == nil {
-			return "console:" + tid, tid
-		}
-	}
 	if user, ok := a.verifyToken(token, "admin"); ok {
 		return user, ""
 	}
 	return "anonymous", ""
 }
 
-// auditWrite 挂在所有管理/控制台路由的最外层，覆盖鉴权失败的写尝试。
+// auditWrite 挂在运营后台路由组的最外层，覆盖鉴权失败的写尝试。
 // 所有非幂等读方法（POST/PUT/PATCH/DELETE）都会落一条审计记录。
 func (a *API) auditWrite(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

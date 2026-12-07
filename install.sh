@@ -130,7 +130,7 @@ fi
 # 6. 输出访问信息
 echo "[6/6] 安装完成。"
 echo ""
-echo "  管理后台 / 客户控制台 : http://服务器IP:8081"
+echo "  管理后台              : http://服务器IP:8081"
 echo "  模型 API              : http://服务器IP:8080/v1"
 echo "  监控（Prometheus）    : http://服务器IP:9090"
 echo ""

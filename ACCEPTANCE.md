@@ -20,7 +20,7 @@
 
 - [ ] **9.** `\d usage_logs` 中没有 prompt / messages / body 类正文列。
 - [ ] **10.** 随机抽查 10 条 `usage_logs`，只有 token 数与元数据，无对话内容。
-- [ ] **11.** 下载 `usage.csv` 与 `bill.csv`，表头与字段白名单一致，不含 prompt、key、tenant_id（`go test ./internal/consoleapi -run CSV` 通过）。
+- [ ] **11.** 系统不再提供 `/api/console` 数据接口与 CSV 导出端点；`usage_logs` 落库仍是固定列白名单（`./scripts/check-redaction.sh` 全绿）。
 
 ## 红线三：写操作审计
 
@@ -36,7 +36,7 @@
 
 ## 租户隔离、健康与运维
 
-- [ ] **18.** 用 A 租户控制台令牌请求 `/api/console/keys` 与导出 CSV，只返回 A 的数据；手工把请求里的 `tenant_id` 改成 B，结果不变（`go test ./internal/consoleapi` 全绿）。
+- [ ] **18.** 用 A 用户账号登录 `www` 用户中心，`/quota`、`/usage`、`/keys` 只返回 A 的数据；手工改请求里的 `tenant_id` / `user_id` 不改变结果（`go test ./internal/userapi` 全绿）。
 - [ ] **19.** `curl /healthz`、`/readyz`、`/metrics` 均 200；`docker compose ps` 所有服务 healthy；`promtool check rules` 通过；备份脚本跑通且演练恢复行数一致。
 - [ ] **20.** 按 `LOADTEST.md` 跑 200 并发 SSE，errors=0，端到端 p95 差值 < 100ms，并记录到结果模板。
 

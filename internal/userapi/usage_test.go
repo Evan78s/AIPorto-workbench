@@ -37,7 +37,7 @@ func TestUserUsageQueriesHaveTenantFilter(t *testing.T) {
 			t.Errorf("%s query is missing mandatory tenant filter", name)
 		}
 		if strings.Contains(q, "cw-") {
-			t.Errorf("%s query must not depend on cw- console token", name)
+			t.Errorf("%s query must not depend on legacy console token", name)
 		}
 	}
 }

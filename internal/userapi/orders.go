@@ -187,7 +187,7 @@ func (a *API) createDowngradeOrder(ctx context.Context, no, userID, planID strin
 	// 提交后再开通：grantOrder 自己开事务，避免嵌套事务。
 	// 若开通事务失败，把已落地的订单标为 failed，避免留下「已支付但未预约」的幽灵单；
 	// 用户刷新报价后可重新提交降级。
-	if _, _, err = a.grantOrder(ctx, no); err != nil {
+	if _, err = a.grantOrder(ctx, no); err != nil {
 		_, _ = a.pg.Exec(ctx, `
 			UPDATE orders SET status='failed', updated_at=now()
 			WHERE order_no=$1 AND granted_key=false`, no)
@@ -321,10 +321,10 @@ func (a *API) cancelOrder(w http.ResponseWriter, r *http.Request) {
 // subscriptions.pending_plan_id + pending_effective_at，由
 // billing.EffectivePlanIDExpr 在当前周期结束时自动切到低档。
 // 四个维度的额度都由 auth.go 实时 JOIN plans，api_keys 的三列快照不参与鉴权。
-func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleToken string, err error) {
+func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey string, err error) {
 	tx, err := a.pg.Begin(ctx)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	defer tx.Rollback(ctx)
 
@@ -337,10 +337,10 @@ func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleTo
 		FROM orders WHERE order_no=$1 FOR UPDATE`, orderNo).
 		Scan(&userID, &tenantID, &planID, &status, &granted, &orderKind, &metaRaw)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	if status != "paid" {
-		return "", "", fmt.Errorf("order is not paid")
+		return "", fmt.Errorf("order is not paid")
 	}
 	if granted {
 		// 幂等：已经开通过，不再重复发 key。但升级单的鉴权缓存清理与幂等标记
@@ -351,7 +351,7 @@ func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleTo
 				_ = a.applyUpgradeSideEffects(ctx, orderNo, tenantID, m)
 			}
 		}
-		return "", "", nil
+		return "", nil
 	}
 	if orderKind == "" {
 		orderKind = orderKindPurchase
@@ -360,19 +360,19 @@ func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleTo
 	var meta *upgradeMeta
 	if orderKind == orderKindUpgrade {
 		if metaRaw == nil || *metaRaw == "" {
-			return "", "", fmt.Errorf("upgrade order missing upgrade_meta: %s", orderNo)
+			return "", fmt.Errorf("upgrade order missing upgrade_meta: %s", orderNo)
 		}
 		var m upgradeMeta
 		if err := json.Unmarshal([]byte(*metaRaw), &m); err != nil {
-			return "", "", fmt.Errorf("invalid upgrade_meta: %w", err)
+			return "", fmt.Errorf("invalid upgrade_meta: %w", err)
 		}
 		meta = &m
 		if tenantID == "" {
-			return "", "", fmt.Errorf("upgrade order missing tenant_id: %s", orderNo)
+			return "", fmt.Errorf("upgrade order missing tenant_id: %s", orderNo)
 		}
 	} else if orderKind == orderKindDowngrade {
 		if tenantID == "" {
-			return "", "", fmt.Errorf("downgrade order missing tenant_id: %s", orderNo)
+			return "", fmt.Errorf("downgrade order missing tenant_id: %s", orderNo)
 		}
 	} else if tenantID == "" {
 		tenantID = util.NewID()
@@ -380,11 +380,11 @@ func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleTo
 			INSERT INTO tenants(id, name, owner_user_id) VALUES($1,$2,$3)
 			ON CONFLICT (owner_user_id) WHERE owner_user_id IS NOT NULL DO NOTHING`,
 			tenantID, "用户-"+userID, userID); err != nil {
-			return "", "", err
+			return "", err
 		}
 		var realID string
 		if err := tx.QueryRow(ctx, `SELECT id::text FROM tenants WHERE owner_user_id=$1`, userID).Scan(&realID); err != nil {
-			return "", "", err
+			return "", err
 		}
 		tenantID = realID
 	}
@@ -400,7 +400,7 @@ func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleTo
 			UPDATE subscriptions
 			   SET pending_plan_id=$2, pending_effective_at=$3, updated_at=now()
 			 WHERE tenant_id=$1 AND status='active'`, tenantID, planID, periodEnd); err != nil {
-			return "", "", err
+			return "", err
 		}
 	} else {
 		if _, err := tx.Exec(ctx, `
@@ -410,7 +410,7 @@ func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleTo
 			    status='active', period_start=now(),
 			    pending_plan_id=NULL, pending_effective_at=NULL, updated_at=now()`,
 			util.NewID(), tenantID, planID); err != nil {
-			return "", "", err
+			return "", err
 		}
 	}
 
@@ -423,7 +423,7 @@ func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleTo
 			UPDATE orders SET tenant_id=$2, granted_key=true,
 			    pending_credentials=NULL, credentials_taken_at=NULL, updated_at=now()
 			WHERE order_no=$1`, orderNo, tenantID); err != nil {
-			return "", "", err
+			return "", err
 		}
 	} else if orderKind == orderKindDowngrade {
 		// 降级同样沿用原 Key、不发新凭据；订单直接标记已开通。
@@ -432,33 +432,26 @@ func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleTo
 			UPDATE orders SET tenant_id=$2, granted_key=true,
 			    pending_credentials=NULL, credentials_taken_at=NULL, updated_at=now()
 			WHERE order_no=$1`, orderNo, tenantID); err != nil {
-			return "", "", err
+			return "", err
 		}
 	} else {
-		// 首次购买：客户 key 与控制台令牌，HMAC 存摘要，明文只返回本次。
+		// 首次购买：只签发客户 API key，HMAC 存摘要，明文只返回本次。
 		apiKey = "sk-wb-" + randomHex(16)
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO api_keys(id, tenant_id, name, key_prefix, key_hash, rpm_limit, concurrency_limit, daily_token_limit)
 			SELECT $1, $2, '开通赠送', $3, $4, p.rpm_limit, p.concurrency_limit, p.daily_token_limit
 			FROM plans p WHERE p.id=$5`, util.NewID(), tenantID, apiKey[:12],
 			util.HashKey(a.pepper, apiKey), planID); err != nil {
-			return "", "", err
+			return "", err
 		}
-		consoleToken = "cw-" + randomHex(24)
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO console_tokens(id, tenant_id, token_hash, name)
-			VALUES($1,$2,$3,'开通赠送')`, util.NewID(), tenantID,
-			util.HashKey(a.pepper, "console:"+consoleToken)); err != nil {
-			return "", "", err
-		}
-		credentials, err := util.EncryptKey(a.masterKey, []byte("API_KEY="+apiKey+"\nCONSOLE_TOKEN="+consoleToken))
+		credentials, err := util.EncryptKey(a.masterKey, []byte("API_KEY="+apiKey))
 		if err != nil {
-			return "", "", err
+			return "", err
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE orders SET tenant_id=$2, granted_key=true, pending_credentials=$3, updated_at=now()
 			WHERE order_no=$1`, orderNo, tenantID, credentials); err != nil {
-			return "", "", err
+			return "", err
 		}
 	}
 
@@ -469,21 +462,21 @@ func (a *API) grantOrder(ctx context.Context, orderNo string) (apiKey, consoleTo
 			INSERT INTO billing_ledger(tenant_id, entry_type, amount, reference_id, description, created_by)
 			VALUES($1,'recharge',(SELECT amount FROM orders WHERE order_no=$2),$2,$3,'user-portal')
 			ON CONFLICT (reference_id) DO NOTHING`, tenantID, orderNo, description); err != nil {
-			return "", "", err
+			return "", err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return "", "", err
+		return "", err
 	}
 
 	if meta != nil {
 		// DB 已提交，Redis 副作用失败不能回滚订单，返回错误让支付回调重试，
 		// 重试会走上面的 granted 幂等分支补做（Lua 的 SETNX 保证不重复注入）。
 		if err := a.applyUpgradeSideEffects(ctx, orderNo, tenantID, *meta); err != nil {
-			return apiKey, consoleToken, fmt.Errorf("upgrade granted but redis side effects pending: %w", err)
+			return apiKey, fmt.Errorf("upgrade granted but redis side effects pending: %w", err)
 		}
 	}
-	return apiKey, consoleToken, nil
+	return apiKey, nil
 }
 
 func randomHex(n int) string {
