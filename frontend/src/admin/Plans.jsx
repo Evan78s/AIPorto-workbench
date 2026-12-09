@@ -20,6 +20,36 @@ const ARK_PAYG_REFERENCE = [
   { model: 'deepseek-v4-pro', official: 'DeepSeek-V4-Pro 正式版', input: 9.00, output: 27.00 },
 ]
 
+// 模型原厂商：按模型名里的品牌关键词推断，只用于运营后台「套餐与价格」的展示。
+// 用户端一律白标为 Aiporto 智港（frontend-user/src/branding.js），绝不向客户暴露真实原厂。
+// 这里指的是「谁训练的模型」，与路由表「别名 / 通道厂商」列的 upstream_providers.code
+// 是两个维度：siliconflow/deepseek-v3.2 这类分发平台前缀仍判成 DeepSeek。
+// 顺序有意义：deepseek-flash-claude 这类名字要判成 DeepSeek，而不是 Anthropic。
+const MODEL_VENDORS = [
+  [/deepseek/i, 'DeepSeek 深度求索'],
+  [/kimi/i, 'Moonshot AI 月之暗面'],
+  [/\bglm|zhipu/i, '智谱 AI'],
+  [/qwen|tongyi/i, '阿里云 · 通义千问'],
+  [/doubao|seed-|ark-|volces/i, '字节跳动 · 火山方舟'],
+  [/minimax/i, 'MiniMax 稀宇科技'],
+  [/mimo|xiaomi/i, '小米'],
+  [/step ?fun|step-/i, '阶跃星辰 StepFun'],
+  [/unisound/i, '云知声'],
+  [/ling-|antdigital/i, '蚂蚁集团 · 百灵'],
+  [/claude/i, 'Anthropic'],
+  [/\bgpt|^o[134]\b/i, 'OpenAI'],
+]
+
+function modelVendor(model) {
+  const name = String(model || '')
+  const hit = MODEL_VENDORS.find(([re]) => re.test(name))
+  if (hit) return hit[1]
+  // 兜底：模型名自带「厂商/模型」前缀时（如 Xing/Xing4.1-Preview）用前缀标注。
+  const slash = name.indexOf('/')
+  if (slash > 0) return name.slice(0, slash)
+  return '其他 / 未标注'
+}
+
 // 客户价 = 官方按量原价 × 对外系数 k（后端 .env 的 PRICING_CUSTOMER_COEFFICIENT，默认 0.9）。
 // 输入 / 输出各一个倍率；两列任一为 NULL 时网关回退旧「单倍率 × 全部 token」口径。
 // 旧单倍率留空：由后端收敛到兜底倍率，而不是危险的默认 1 倍。
@@ -467,7 +497,7 @@ export default function Plans() {
         </p>
         <table>
           <thead>
-            <tr><th>真实模型名</th><th>官方页型号 / 取值档</th><th>按量原价（入 / 出）</th><th>建议客户价倍率（入 / 出）</th><th>操作</th></tr>
+            <tr><th>真实模型名</th><th>模型原厂商</th><th>官方页型号 / 取值档</th><th>按量原价（入 / 出）</th><th>建议客户价倍率（入 / 出）</th><th>操作</th></tr>
           </thead>
           <tbody>
             {ARK_PAYG_REFERENCE.map((row) => {
@@ -475,6 +505,7 @@ export default function Plans() {
               return (
                 <tr key={row.model}>
                   <td><code>{row.model}</code></td>
+                  <td>{modelVendor(row.model)}</td>
                   <td className="muted">{row.official}</td>
                   <td>{fmt2(row.input)} / {fmt2(row.output)}</td>
                   <td><strong>{fmt6(mi)} / {fmt6(mo)}</strong></td>
@@ -499,6 +530,8 @@ export default function Plans() {
           厂商 <code>/models</code> 接口只返回模型名、<strong>不返回价格</strong>，无法实时抓取。
           「建议客户价倍率」按 <code>官方按量原价 × {customerK}</code> 分输入 / 输出两列生成；
           「旧单倍率」是 W/0.8 兜底值，只在新两列为空时生效。
+          每行标注<strong>模型原厂商</strong>（按模型名品牌推断，仅运营后台可见，用户端统一白标 <code>Aiporto 智港</code>）；
+          它与「通道厂商」是两回事 —— 前者是谁训练的模型，后者是这条路由走的上游通道编号。
         </p>
         {paygRouteRows.length > 0 && (
           <div className="error" style={{ lineHeight: 1.8 }}>
@@ -520,7 +553,7 @@ export default function Plans() {
         <table>
           <thead>
             <tr>
-              <th>真实模型名</th><th>别名 / 厂商</th><th>上游原价（入 / 出）</th>
+              <th>真实模型名</th><th>别名 / 通道厂商</th><th>上游原价（入 / 出）</th>
               <th>建议客户价倍率（入 / 出）</th><th>旧单倍率</th><th>通道</th><th>状态</th><th>操作</th>
             </tr>
           </thead>
@@ -533,12 +566,13 @@ export default function Plans() {
                   <tr>
                     <td>
                       <code>{row.model}</code>
+                      <span className="muted" style={{ display: 'block' }}>原厂：{modelVendor(row.model)}</span>
                       {!row.enabled && <span className="muted">（路由已停用）</span>}
                       {ref && !ref.production && <span className="muted" style={{ display: 'block' }}>{ref.group} · 仅测算，不参与一键提取</span>}
                     </td>
                     <td>
                       {(row.aliases || []).join(', ')}
-                      <span className="muted" style={{ display: 'block' }}>{(row.providers || []).join(', ')}</span>
+                      <span className="muted" style={{ display: 'block' }}>通道：{(row.providers || []).join(', ') || '—'}</span>
                     </td>
                     <td>{ref ? `${fmt2(ref.input_price_per_1m)} / ${fmt2(ref.output_price_per_1m)}` : <span className="muted">参考库无记录</span>}</td>
                     <td><strong>{fmt6(row.suggested_input_multiplier)} / {fmt6(row.suggested_output_multiplier)}</strong></td>
@@ -593,13 +627,14 @@ export default function Plans() {
         <p className="muted" style={{ marginTop: 0 }}>
           「建议」按 <code>官方按量单价 × {customerK}</code> 分输入 / 输出两列计算；
           <strong>一键采用</strong>会同时更新这两列，并把旧单倍率刷成 W/0.8 兜底值。
+          每行标注<strong>模型原厂商</strong>（按模型名品牌推断，仅运营后台可见；用户端仍统一白标 <code>Aiporto 智港</code>，不向客户暴露真实原厂）。
           <button className="secondary" style={{ marginLeft: 10 }} onClick={applySuggested} disabled={applying || !(pricing.data || []).length}>
             {applying ? '重算中…' : '一键采用全部建议倍率'}
           </button>
         </p>
         <table>
           <thead><tr>
-            <th>真实模型名</th><th>输入单价/百万</th><th>输出单价/百万</th>
+            <th>真实模型名</th><th>模型原厂商</th><th>输入单价/百万</th><th>输出单价/百万</th>
             <th>输入倍率</th><th>输出倍率</th><th>建议（入 / 出）</th>
             <th>旧单倍率</th><th>币种</th><th>操作</th>
           </tr></thead>
@@ -607,6 +642,7 @@ export default function Plans() {
             {(pricing.data || []).map((p) => (
               <tr key={p.id}>
                 <td><code>{p.model}</code></td>
+                <td>{modelVendor(p.model)}</td>
                 <td>{p.input_price_per_1m}</td><td>{p.output_price_per_1m}</td>
                 <td><strong>{fmt6(p.input_multiplier)}</strong></td>
                 <td><strong>{fmt6(p.output_multiplier)}</strong></td>
@@ -630,7 +666,7 @@ export default function Plans() {
                 </td>
               </tr>
             ))}
-            {pricing.data && pricing.data.length === 0 && <tr><td colSpan="9" className="empty">还没有配置模型价格</td></tr>}
+            {pricing.data && pricing.data.length === 0 && <tr><td colSpan="10" className="empty">还没有配置模型价格</td></tr>}
           </tbody>
         </table>
       </div>
