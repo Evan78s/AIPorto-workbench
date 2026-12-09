@@ -160,6 +160,26 @@ td.empty { text-align: center; color: var(--muted); padding: 28px; }
 .model-meta span { display: inline-block; min-width: 56px; color: var(--muted); }
 .empty { color: var(--muted); padding: 16px 0; text-align: center; }
 
+/* 可用模型 · 功能性质标注（标签文案由后端下发，这里只管样式） */
+.kind-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+.kind-filter { padding: 5px 12px; font-size: 12.5px; border: 1px solid var(--border); border-radius: 999px;
+  background: #fff; color: var(--text); cursor: pointer; }
+.kind-filter:hover { border-color: var(--accent); }
+.kind-filter.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.kind-filter.active .muted { color: rgba(255,255,255,.75); }
+.kind-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.kind-badge { font-size: 11.5px; line-height: 1.6; padding: 1px 9px; border-radius: 999px;
+  border: 1px solid var(--border); background: #f8fafc; color: var(--text); cursor: help; }
+.kind-badge.kind-text { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; }
+.kind-badge.kind-vision { background: #f0fdfa; border-color: #99f6e4; color: #0f766e; }
+.kind-badge.kind-image { background: #fdf4ff; border-color: #f0abfc; color: #a21caf; }
+.kind-badge.kind-video { background: #fff7ed; border-color: #fed7aa; color: #c2410c; }
+.kind-badge.kind-audio { background: #fefce8; border-color: #fde047; color: #a16207; }
+.kind-badge.kind-embedding { background: #f5f3ff; border-color: #ddd6fe; color: #6d28d9; }
+.kind-badge.kind-other { background: #f1f5f9; color: var(--muted); }
+.kind-note { margin: 10px 0 0; padding-top: 8px; border-top: 1px dashed var(--border);
+  font-size: 11.5px; line-height: 1.6; color: var(--muted); }
+
 /* 模型配置工作台 */
 .form-field { margin-bottom: 16px; }
 .form-field > label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 6px; }

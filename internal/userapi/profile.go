@@ -7,6 +7,7 @@ import (
 
 	"aiporto/internal/billing"
 	"aiporto/internal/branding"
+	"aiporto/internal/modelkind"
 	"aiporto/internal/util"
 )
 
@@ -159,12 +160,15 @@ func (a *API) myPlan(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// listModels 返回当前用户可调用的全部模型：后台接入的模型别名 + 真实模型 + 白标厂商名。
+// listModels 返回当前用户可调用的全部模型：后台接入的模型别名 + 真实模型 + 白标厂商名
+// + 功能性质（文本 / 图片 / 视频 …）。
 // 过滤口径与网关完全一致（路由启用、厂商 active、至少一把活跃 key、全局或本租户专属），
 // 保证用户端「能看到的」一定「调得通」。同一别名挂多个上游通道会各占一行，前端按别名聚合。
 // 白标口径：模型名已做 alias → 真实模型映射，厂商编号同样映射为品牌别名
 // （branding.ProviderName），不向客户暴露 deepseek / ark 等上游通道编号；
 // 真实厂商编号仍留在 SQL 里参与去重与排序，运营后台接口不受影响。
+// 功能性质由运营在「模型路由」配置（routing_rules.model_kind），标签文案统一取
+// internal/modelkind；同时下发 kinds 清单，供前端做筛选与图例，避免前端硬编码一套映射。
 func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var tenantID string
@@ -174,7 +178,8 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := a.pg.Query(ctx, `
-		SELECT DISTINCT rr.model_alias, rr.model, p.code, rr.priority
+		SELECT DISTINCT rr.model_alias, rr.model, p.code, rr.priority,
+		       COALESCE(rr.model_kind, 'text')
 		FROM routing_rules rr
 		JOIN upstream_providers p ON p.id=rr.provider_id AND p.status='active'
 		WHERE rr.enabled = true
@@ -188,23 +193,28 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	type modelView struct {
-		Alias    string `json:"alias"`
-		Model    string `json:"model"`
-		Provider string `json:"provider"`
-		Priority int    `json:"priority"`
+		Alias     string `json:"alias"`
+		Model     string `json:"model"`
+		Provider  string `json:"provider"`
+		Priority  int    `json:"priority"`
+		Kind      string `json:"kind"`
+		KindLabel string `json:"kind_label"`
+		KindNote  string `json:"kind_note"`
 	}
 	models := []modelView{}
 	for rows.Next() {
 		var m modelView
-		if err := rows.Scan(&m.Alias, &m.Model, &m.Provider, &m.Priority); err != nil {
+		if err := rows.Scan(&m.Alias, &m.Model, &m.Provider, &m.Priority, &m.Kind); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
 		// p.code 只参与 SQL 去重 / 排序；对外把厂商编号映射成品牌别名。
 		m.Provider = branding.ProviderName
+		info := modelkind.Lookup(m.Kind)
+		m.Kind, m.KindLabel, m.KindNote = info.Code, info.Label, info.Note
 		models = append(models, m)
 	}
-	writeJSON(w, 200, map[string]any{"models": models})
+	writeJSON(w, 200, map[string]any{"models": models, "kinds": modelkind.All()})
 }
 
 // publicConfig 下发前端需要的公开配置。私钥、密钥一律不返回。

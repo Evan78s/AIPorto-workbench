@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { adminAPI } from '../api'
 import { useFetch } from '../components/useFetch'
 
-const emptyRoute = { model_alias: '', provider_id: '', model: '', tenant_id: '', priority: 100 }
+const emptyRoute = { model_alias: '', provider_id: '', model: '', tenant_id: '', priority: 100, model_kind: 'text' }
 
 // 把拉取到的模型显示成可见、可点击的芯片；点一下就填入「真实模型名」。
 // 之前只用 <datalist>，那是浏览器原生隐藏下拉，页面上看不到拉取结果。
@@ -25,10 +25,27 @@ function ModelPicker({ models, value, onPick, fetched }) {
   )
 }
 
+// 功能性质下拉：选项文案与用户端「可用模型」的标签同源（GET /admin/model-kinds），
+// 不在前端另写一份映射。留空 = 后端按默认「文本对话」落库。
+function KindSelect({ value, onChange, kinds }) {
+  return (
+    <select value={value || ''} onChange={(e) => onChange(e.target.value)}
+      title="模型功能性质，会展示在用户端「可用模型」">
+      <option value="">默认（文本对话）</option>
+      {(kinds || []).map((k) => (
+        <option key={k.code} value={k.code} title={k.note}>{k.label}</option>
+      ))}
+    </select>
+  )
+}
+
 export default function Routes() {
   const routes = useFetch(() => adminAPI.get('/admin/routes'), [])
   const providers = useFetch(() => adminAPI.get('/admin/providers'), [])
   const tenants = useFetch(() => adminAPI.get('/admin/tenants'), [])
+  // 功能性质选项来自后端 internal/modelkind，前后端共用一份文案；
+  // 清单接口失败时留「默认」占位，仍可提交（后端按 text 兜底）。
+  const kinds = useFetch(() => adminAPI.get('/admin/model-kinds'), [])
   const [form, setForm] = useState(emptyRoute)
   const [editing, setEditing] = useState(null)
   const [msg, setMsg] = useState('')
@@ -95,6 +112,7 @@ export default function Routes() {
         model: editing.model,
         priority: Number(editing.priority),
         enabled: editing.enabled,
+        model_kind: editing.model_kind || 'text',
       })
       setEditing(null)
       routes.reload()
@@ -105,20 +123,25 @@ export default function Routes() {
   return (
     <>
       <h1>模型路由管理</h1>
-      <p className="muted">客户用别名调用，网关按路由翻译成厂商真实模型。租户专属路由优先于全局路由，可实现"某个客户单独用别的模型"。</p>
+      <p className="muted">
+        客户用别名调用，网关按路由翻译成厂商真实模型。租户专属路由优先于全局路由，可实现"某个客户单独用别的模型"。
+        <strong>功能性质</strong>（文本对话 / 图片理解 / 图片生成 / 视频生成 …）在这里配置，会展示到用户端「可用模型」；
+        存量路由默认为「文本对话」，接入非文本模型时记得改。
+      </p>
       {msg && <div className="error">{msg}</div>}
       {okMsg && <div className="badge active">{okMsg}</div>}
 
       <div className="card table-wrap">
         <h2>路由列表</h2>
         <table>
-          <thead><tr><th>模型别名</th><th>厂商</th><th>真实模型</th><th>作用域</th><th>优先级</th><th>状态</th><th>操作</th></tr></thead>
+          <thead><tr><th>模型别名</th><th>厂商</th><th>真实模型</th><th>功能性质</th><th>作用域</th><th>优先级</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>
             {(routes.data || []).map((r) => (
               <tr key={r.id}>
                 <td><code>{r.model_alias}</code></td>
                 <td>{r.provider_code}</td>
                 <td>{r.model}</td>
+                <td>{r.model_kind_label || '文本对话'}</td>
                 <td>{r.tenant_id ? '租户专属' : '全局'}</td>
                 <td>{r.priority}</td>
                 <td>{r.enabled ? '启用' : '停用'}</td>
@@ -129,7 +152,7 @@ export default function Routes() {
                 </td>
               </tr>
             ))}
-            {routes.data && routes.data.length === 0 && <tr><td colSpan="7" className="empty">暂无路由，先在下方添加</td></tr>}
+            {routes.data && routes.data.length === 0 && <tr><td colSpan="8" className="empty">暂无路由，先在下方添加</td></tr>}
           </tbody>
         </table>
       </div>
@@ -151,6 +174,7 @@ export default function Routes() {
             </datalist>
             <ModelPicker models={editingModels} value={editing.model} onPick={(m) => setEditing({ ...editing, model: m })} fetched={editFetched} />
             <input type="number" placeholder="优先级" value={editing.priority} onChange={(e) => setEditing({ ...editing, priority: e.target.value })} />
+            <KindSelect value={editing.model_kind} onChange={(v) => setEditing({ ...editing, model_kind: v })} kinds={kinds.data?.kinds} />
             <select value={editing.enabled ? '1' : '0'} onChange={(e) => setEditing({ ...editing, enabled: e.target.value === '1' })}>
               <option value="1">启用</option><option value="0">停用</option>
             </select>
@@ -183,9 +207,12 @@ export default function Routes() {
             {(tenants.data || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
           <input type="number" placeholder="优先级" value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })} />
+          <KindSelect value={form.model_kind} onChange={(v) => setForm({ ...form, model_kind: v })} kinds={kinds.data?.kinds} />
           <button>添加路由</button>
         </form>
-        <p className="muted">先选厂商再点「拉取模型」，网关会用该厂商已保存的密钥调用上游 <code>/models</code> 接口，把模型列表填进输入框的候选项，选中后即为真实模型名。部分厂商不提供该接口，可手工填写。<strong>别名可以与真实模型名完全相同</strong>（如 <code>deepseek-chat</code>），填好后点「别名同真实模型」一键同步，用户端会直接显示厂商官方名，便于识别。同一别名可配多条路由指向不同厂商，网关按优先级做负载均衡与失败转移；租户专属路由优先于全局路由。</p>
+        <p className="muted">先选厂商再点「拉取模型」，网关会用该厂商已保存的密钥调用上游 <code>/models</code> 接口，把模型列表填进输入框的候选项，选中后即为真实模型名。部分厂商不提供该接口，可手工填写。<strong>别名可以与真实模型名完全相同</strong>（如 <code>deepseek-chat</code>），填好后点「别名同真实模型」一键同步，用户端会直接显示厂商官方名，便于识别。同一别名可配多条路由指向不同厂商，网关按优先级做负载均衡与失败转移；租户专属路由优先于全局路由。<br />
+        <strong>功能性质</strong>只用于用户端展示与筛选，不改变路由选择、鉴权或点数计费；选项文案由后端统一提供。
+        图片 / 视频 / 语音等非对话类模型，请先确认上游端点与网关协议兼容再上架，避免用户端标注了能力却调不通。</p>
       </div>
     </>
   )

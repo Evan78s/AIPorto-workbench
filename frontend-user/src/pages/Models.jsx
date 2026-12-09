@@ -6,36 +6,70 @@ import { DISPLAY_PROVIDER } from '../branding'
 // 把后端按「别名 + 通道」返回的平铺列表，聚合成按别名分组的视图。
 // 模型名已做别名映射，厂商名也统一映射成品牌别名（白标），
 // 用户端不展示上游真实厂商编号；同一别名挂多个通道时网关按优先级自动分配。
+// 功能性质（kind / kind_label / kind_note）同样按别名去重合并：多通道配置不一致时
+// 全部列出，避免只显示第一条而漏标能力。标签文案由后端 internal/modelkind 下发。
 function groupByAlias(rows) {
   const map = new Map()
   for (const row of rows) {
-    if (!map.has(row.alias)) map.set(row.alias, [])
-    map.get(row.alias).push(row)
+    if (!map.has(row.alias)) map.set(row.alias, { models: new Set(), kinds: new Map() })
+    const g = map.get(row.alias)
+    if (row.model) g.models.add(row.model)
+    const code = row.kind || 'text'
+    if (!g.kinds.has(code)) {
+      g.kinds.set(code, {
+        code,
+        label: row.kind_label || '文本对话',
+        note: row.kind_note || '',
+      })
+    }
   }
-  return [...map.entries()].map(([alias, items]) => ({
+  return [...map.entries()].map(([alias, g]) => ({
     alias,
-    models: [...new Set(items.map((i) => i.model))],
+    models: [...g.models],
+    kinds: [...g.kinds.values()],
   }))
 }
 
 export default function Models() {
   const [rows, setRows] = useState([])
+  const [catalog, setCatalog] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [filter, setFilter] = useState('')
+  const [kindFilter, setKindFilter] = useState('all')
   const [copied, setCopied] = useState('')
 
   useEffect(() => {
     userAPI.models()
-      .then((data) => setRows(data.models || []))
+      .then((data) => {
+        setRows(data.models || [])
+        setCatalog(data.kinds || [])
+      })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false))
   }, [])
 
   const groups = useMemo(() => groupByAlias(rows), [rows])
-  const visible = groups.filter((g) =>
-    !filter || g.alias.toLowerCase().includes(filter.toLowerCase()) ||
-    g.models.some((m) => m.toLowerCase().includes(filter.toLowerCase())))
+  // 类型选项优先用后端下发的清单；老版本后端没下发时从模型行推导，前端不另写一份映射表。
+  const kindOptions = useMemo(() => {
+    if (catalog.length) return catalog
+    const m = new Map()
+    for (const row of rows) {
+      const code = row.kind || 'text'
+      if (row.kind_label && !m.has(code)) m.set(code, { code, label: row.kind_label, note: row.kind_note || '' })
+    }
+    return [...m.values()]
+  }, [catalog, rows])
+  const counts = useMemo(() => {
+    const c = {}
+    for (const g of groups) for (const k of g.kinds) c[k.code] = (c[k.code] || 0) + 1
+    return c
+  }, [groups])
+  const visible = groups.filter((g) => {
+    if (kindFilter !== 'all' && !g.kinds.some((k) => k.code === kindFilter)) return false
+    return !filter || g.alias.toLowerCase().includes(filter.toLowerCase()) ||
+      g.models.some((m) => m.toLowerCase().includes(filter.toLowerCase()))
+  })
 
   function copy(text) {
     navigator.clipboard?.writeText(text).then(() => {
@@ -51,6 +85,11 @@ export default function Models() {
         这里是运营方已在后台接入、并且你当前账号可以调用的全部模型。调用时把 <code>model</code> 字段填成下面的<strong>模型别名</strong>即可；
         模型名由网关统一映射，厂商统一显示为 <strong>{DISPLAY_PROVIDER}</strong>，底层通道由网关按优先级自动分配，你无需关心。
       </p>
+      <p className="muted">
+        每个模型都标注了<strong>功能性质</strong>（文本对话 / 图片理解 / 图片生成 / 视频生成 / 语音 / 向量嵌入 / 其他），
+        把鼠标停在标签上可看该能力的说明，也可以按类型筛选。功能性质由运营在后台「模型路由」配置，仅说明模型能做什么，
+        不改变调用方式与点数计费口径；图片 / 视频等非对话类模型需上游提供对应端点，接入前请以 <Link to="/docs">接入指南</Link> 为准。
+      </p>
 
       {loading && <div className="card"><p className="muted">加载中…</p></div>}
       {error && <div className="card"><p className="error">{error}</p></div>}
@@ -65,6 +104,19 @@ export default function Models() {
               />
               <span className="muted">共 {visible.length} 个可用别名</span>
             </div>
+            {kindOptions.length > 0 && (
+              <div className="kind-filters">
+                <button className={`kind-filter ${kindFilter === 'all' ? 'active' : ''}`} onClick={() => setKindFilter('all')}>
+                  全部 <span className="muted">{groups.length}</span>
+                </button>
+                {kindOptions.filter((k) => counts[k.code] > 0).map((k) => (
+                  <button key={k.code} className={`kind-filter ${kindFilter === k.code ? 'active' : ''}`}
+                    title={k.note} onClick={() => setKindFilter(k.code)}>
+                    {k.label} <span className="muted">{counts[k.code]}</span>
+                  </button>
+                ))}
+              </div>
+            )}
             {visible.length === 0 && (
               <p className="empty">没有匹配的模型。若列表为空，请联系运营方在后台接入模型。</p>
             )}
@@ -77,10 +129,18 @@ export default function Models() {
                       {copied === g.alias ? '已复制' : '复制别名'}
                     </button>
                   </div>
+                  <div className="kind-badges">
+                    {g.kinds.map((k) => (
+                      <span key={k.code} className={`kind-badge kind-${k.code}`} title={k.note}>{k.label}</span>
+                    ))}
+                  </div>
                   <div className="model-meta">
                     <div><span>真实模型</span>{g.models.join(' / ')}</div>
                     <div><span>厂商</span>{DISPLAY_PROVIDER}</div>
                   </div>
+                  {g.kinds.some((k) => k.note) && (
+                    <p className="kind-note">{g.kinds.filter((k) => k.note).map((k) => k.note).join(' ')}</p>
+                  )}
                 </div>
               ))}
             </div>
@@ -90,7 +150,8 @@ export default function Models() {
             <h2>怎么调用</h2>
             <p>
               用你的 API Key 调用 <code>POST /v1/chat/completions</code>，把 <code>model</code> 填成上面的别名。
-              也可以调用 <code>GET /v1/models</code> 让程序自动获取当前可用模型列表。
+              也可以调用 <code>GET /v1/models</code> 让程序自动获取当前可用模型列表；该列表的每条记录同样附带
+              <code>kind</code> / <code>kind_label</code>，可直接用来判断模型能力。
             </p>
             <p className="muted">
               还没有 API Key？先到 <Link to="/plans">选择套餐</Link>，支付后到 <Link to="/keys">API Key 页</Link> 领取（一个账户只有一把）。

@@ -48,6 +48,18 @@ export default function Workbench() {
 
   // 按别名去重，供下拉与列表使用（同一别名挂多个上游通道只显示一次）。
   const aliases = useMemo(() => [...new Set(models.map((m) => m.alias))], [models])
+  // 功能性质按别名合并去重，标签文案同样由后端下发（与 /models 页同源）。
+  const kindByAlias = useMemo(() => {
+    const m = new Map()
+    for (const r of models) {
+      if (!m.has(r.alias)) m.set(r.alias, [])
+      const code = r.kind || 'text'
+      if (!m.get(r.alias).some((k) => k.code === code)) {
+        m.get(r.alias).push({ code, label: r.kind_label || '文本对话', note: r.kind_note || '' })
+      }
+    }
+    return m
+  }, [models])
   const visibleAliases = aliases.filter((a) => !filter || a.toLowerCase().includes(filter.toLowerCase()))
 
   const base = config?.api_base_url || 'https://gw.example.com'
@@ -93,11 +105,15 @@ Model:         ${modelAlias}`
           <div className="model-select-row">
             <input placeholder="搜索别名" value={filter} onChange={(e) => setFilter(e.target.value)} />
             <select value={selected} onChange={(e) => setSelected(e.target.value)}>
-              {visibleAliases.map((a) => <option key={a} value={a}>{a}</option>)}
+              {visibleAliases.map((a) => (
+                <option key={a} value={a}>
+                  {a}（{(kindByAlias.get(a) || []).map((k) => k.label).join(' / ') || '文本对话'}）
+                </option>
+              ))}
             </select>
             <button type="button" className="secondary" onClick={() => copyText(modelAlias, '✓ 模型别名已复制')}>复制别名</button>
           </div>
-          <p className="muted">模型名就是代码里填的 <code>model</code> 值（网关里叫别名），由网关映射到真实模型；运营方也可用 <code>deepseek-chat</code> 等官方名，客户端填法与 DeepSeek 官方一致。厂商统一显示为 <strong>{DISPLAY_PROVIDER}</strong>，同一模型名有多个通道时网关自动分配。共 {aliases.length} 个可用模型。</p>
+          <p className="muted">模型名就是代码里填的 <code>model</code> 值（网关里叫别名），由网关映射到真实模型；运营方也可用 <code>deepseek-chat</code> 等官方名，客户端填法与 DeepSeek 官方一致。厂商统一显示为 <strong>{DISPLAY_PROVIDER}</strong>，同一模型名有多个通道时网关自动分配。下拉里的括号标注了<strong>功能性质</strong>（文本对话 / 图片生成 / 视频生成 …），完整能力说明见 <Link to="/models">可用模型</Link>。共 {aliases.length} 个可用模型。</p>
         </div>
         <div className="kv-table-wrap">
           <table className="kv-table">
@@ -118,13 +134,14 @@ Model:         ${modelAlias}`
       {/* ② 可用模型 */}
       <div className="card">
         <h2>② 可用模型</h2>
-        <p className="muted">运营方已接入、且你当前账号可调用的全部模型。点击模型名即设为上方接入配置。</p>
+        <p className="muted">运营方已接入、且你当前账号可调用的全部模型，标签说明每个模型的<strong>功能性质</strong>；点击「选用」即设为上方接入配置，完整能力说明与按类型筛选见 <Link to="/models">可用模型</Link>。</p>
         {models.length === 0 ? (
           <p className="empty">暂无可用模型，请联系运营方在后台接入。</p>
         ) : (
           <div className="model-grid">
             {aliases.map((a) => {
               const rows = models.filter((m) => m.alias === a)
+              const kinds = kindByAlias.get(a) || []
               return (
                 <div className="model-card" key={a}>
                   <div className="model-card-head">
@@ -132,6 +149,11 @@ Model:         ${modelAlias}`
                     <button className={`copy-btn ${selected === a ? 'active' : ''}`} onClick={() => setSelected(a)}>
                       {selected === a ? '使用中' : '选用'}
                     </button>
+                  </div>
+                  <div className="kind-badges">
+                    {kinds.map((k) => (
+                      <span key={k.code} className={`kind-badge kind-${k.code}`} title={k.note}>{k.label}</span>
+                    ))}
                   </div>
                   <div className="model-meta">
                     <div><span>真实模型</span>{[...new Set(rows.map((r) => r.model))].join(' / ')}</div>

@@ -24,13 +24,13 @@
 | `/admin/tenants` | 租户与 key | 列表、创建租户并签发 key、签发额外 key、设置额度 |
 | `/admin/channels` | 简易设置（新增） | CC Switch 风格单页：名称/别名/Base URL/API Key/真实模型；同一别名点「切换」一键生效，支持拉取模型。已有的厂商/密钥/路由会自动显示为通道 |
 | `/admin/providers` | 厂商管理 | 新增/停用厂商、加密写入厂商 key（只显示掩码）、查看该厂商 key 列表。协议见下方「厂商地址与协议」（高级设置，保留） |
-| `/admin/routes` | 模型路由 | 新增/编辑/启停/删除路由；全局路由与租户专属路由，别名→真实模型（高级设置，保留） |
+| `/admin/routes` | 模型路由 | 新增/编辑/启停/删除路由；全局路由与租户专属路由，别名→真实模型；**并可配置模型功能性质**（文本对话 / 图片理解 / 图片生成 / 视频生成 / 语音 / 向量嵌入 / 其他），选项由 `/api/admin/model-kinds` 下发，展示到用户端「可用模型」（高级设置，保留） |
 | `/admin/usage` | 用量看板 | 按天/按租户/按模型聚合，含 token、点数与费用，按天有曲线 |
 | `/admin/ledger` | 账本流水 | 手动充值、流水列表 |
 | `/admin/alerts` | 异常告警 | 余额低、单日用量 3 倍突增、上游 429 激增 |
 | `/admin/plans` | 套餐与价格 | 新增可售套餐（点数额度，带字段说明）、套餐列表、模型价格 + **输入 / 输出双客户价倍率**录入（含旧单倍率兜底列）、「一键采用建议倍率」、**模型路由 · 参考价提取**（列出路由真实模型名、内置上游原价、建议客户价倍率入/出、通道类型、按量通道亏本红色提醒、未配置提示、一键填入 / 保存 / 一键提取），以及**未配价格兜底**的生效倍率 / 记账成本展示。三个价格表均显示**通道厂商**（即模型路由配置的上游通道编号 `upstream_providers.code`，直接复用 `/admin/pricing/route-models` 已有的 `providers` 字段；不新增表、不按模型名推断，仅运营后台可见，用户端统一白标 `Aiporto 智港`） |
 | `/admin/system` | 系统更新 | 查看当前版本、复制一键升级命令、手动回滚说明（不执行系统操作） |
-| （用户端独立站点 `frontend-user`） | 首页/注册/登录/模型配置/**额度用量**/用量账单/套餐/订单 | 登录后默认进入 `/workbench`（模型配置）；`/quota` 按月点数/单日点数/RPM/并发四维度展示实时额度与 429 诊断，见 `USER-PORTAL.md`，公网域名 `www.aiporto.net`，容器端口 8082 |
+| （用户端独立站点 `frontend-user`） | 首页/注册/登录/模型配置/**可用模型**/**额度用量**/用量账单/套餐/订单 | 登录后默认进入 `/workbench`（模型配置）；`/models` 与 `/workbench` 的「可用模型」区都标注**模型功能性质**（文本 / 图片 / 视频等标签、能力说明、按类型筛选）；`/quota` 按月点数/单日点数/RPM/并发四维度展示实时额度与 429 诊断，见 `USER-PORTAL.md`，公网域名 `www.aiporto.net`，容器端口 8082 |
 
 ### 厂商地址与协议（重要）
 
@@ -97,8 +97,9 @@
 | PUT / DELETE | `/api/admin/providers/{id}` | 修改厂商（地址/协议/启停）/ 归档厂商并停用其 key 与路由 |
 | GET / POST | `/api/admin/providers/{id}/keys` | 厂商 key 列表（仅掩码）/ 加密写入新 key（明文只收一次） |
 | DELETE | `/api/admin/provider-keys/{id}` | 停用厂商 key |
-| GET / POST | `/api/admin/routes` | 路由列表 / 新增路由 |
-| PUT / DELETE | `/api/admin/routes/{id}` | 修改路由（厂商/模型/优先级/启停）/ 删除路由 |
+| GET / POST | `/api/admin/routes` | 路由列表（含 `model_kind` / `model_kind_label`）/ 新增路由（可带 `model_kind`） |
+| PUT / DELETE | `/api/admin/routes/{id}` | 修改路由（厂商/模型/优先级/启停/功能性质，`model_kind` 不传则保持原值）/ 删除路由 |
+| GET | `/api/admin/model-kinds` | 模型功能性质清单（code / label / note），后台下拉与用户端筛选共用，文案唯一真源在 `internal/modelkind` |
 | GET / POST | `/api/admin/channels` | 通道列表（含 Key 掩码）/ 新增通道（自动建厂商、加密 Key、建路由） |
 | PUT / DELETE | `/api/admin/channels/{id}` | 修改通道（Key 留空则保留原 Key）/ 删除通道（停用路由、归档 Key 与厂商） |
 | POST | `/api/admin/channels/{id}/activate` | 一键切换：同一别名下只启用该通道 |
@@ -108,7 +109,7 @@
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| GET | `/v1/models` | 列出当前 Key 可调用的全部模型名（OpenAI 标准格式，供 OpenAI SDK / Cursor / OpenClaw 等兼容客户端自动发现；Claude Code 不走此接口） |
+| GET | `/v1/models` | 列出当前 Key 可调用的全部模型名（OpenAI 标准格式，供 OpenAI SDK / Cursor / OpenClaw 等兼容客户端自动发现；Claude Code 不走此接口）。每条附加 `kind` / `kind_label` 说明功能性质，标准客户端会忽略；类型查询失败时静默省略这两个字段，不影响主列表 |
 | POST | `/v1/chat/completions` | 对话补全，`model` 填上面的模型名（网关内部叫别名），支持 `stream: true` |
 | POST | `/v1/messages` | Anthropic Messages 端点，供 Claude Code / CC Switch 直连；按通道协议决定纯透传或双向转换，支持 SSE 流式与工具调用 |
 | POST | `/v1/messages/count_tokens` | Anthropic token 计数（本地估算，不发上游），避免 Claude Code 长上下文时报错 |
@@ -148,7 +149,7 @@
 | GET | `/api/user/limits` | 用户中心额度面板：月/日点数、RPM、并发**四个维度全部账户级**限额与实时用量、Key 状态、重置时间、429 诊断；直接读 `gw:cr:*`（月/日）、`gw:rpm2:*`、`gw:conc2:*` 硬闸计数器，Redis 不可用时降级到 `usage_logs` 并标 `source=ledger`。另返回 `effective_multiplier`（实际扣点倍率）/ `fallback_multiplier` / `prehold_min` / `prehold_typical` / `blocked_keys`，用于诊断「进度条未满但剩余不足一次预扣」的 `429 daily_credits`。**限额取 `plans`（唯一真源），与 `auth.go` 鉴权同源**；所有查询由登录会话推导租户 |
 | GET | `/api/user/usage?days=` | 用户中心用量与账单：本计费周期总览（含点数）、按天、按模型、充值记录；从登录会话推导租户。**`overview.month_credits` 与 `/api/user/limits` 的 `monthly.used` 完全同源**（共用 `currentCycleCredits`：同一 `quota.CreditPeriod` 周期 + 同一 Redis 硬闸计数器），因此「额度与用量」与「账单总览」百分比一致，不再出现「额度没用完、账单 100%」。周期边界由 Go 传入（`$2/$3/$4`），不再用 DB 的 `date_trunc('month', now())`；`credits` 不与 `model_pricing` JOIN，避免同名价格行放大点数。另返回 `billing_period_start` / `monthly_reset_at` / `credits_source` / `ledger_month_credits`（账单口径，仅诊断）。费用与 token 仍是已入账账单口径，与实时点数可能略有差异 |
 | GET | `/api/user/usage.csv?days=` | 用户中心按天用量 CSV 导出（含 `credits` 列） |
-| GET | `/api/user/models` | 可调用的全部模型（别名/真实模型/厂商/优先级），与网关 `/v1/models` 同口径；**`provider` 白标映射为 `Aiporto 智港`**，不下发上游厂商编号（运营后台 `/api/admin/*` 仍见真实 `upstream_providers.code`） |
+| GET | `/api/user/models` | 可调用的全部模型（别名/真实模型/厂商/优先级 + `kind` / `kind_label` / `kind_note` 功能性质），与网关 `/v1/models` 同口径；另返回顶层 `kinds` 清单供筛选与图例；**`provider` 白标映射为 `Aiporto 智港`**，不下发上游厂商编号（运营后台 `/api/admin/*` 仍见真实 `upstream_providers.code`） |
 | GET | `/api/user/upgrade/quotes` | 所有可售套餐的实付报价：高于当前档 `order_kind=upgrade` + 补差价明细，低于当前档 `order_kind=downgrade` + `downgrade.effective_at` / `note`（0 元、下周期生效），同档 / 币种不一致标 `unavailable`；首次购买全额月费。另返回 `billing_period_start` / `monthly_reset_at` / `period_anchored`，以及 `price_source`（`plan` / `order` / `missing`）：**当前套餐月费 <= 0（存量遗留套餐）时，用最近一笔 paid 订单实收金额还原旧套餐月费**并返回 `price_note`；取不到则返回 `warning`，避免「抵扣 ¥0、实付=新套餐全价」被误认为补差价没计算。前端 `/plans` 报价接口失败会显式报错并可重试，不再静默按原价展示 |
 | POST | `/api/user/orders` | 下单（服务端判定 `purchase` / `upgrade` / `downgrade`，金额由服务端算出，不接受前端传入；降级 0 元、不走支付渠道，落单即 `paid` 并写 `subscriptions.pending_plan_id` / `pending_effective_at`；升级把计价快照固化进 `orders.upgrade_meta`） |
 | GET | `/api/user/orders` | 我的订单（含 `order_kind`：purchase / upgrade / downgrade；纯购买记录） |
@@ -205,6 +206,19 @@ m_out = k × 官方按量输出单价
 参考取值与全量倍率表见 `PRICING-STRATEGY.md`（v7 §11）与 `PRICING-CONFIG.csv`：售价仍是 **1 元 = 100 万点**，每点成本上界 0.8 元/百万点；基准 `deepseek-flash` 官方 2.00 / 8.00，v7 客户价倍率 **1.800000 / 7.200000**（k=0.9），旧单倍率 **10.0000** 保留作兜底。三档套餐 5,000 万 / 3 亿 / 10 亿点对应 **¥50 / ¥300 / ¥1,000**。旧的「3:1 混合价 + ¥19.9 / ¥119 / ¥399」与「单一倍率 × 全部 token」都已废弃：后者给输入侧多收约 3 倍。
 
 套餐变更口径：升级补差价（**新套餐全价 − 旧套餐剩余价值抵扣**）、降级下周期生效（`migrations/009_downgrade.sql` 新增 `subscriptions.pending_plan_id` / `pending_effective_at` 并放宽 `orders.order_kind_check`）、支付起算完整计费周期（`migrations/008_billing_period.sql`）与存量单 Key 合并脚本见 `PRICING-SETUP.md` §9 与 `USER-PORTAL.md`「唯一套餐 + 全局 API Key 页」。用户端主导航收敛为 5 个（`/workbench` / `/plans` / `/quota` / `/keys` / `/usage`），`/my-plan` 砍掉并重定向到 `/quota`；订单详情不再领取 Key，改引导到 `/keys`。`/plans` 的升降级报价来自 `/api/user/upgrade/quotes`，`/quota` 的「周期重置」显示当前周期结束时间。旧版 10% 最低计费比例、护栏折算量与 `upgrade_guard` 字段已移除。
+
+### 2.2 模型功能性质（文本 / 图片 / 视频）
+
+用户端要能看懂「这个模型能干什么」，但功能性质既不在价格表也不在上游通道里，因此由**运营在「模型路由」配置**：`routing_rules.model_kind`（`migrations/011_model_kind.sql`，`TEXT NOT NULL DEFAULT 'text'`，幂等、不做任何 `UPDATE` 回填，存量路由自动按「文本对话」展示）。
+
+| 环节 | 位置 | 行为 |
+| --- | --- | --- |
+| 唯一真源 | `internal/modelkind` | 7 类代码与中文标签 / 能力说明：`text` 文本对话（默认）、`vision` 图片理解、`image` 图片生成、`video` 视频生成、`audio` 语音、`embedding` 向量嵌入、`other` 其他。后台 `GET /api/admin/model-kinds` 与用户端 `/api/user/models` 的 `kinds` 都取这份清单，前端不另写映射表 |
+| 配置 | 后台 `/admin/routes` | 新增 / 编辑路由时选类型；写入侧用 `modelkind.IsValid` 白名单校验，非法代码返回 400，不落脏数据；`PUT` 不传 `model_kind` 时 SQL 用 `COALESCE` 保持原值，**启停路由不会把图片模型悄悄重置成文本对话** |
+| 下发 | `/api/user/models`、`GET /v1/models` | 每行带 `kind` / `kind_label` / `kind_note`；`/v1/models` 另由 `routing.ModelKinds` 轻量查库（与 `AvailableModels` 完全相同的过滤条件，不改动计费热路径 `routesSQL` 的列数与 Scan 顺序），查询失败时省略这两个字段、不阻断主列表 |
+| 展示 | 用户端 `/models`、`/workbench` ②「可用模型」 | 卡片显示彩色类型徽标 + 能力说明，`/models` 支持按类型筛选、`/workbench` 下拉括号里带类型；同一别名挂多条路由时类型合并去重，不漏标 |
+
+功能性质**只影响展示与筛选**，不参与路由选择、鉴权或点数计费；它描述的是能力而非厂商，不属于白标口径，用户端厂商仍统一 `Aiporto 智港`。图片 / 视频 / 语音等非对话类模型需上游提供对应端点，**接入前必须由运营确认网关协议兼容**，避免用户端标注了能力却调不通。迁移必须先于代码部署（列不存在会让 `/api/user/models` 报 500），`update.sh` 的顺序天然满足。
 
 ## 3. 两条硬约束怎么保证
 

@@ -15,6 +15,7 @@ import (
 	"aiporto/internal/branding"
 	"aiporto/internal/metering"
 	"aiporto/internal/metrics"
+	"aiporto/internal/modelkind"
 	"aiporto/internal/quota"
 	"aiporto/internal/routing"
 	"aiporto/internal/util"
@@ -44,6 +45,9 @@ func New(a *auth.Authenticator, l *quota.Limiter, r *routing.Router, rep *meteri
 // ServeModels 实现 OpenAI 兼容的 GET /v1/models：返回当前客户 Key 所属租户可调用的全部模型别名。
 // 与对话请求共用同一套路由过滤条件，保证「列表里能看到的」就一定「调得通」。
 // owned_by 用品牌别名白标，不暴露上游真实厂商（与 /api/user/models 的 provider 同源）。
+// 额外附带功能性质 kind / kind_label（标签文案取自 internal/modelkind，与用户端页面同源）；
+// 这是 OpenAI 兼容对象的附加字段，标准客户端会忽略。类型查询失败时静默降级为不带这两个字段，
+// 不让附带信息拖垮主列表。
 func (h *Handler) ServeModels(w http.ResponseWriter, r *http.Request) {
 	identity, err := h.authn.Authenticate(r.Context(), r.Header.Get("Authorization"))
 	if err != nil {
@@ -55,15 +59,23 @@ func (h *Handler) ServeModels(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "cannot list models")
 		return
 	}
+	kinds, _ := h.router.ModelKinds(r.Context(), identity.TenantID)
 	type modelObject struct {
-		ID      string `json:"id"`
-		Object  string `json:"object"`
-		Created int64  `json:"created"`
-		OwnedBy string `json:"owned_by"`
+		ID        string `json:"id"`
+		Object    string `json:"object"`
+		Created   int64  `json:"created"`
+		OwnedBy   string `json:"owned_by"`
+		Kind      string `json:"kind,omitempty"`
+		KindLabel string `json:"kind_label,omitempty"`
 	}
 	data := make([]modelObject, 0, len(aliases))
 	for _, alias := range aliases {
-		data = append(data, modelObject{ID: alias, Object: "model", Created: time.Now().Unix(), OwnedBy: branding.ProviderName})
+		obj := modelObject{ID: alias, Object: "model", Created: time.Now().Unix(), OwnedBy: branding.ProviderName}
+		if code, ok := kinds[alias]; ok {
+			info := modelkind.Lookup(code)
+			obj.Kind, obj.KindLabel = info.Code, info.Label
+		}
+		data = append(data, obj)
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)

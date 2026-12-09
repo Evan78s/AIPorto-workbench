@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"aiporto/internal/config"
+	"aiporto/internal/modelkind"
 	"aiporto/internal/util"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -178,6 +179,36 @@ func (r *Router) AvailableModels(ctx context.Context, tenantID string) ([]string
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// ModelKinds 返回该租户可调用别名的功能性质（alias → kind code），供 GET /v1/models 附带下发。
+// 过滤条件与 AvailableModels / routesFor 完全一致，只是额外带出运营配置的 model_kind；
+// 单独走一条轻量 SQL，不复用 routesFor 缓存，避免改动计费热路径 routesSQL 的列数与 Scan 顺序。
+// 同一别名多路由时取「租户专属优先、其次优先级数字最小」的一条，与路由选择口径一致。
+// 调用方应容忍查询失败（降级为不带类型字段），不阻断主列表。
+func (r *Router) ModelKinds(ctx context.Context, tenantID string) (map[string]string, error) {
+	rows, err := r.pg.Query(ctx, `
+		SELECT DISTINCT ON (rr.model_alias) rr.model_alias, COALESCE(rr.model_kind, 'text')
+		FROM routing_rules rr
+		JOIN upstream_providers p ON p.id = rr.provider_id AND p.status = 'active'
+		WHERE rr.enabled = true
+		  AND (rr.tenant_id IS NULL OR rr.tenant_id = $1)
+		  AND EXISTS (SELECT 1 FROM upstream_keys k
+		              WHERE k.provider_id = p.id AND k.status = 'active')
+		ORDER BY rr.model_alias, (rr.tenant_id IS NULL) ASC, rr.priority ASC`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]string)
+	for rows.Next() {
+		var alias, kind string
+		if err := rows.Scan(&alias, &kind); err != nil {
+			return nil, err
+		}
+		out[alias] = modelkind.Normalize(kind)
+	}
+	return out, rows.Err()
 }
 
 // normalizeMultiplier 把非法倍率收敛到「兜底倍率」而不是基准 1：

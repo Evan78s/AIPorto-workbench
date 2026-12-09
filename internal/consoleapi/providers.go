@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"aiporto/internal/modelkind"
 	"aiporto/internal/util"
 	"github.com/go-chi/chi/v5"
 )
@@ -442,21 +443,26 @@ func (a *API) deleteProviderKey(w http.ResponseWriter, r *http.Request) {
 }
 
 type routeView struct {
-	ID         string `json:"id"`
-	TenantID   string `json:"tenant_id"`
-	ModelAlias string `json:"model_alias"`
-	ProviderID string `json:"provider_id"`
-	Provider   string `json:"provider_code"`
-	Model      string `json:"model"`
-	Priority   int    `json:"priority"`
-	Enabled    bool   `json:"enabled"`
+	ID             string `json:"id"`
+	TenantID       string `json:"tenant_id"`
+	ModelAlias     string `json:"model_alias"`
+	ProviderID     string `json:"provider_id"`
+	Provider       string `json:"provider_code"`
+	Model          string `json:"model"`
+	Priority       int    `json:"priority"`
+	Enabled        bool   `json:"enabled"`
+	ModelKind      string `json:"model_kind"`
+	ModelKindLabel string `json:"model_kind_label"`
 }
 
-// listRoutes 列出所有模型路由，带厂商代号便于阅读。
+// listRoutes 列出所有模型路由，带厂商代号与功能性质标签便于阅读。
+// 功能性质由运营在路由上配置（migrations/011_model_kind.sql），标签文案与
+// 用户端 /api/user/models 共用 internal/modelkind，避免前后端各写一份映射。
 func (a *API) listRoutes(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.pg.Query(r.Context(), `
 		SELECT rr.id::text, COALESCE(rr.tenant_id::text,''), rr.model_alias,
-		       rr.provider_id::text, p.code, rr.model, rr.priority, rr.enabled
+		       rr.provider_id::text, p.code, rr.model, rr.priority, rr.enabled,
+		       COALESCE(rr.model_kind, 'text')
 		FROM routing_rules rr JOIN upstream_providers p ON p.id = rr.provider_id
 		ORDER BY rr.model_alias, (rr.tenant_id IS NULL) DESC, rr.priority`)
 	if err != nil {
@@ -467,13 +473,21 @@ func (a *API) listRoutes(w http.ResponseWriter, r *http.Request) {
 	out := []routeView{}
 	for rows.Next() {
 		var v routeView
-		if err := rows.Scan(&v.ID, &v.TenantID, &v.ModelAlias, &v.ProviderID, &v.Provider, &v.Model, &v.Priority, &v.Enabled); err != nil {
+		if err := rows.Scan(&v.ID, &v.TenantID, &v.ModelAlias, &v.ProviderID, &v.Provider, &v.Model,
+			&v.Priority, &v.Enabled, &v.ModelKind); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
+		v.ModelKind = modelkind.Normalize(v.ModelKind)
+		v.ModelKindLabel = modelkind.Lookup(v.ModelKind).Label
 		out = append(out, v)
 	}
 	writeJSON(w, 200, out)
+}
+
+// listModelKinds 下发「功能性质」下拉选项；选项文案的唯一真源在 internal/modelkind。
+func (a *API) listModelKinds(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{"kinds": modelkind.All()})
 }
 
 type routeReq struct {
@@ -482,6 +496,20 @@ type routeReq struct {
 	ProviderID string `json:"provider_id"`
 	Model      string `json:"model"`
 	Priority   int    `json:"priority"`
+	ModelKind  string `json:"model_kind"`
+}
+
+// normalizeRouteKind 校验运营提交的功能性质：留空按默认 text，
+// 明确写了非法代码则报错（不静默吞掉，避免脏数据直接落到用户端）。
+func normalizeRouteKind(raw string) (string, string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return string(modelkind.Text), ""
+	}
+	if !modelkind.IsValid(raw) {
+		return "", "invalid model_kind: " + raw
+	}
+	return raw, ""
 }
 
 // validateRouteReq 校验路由请求：别名/模型/厂商必填，tenant_id 留空=全局，填了必须存在。
@@ -490,6 +518,11 @@ func (a *API) validateRouteReq(r *http.Request, req *routeReq) (any, string) {
 	req.ModelAlias = strings.TrimSpace(req.ModelAlias)
 	req.Model = strings.TrimSpace(req.Model)
 	req.ProviderID = strings.TrimSpace(req.ProviderID)
+	kind, errMsg := normalizeRouteKind(req.ModelKind)
+	if errMsg != "" {
+		return nil, errMsg
+	}
+	req.ModelKind = kind
 	if req.ModelAlias == "" || req.Model == "" || req.ProviderID == "" {
 		return nil, "model_alias, provider_id and model required"
 	}
@@ -524,8 +557,8 @@ func (a *API) createRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	id := util.NewID()
 	_, err := a.pg.Exec(r.Context(), `
-		INSERT INTO routing_rules(id, tenant_id, model_alias, provider_id, model, priority, enabled)
-		VALUES($1,$2,$3,$4,$5,$6,true)`, id, tenantArg, req.ModelAlias, req.ProviderID, req.Model, req.Priority)
+		INSERT INTO routing_rules(id, tenant_id, model_alias, provider_id, model, priority, enabled, model_kind)
+		VALUES($1,$2,$3,$4,$5,$6,true,$7)`, id, tenantArg, req.ModelAlias, req.ProviderID, req.Model, req.Priority, req.ModelKind)
 	if err != nil {
 		if strings.Contains(err.Error(), "duplicate key") {
 			writeJSON(w, 409, map[string]string{"error": "route already exists"})
@@ -541,10 +574,11 @@ func (a *API) createRoute(w http.ResponseWriter, r *http.Request) {
 func (a *API) updateRoute(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var req struct {
-		ProviderID string `json:"provider_id"`
-		Model      string `json:"model"`
-		Priority   int    `json:"priority"`
-		Enabled    *bool  `json:"enabled"`
+		ProviderID string  `json:"provider_id"`
+		Model      string  `json:"model"`
+		Priority   int     `json:"priority"`
+		Enabled    *bool   `json:"enabled"`
+		ModelKind  *string `json:"model_kind"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeJSON(w, 400, map[string]string{"error": "invalid json"})
@@ -556,6 +590,17 @@ func (a *API) updateRoute(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "provider_id and model required"})
 		return
 	}
+	// model_kind 用指针：旧版前端 / 启停按钮不带这个字段时保持原值，
+	// 绝不因为一次「停用 / 启用」把图片生成模型悄悄重置成文本对话。
+	var kindArg any
+	if req.ModelKind != nil {
+		kind, errMsg := normalizeRouteKind(*req.ModelKind)
+		if errMsg != "" {
+			writeJSON(w, 400, map[string]string{"error": errMsg})
+			return
+		}
+		kindArg = kind
+	}
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
@@ -564,8 +609,9 @@ func (a *API) updateRoute(w http.ResponseWriter, r *http.Request) {
 		req.Priority = 100
 	}
 	tag, err := a.pg.Exec(r.Context(), `
-		UPDATE routing_rules SET provider_id=$1, model=$2, priority=$3, enabled=$4 WHERE id=$5`,
-		req.ProviderID, req.Model, req.Priority, enabled, id)
+		UPDATE routing_rules SET provider_id=$1, model=$2, priority=$3, enabled=$4,
+		       model_kind=COALESCE($5::text, model_kind) WHERE id=$6`,
+		req.ProviderID, req.Model, req.Priority, enabled, kindArg, id)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return

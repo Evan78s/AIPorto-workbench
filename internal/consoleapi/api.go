@@ -87,6 +87,7 @@ func (a *API) Mount(r chi.Router, extra ...func(chi.Router)) {
 			r.Post("/providers/{id}/keys", a.createProviderKey)
 			r.Delete("/provider-keys/{id}", a.deleteProviderKey)
 			r.Get("/routes", a.listRoutes)
+			r.Get("/model-kinds", a.listModelKinds)
 			r.Post("/routes", a.createRoute)
 			r.Put("/routes/{id}", a.updateRoute)
 			r.Delete("/routes/{id}", a.deleteRoute)

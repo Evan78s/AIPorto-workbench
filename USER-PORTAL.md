@@ -117,14 +117,15 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
   面板还会按「今日已入账点数 ÷ token」反算**当前扣点倍率**（同时显示兜底倍率）与**单次请求预扣点数**：网关放行条件是「已用 + 本次预扣 ≤ 上限」，预扣按（输入 token 估算 + 最多 4096 输出 token）× 倍率计算，因此进度条没到 100% 也可能返回 `429 daily_credits`，这种情况会单独出诊断条。若当前扣点倍率明显高于基准值 10（例如 80 或更高），说明有模型按真实上游模型名没匹配上价格行、走了兜底倍率，可用 `bash scripts/apply-pricing.sh --verify` 查看「未配价格的启用路由」（见 `PRICING-SETUP.md` §8）。**换 Key 不会增加额度**，因为所有 Key 共用一份账户额度。
 - **API Key**（`/keys`）：全局 Key 页。查看当前 Key 摘要与用量、领取一次性明文、验证登录密码轮换。明文只在领取 / 创建 / 轮换时显示一次。
 - **用量账单**（`/usage`）：顶部内嵌额度摘要；下方「本计费周期账单总览」给出周期起止、本月点数 / 剩余点数、本月费用、余额，以及按天点数趋势、按模型统计（含 token 与点数）、充值记录，并可导出 CSV。**总览的已用点数与上方额度面板完全同源**（同一计费周期、同一网关硬闸计数器 `currentCycleCredits`），所以两处进度条一致，不会再出现「额度显示没用完、账单总览却 100%」。周期边界由网关按 `quota.CreditPeriod` 派生（存量订阅自然月、新购/升级支付锚点周期），不再用数据库本地时间的自然月；费用与 token 仍是已入账账单口径，与实时点数可能略有差异。
-- 二级入口（头像菜单）：**个人资料**（`/profile`，改昵称 / 改密码，改密码后所有会话失效）、**我的订单**（`/orders`，纯购买记录）、**可用模型**（`/models`，列出后台接入且当前账号可调用的全部模型，一键复制别名）、**接入指南**（`/docs`，无需登录也可看，含 curl / Python / Node.js 示例、Agent 通用配置、SSE 流式示例与常见问题）。
+- 二级入口（头像菜单）：**个人资料**（`/profile`，改昵称 / 改密码，改密码后所有会话失效）、**我的订单**（`/orders`，纯购买记录）、**可用模型**（`/models`，列出后台接入且当前账号可调用的全部模型，标注**功能性质**（文本 / 图片 / 视频等）、可一键复制别名、按类型筛选）、**接入指南**（`/docs`，无需登录也可看，含 curl / Python / Node.js 示例、Agent 通用配置、SSE 流式示例与常见问题）。
 
 ### 模型列表：后台接入 → 用户可选
 
 运营方在后台「简易设置 / 厂商管理 + 模型路由」里接入的厂商与模型，会自动出现在用户端 `/models` 和网关 `GET /v1/models` 里，用户无需运营方逐个告知别名。**用户端只看到模型别名与统一品牌厂商名，不显示上游真实厂商编号。**品牌名统一维护在两处：`internal/branding.ProviderName`（Go 侧接口）与 `frontend-user/src/branding.js`（前端展示兜底），改品牌名只需改这两处。
 
-- **用户端页面**：`GET /api/user/models`（需登录会话），返回 `{models:[{alias, model, provider, priority}]}`。**`provider` 已白标映射为 `Aiporto 智港`**：模型名做了 `alias` → 真实模型映射，厂商编号同样不向客户暴露，统一返回品牌别名；真实 `upstream_providers.code` 仅在运营后台 `/api/admin/*` 可见，供排障使用。
-- **网关标准接口**：`GET /v1/models`（需客户 Key `sk-wb-`），返回 OpenAI 兼容的 `{"object":"list","data":[{"id":模型名,"owned_by":"Aiporto 智港",...}]}`，可被 OpenAI SDK / Cursor / OpenClaw 等 **OpenAI 兼容**客户端用来拉取可选模型。`owned_by` 与用户端 `provider` 取同一品牌常量（`internal/branding.ProviderName`）。Claude Code 不走这个接口。
+- **用户端页面**：`GET /api/user/models`（需登录会话），返回 `{models:[{alias, model, provider, priority, kind, kind_label, kind_note}], kinds:[...]}`。**`provider` 已白标映射为 `Aiporto 智港`**：模型名做了 `alias` → 真实模型映射，厂商编号同样不向客户暴露，统一返回品牌别名；真实 `upstream_providers.code` 仅在运营后台 `/api/admin/*` 可见，供排障使用。
+- **网关标准接口**：`GET /v1/models`（需客户 Key `sk-wb-`），返回 OpenAI 兼容的 `{"object":"list","data":[{"id":模型名,"owned_by":"Aiporto 智港","kind":"text","kind_label":"文本对话",...}]}`，可被 OpenAI SDK / Cursor / OpenClaw 等 **OpenAI 兼容**客户端用来拉取可选模型；附加的类型字段标准客户端会忽略。`owned_by` 与用户端 `provider` 取同一品牌常量（`internal/branding.ProviderName`）。Claude Code 不走这个接口。
+- **功能性质**：由运营在后台「模型路由」按路由配置（`routing_rules.model_kind`，见 `migrations/011_model_kind.sql`），7 类代码与中文标签 / 能力说明的唯一真源在 `internal/modelkind`，后台选项与用户端展示共用同一份清单，前端不另写映射。**只影响展示与筛选，不参与路由、鉴权或点数计费**；存量路由默认「文本对话」。`/models` 与 `/workbench` ②「可用模型」都显示类型徽标与能力说明；图片 / 视频等非对话类模型需运营先确认上游端点与网关协议兼容。
 
 两处使用**完全相同的过滤口径**：路由启用、厂商 active、至少一把活跃密钥、且路由为全局或该租户专属——保证用户「看得到的」一定「调得通」。对话请求里 `model` 填模型名（网关内部叫别名），网关改写成真实模型名转发；同一模型名有多个上游通道时按优先级/权重自动分配，并支持故障转移。
 
