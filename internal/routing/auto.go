@@ -7,6 +7,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 
 	"aiporto/internal/modelkind"
 )
@@ -40,16 +41,64 @@ var (
 	ErrAutoUnsupportedKind = errors.New("auto route: scenario not supported by this endpoint")
 )
 
+// autoEndpointKinds 是「网关当前已具备端点与协议能力」的场景集合，
+// 是 SupportedAutoKind / SupportedAutoKinds / 后台状态卡片的唯一真源。
+//
+// 为什么要单独一张能力表，而不是把模型种类写死在 auto 里：
+// 候选池（pickAutoAliases）本来就是数据驱动的——运营在后台新增一条路由并选好
+// model_kind，路由缓存刷新后该模型会自动进入对应场景的候选队列，无需改代码。
+// 但「进队列」不等于「能调用」：生图 / 生视频需要独立端点、请求协议与按次计费，
+// 现在的对话端点接不住。所以把「能不能被 auto 选中」交给这张端点能力表决定，
+// 两件事解耦：加模型是运营的日常操作，补端点才需要改代码。
+//
+// 将来接入生图 / 生视频端点时，只需在 cmd/gateway/main.go 注册端点的同一处
+// 调用 EnableAutoKinds(modelkind.Image, modelkind.Video) 登记能力：
+// 新模型早已在队列里，登记后 auto 立刻会把它们纳入最便宜候选的选择，
+// 候选选择、场景放行、后台状态卡片、用户端清单全自动跟进，选择逻辑一行都不用改。
+var (
+	autoKindsMu       sync.RWMutex
+	autoEndpointKinds = map[string]bool{
+		string(modelkind.Text):   true,
+		string(modelkind.Vision): true,
+	}
+)
+
+// EnableAutoKinds 登记新增端点可承接的场景（幂等、只增不减）。
+// 应在网关启动、任何请求进来之前调用；之后能力表只读。
+// 只接受 modelkind 已登记的类型代码，避免把能力放行到一个根本没有标签的场景。
+func EnableAutoKinds(kinds ...modelkind.Kind) {
+	autoKindsMu.Lock()
+	defer autoKindsMu.Unlock()
+	for _, k := range kinds {
+		if modelkind.IsValid(string(k)) {
+			autoEndpointKinds[string(k)] = true
+		}
+	}
+}
+
 // SupportedAutoKind 判断网关当前端点能否承接这个场景。
 // 网关只实现 /v1/chat/completions 与 /v1/messages 两个对话端点，上游路径原样透传、
 // token 从响应 usage 里取；图片生成 / 视频生成是另一套端点与异步任务协议，
 // 现在接不住。显式指定这些场景必须明确报错，不能静默回落到文本模型让用户以为在生图。
+// 注意不能用 Normalize：它把未知代码收敛成 text，会让非法场景被误判为已支持。
 func SupportedAutoKind(kind string) bool {
-	switch modelkind.Kind(kind) {
-	case modelkind.Text, modelkind.Vision:
-		return true
+	autoKindsMu.RLock()
+	defer autoKindsMu.RUnlock()
+	return autoEndpointKinds[strings.TrimSpace(kind)]
+}
+
+// SupportedAutoKinds 按 modelkind 的展示顺序返回已就绪的场景代码，
+// 供运营后台状态接口下发，避免后台与网关各写一份清单后漂移。
+func SupportedAutoKinds() []string {
+	autoKindsMu.RLock()
+	defer autoKindsMu.RUnlock()
+	out := make([]string, 0, len(autoEndpointKinds))
+	for _, info := range modelkind.All() {
+		if autoEndpointKinds[info.Code] {
+			out = append(out, info.Code)
+		}
 	}
-	return false
+	return out
 }
 
 // visionBlockTypes 是 OpenAI / Anthropic 对话请求里「输入侧多模态」的 content block 类型。

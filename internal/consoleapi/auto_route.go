@@ -33,8 +33,13 @@ const autoRouteStatusSQL = `
 	SELECT kind, alias, mult FROM eff ORDER BY kind, mult, alias
 `
 
-// autoRouteStatus 是只读状态接口：运营在「模型路由」页能看到 auto 开关、支持的场景、
+// autoRouteStatus 是只读状态接口：运营在「模型路由」页能看到 auto 开关、已就绪的场景、
 // 各场景首选别名与候选数量。不做任何写入，也不改变网关行为。
+//
+// 后台新增模型后，这条 SQL 会按 model_kind 自动多出一行（或并入已有场景的候选），
+// 与网关 pickAutoAliases 同源，因此运营能立刻看到新模型「已算入队列」。
+// ready 区分两种状态：已就绪 = 网关端点已能承接、auto 会真的选它；
+// 待端点适配 = 模型已在候选队列里，但当前端点还调不通，显式指定会返回 400。
 func (a *API) autoRouteStatus(w http.ResponseWriter, r *http.Request) {
 	var explicit bool
 	if err := a.pg.QueryRow(r.Context(),
@@ -56,6 +61,7 @@ func (a *API) autoRouteStatus(w http.ResponseWriter, r *http.Request) {
 		Alias      string  `json:"alias"`
 		Multiplier float64 `json:"multiplier"`
 		Candidates int     `json:"candidates"`
+		Ready      bool    `json:"ready"`
 	}
 	seen := map[string]*target{}
 	order := []string{}
@@ -69,7 +75,10 @@ func (a *API) autoRouteStatus(w http.ResponseWriter, r *http.Request) {
 		t, ok := seen[kind]
 		if !ok {
 			info := modelkind.Lookup(kind)
-			t = &target{Kind: info.Code, KindLabel: info.Label}
+			t = &target{
+				Kind: info.Code, KindLabel: info.Label,
+				Ready: routing.SupportedAutoKind(info.Code),
+			}
 			seen[kind] = t
 			order = append(order, kind)
 		}
@@ -91,7 +100,7 @@ func (a *API) autoRouteStatus(w http.ResponseWriter, r *http.Request) {
 		"configured":            a.cfg.AutoRouteEnabled,
 		"alias":                 routing.AutoAliasName,
 		"explicit_route_exists": explicit,
-		"supported_kinds":       []string{string(modelkind.Text), string(modelkind.Vision)},
+		"supported_kinds":       routing.SupportedAutoKinds(),
 		"kinds":                 modelkind.All(),
 		"targets":               targets,
 	})

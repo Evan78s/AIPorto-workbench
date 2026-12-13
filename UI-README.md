@@ -228,13 +228,21 @@ m_out = k × 官方按量输出单价
 | 环节 | 行为 |
 | --- | --- |
 | 场景识别 | `DetectKind` 解析 `messages[].content`：只有明确出现 `image_url` / `input_image` / `image` 块才判 `vision`，其余一律 `text`；同一份解析覆盖 OpenAI 与 Anthropic 两个端点。可用 `X-Aiporto-Kind` 请求头显式指定（该头列入 `copyRequestHeaders` 跳过名单，不透传上游） |
-| 目标挑选 | `AutoAlias` 复用 `routesFor` 缓存 + `ModelKinds`，由纯函数 `pickAutoAliases` 按「有效倍率升序、别名升序」挑该场景下最便宜的可用别名；排序键优先 `input_multiplier`、回退旧 `credit_multiplier`。**不新增表、不改 `routesSQL` 计费热路径**，也不给每次 auto 请求加数据库查询（结果随路由缓存同 TTL 刷新） |
+| 目标挑选 | `AutoAlias` 复用 `routesFor` 缓存 + `ModelKinds`，由纯函数 `pickAutoAliases` 按「有效倍率升序、别名升序」挑该场景下最便宜的可用别名；排序键优先 `input_multiplier`、回退旧 `credit_multiplier`。**候选池完全数据驱动、无任何模型名或类型白名单**：后台新增一条路由并选好 `model_kind`、配好价格，路由缓存（`ROUTE_CACHE_TTL` 默认 5s）刷新后该模型自动进入对应场景队列并参与排序，无需改代码。**不新增表、不改 `routesSQL` 计费热路径**，也不给每次 auto 请求加数据库查询（结果随路由缓存同 TTL 刷新）；`TestPickAutoAliasesFutureKinds` 锁死这个性质 |
 | 计费 | **零改动**：只改「交给 `Resolve` 的名字」，不改 `model` 本身。候选自带按真实模型名 join 的倍率，预扣用 `candidates[0]`、结算用实际命中的 `used`，`SettleCredits` 已支持两者倍率不同，因此点数天然按实际切换到的模型计算 |
 | 账单与回显 | 用量日志 `model_alias` 仍是用户填的 `auto`，`model_resolved` 是真实模型名；`X-Aiporto-Auto-Model` 响应头回显选中的别名，便于复现排查 |
 | 列表注入 | `GET /v1/models` 与 `/api/user/models` 额外列出 `auto`（`kind=other`、标签「智能路由」），`/models` 卡片说明按场景自动选最便宜模型；运营自建了同名真实路由时以运营配置为准（`ErrAutoOff`），不注入也不接管 |
-| 开关 | `.env` 的 `AUTO_ROUTE_ENABLED`（默认 `true`），改后重启网关；后台 `/admin/routes` 的「auto 智能路由」只读卡片与 `GET /api/admin/auto-route/status` 展示开关、各场景首选别名与候选数 |
+| 端点能力真源 | `routing.autoEndpointKinds` + `EnableAutoKinds` / `SupportedAutoKind` / `SupportedAutoKinds`，默认只登记对话端点能承接的 `text` / `vision`；后台状态接口的 `supported_kinds` 与每个候选的 `ready` 都取这份，不各写一份清单 |
+| 开关 | `.env` 的 `AUTO_ROUTE_ENABLED`（默认 `true`），改后重启网关；后台 `/admin/routes` 的「auto 智能路由」只读卡片与 `GET /api/admin/auto-route/status` 展示开关、已就绪场景、各场景首选别名 / 候选数，以及「已就绪 / 已入队 · 待端点适配」状态 |
 
-**端点边界（重要）**：网关只有 `/v1/chat/completions` 与 `/v1/messages`，上游路径原样透传、token 从响应 `usage` 里取。图片生成 / 视频生成是另一套端点、请求体与异步任务协议，`routing.SupportedAutoKind` 只放行 `text` / `vision`；显式指定 `image` / `video` 等场景返回 400 明确报错，**绝不静默回落文本模型让用户误以为在生图**。当前 63 行价格表里也没有任何 image / video 类模型（唯一的 `qwen3-vl-plus` 属图片理解）。要说这两类「自动切换」，需先补端点适配并上架对应模型。
+**端点边界与「后来加模型」的设计（重要）**：网关只有 `/v1/chat/completions` 与 `/v1/messages`，上游路径原样透传、token 从响应 `usage` 里取。图片生成 / 视频生成是另一套端点、请求体与异步任务协议，现在接不住；显式指定 `image` / `video` 等场景返回 400 明确报错，**绝不静默回落文本模型让用户误以为在生图**。
+
+这里刻意把**两件事解耦**，保证「以后后台增加模型，auto 也能自动把新模型算入队列」：
+
+1. **加模型是运营的日常操作，不需要改代码。** `pickAutoAliases` 与后台 `autoRouteStatusSQL` 都按 `model_kind` 动态分组，没有任何模型名 / 类型白名单；运营在 `/admin/routes` 新增路由、选好功能性质并在「套餐与价格」配好倍率后，新模型最迟一个缓存周期就进入候选队列，状态卡片自动多出对应场景行（或并入已有场景的候选数），并按倍率参与「最便宜」排序。`modelkind` 的 7 类清单和用户端 `kinds` 也已包含 `video`，新增类型无需动前端映射。
+2. **能不能真的选中，由端点能力表决定，而不是把模型种类写死在 auto 里。** `routing.autoEndpointKinds` 默认只登记 `text` / `vision`；新场景的模型虽已入队，状态卡片标「已入队 · 待端点适配」，`SupportedAutoKind` 仍拒绝放行。将来补齐生图 / 生视频端点、请求协议与按次计费后，只需在 `cmd/gateway/main.go` 注册端点的同一处调用 `routing.EnableAutoKinds(modelkind.Image, modelkind.Video)` 登记能力：候选选择、场景放行、后台状态卡片、用户端清单全自动跟进，`auto.go` 的挑选逻辑和计费链路一行都不用改。`DetectKind` 的 `X-Aiporto-Kind` 显式覆盖已采信全部已登记类型代码，补端点后无需重写识别层（自动识别规则届时按新端点请求体补即可）。
+
+**因此**：现在没有视频生成模型不是设计限制，只是还没上架；上架后它会自动出现在 auto 队列里。当前 63 行价格表里没有任何 image / video 类模型（唯一的 `qwen3-vl-plus` 属图片理解），上架到能真正调用之间，还差一次端点适配（独立端点 + 异步任务协议 + 按次计费），这与「自动入队」不是同一件事。
 
 两个需要向用户说明的边界：场景没有对应模型时回落 `text`；故障转移切到更贵的模型时，结算按实际命中模型扣点，因此 auto 是「尽量选便宜」而非「锁定最低价」。计费周期、四维度额度与白标口径都不受 auto 影响。
 
