@@ -69,13 +69,13 @@ func TestNormalizePrice(t *testing.T) {
 }
 
 func TestRouterFallbackConfig(t *testing.T) {
-	r := New(nil, nil, 0, 25.5, 10)
+	r := New(nil, nil, 0, 25.5, 10, false)
 	if r.fallbackMultiplier != 25.5 || r.baseCostPer1M != 10 {
 		t.Fatalf("fallback = %v / %v, want 25.5 / 10", r.fallbackMultiplier, r.baseCostPer1M)
 	}
 	// 非法入参必须收敛到安全默认，绝不能退化成 0（等于不扣点、白送额度）。
 	for _, bad := range []float64{0, -1, math.NaN(), math.Inf(1)} {
-		r2 := New(nil, nil, 0, bad, bad)
+		r2 := New(nil, nil, 0, bad, bad, false)
 		if r2.fallbackMultiplier != defaultFallbackMultiplier || r2.baseCostPer1M != defaultBaseCostPer1M {
 			t.Fatalf("invalid input %v produced fallback %v / %v", bad, r2.fallbackMultiplier, r2.baseCostPer1M)
 		}
@@ -85,7 +85,7 @@ func TestRouterFallbackConfig(t *testing.T) {
 // 兜底成本快照必须让 cost/credits 恒等于基准成本，否则账单会虚高盈利、
 // 掩盖「未配价格」的真实风险。
 func TestFallbackCostSnapshotIsSelfConsistent(t *testing.T) {
-	r := New(nil, nil, 0, 20, 8)
+	r := New(nil, nil, 0, 20, 8, false)
 	price := r.fallbackMultiplier * r.baseCostPer1M
 	const tokens = 1_000_000.0
 	cost := tokens / 1e6 * price

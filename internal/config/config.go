@@ -72,6 +72,12 @@ type Config struct {
 	AdminTOTPSecret       string
 	AlertLowBalance       float64
 
+	// AutoRouteEnabled 打开网关内置的 auto 虚拟别名（智能路由）：按请求场景
+	// 把 auto 改写成该场景下最便宜的可用模型别名，计费仍按实际命中的模型。
+	// 默认开启；运营自建了名为 auto 的真实路由时以该路由为准。
+	// 可在 .env 用 AUTO_ROUTE_ENABLED=false 关闭，改后需重启网关。
+	AutoRouteEnabled bool
+
 	// 点数制兜底：未配置 model_pricing 的模型按 FallbackMultiplier 扣点，
 	// 并按「生效倍率 × BaseCostPer1M」写入成本快照，保证账单不虚高盈利。
 	// BaseCostPer1M 同时是后台「建议倍率」的固定基准，取代旧的「全表最便宜混合价」。
@@ -134,6 +140,7 @@ func Load() (Config, error) {
 		AdminPassword:         os.Getenv("ADMIN_PASSWORD"),
 		AdminTOTPSecret:       os.Getenv("ADMIN_TOTP_SECRET"),
 		AlertLowBalance:       envFloat("ALERT_LOW_BALANCE_THRESHOLD", 100),
+		AutoRouteEnabled:      envBool("AUTO_ROUTE_ENABLED", true),
 
 		PricingFallbackMultiplier:  envFloat("PRICING_FALLBACK_MULTIPLIER", defaultPricingFallbackMultiplier),
 		PricingBaseCostPer1M:       envFloat("PRICING_BASE_COST_PER_1M", defaultPricingBaseCostPer1M),

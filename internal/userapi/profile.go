@@ -8,6 +8,7 @@ import (
 	"aiporto/internal/billing"
 	"aiporto/internal/branding"
 	"aiporto/internal/modelkind"
+	"aiporto/internal/routing"
 	"aiporto/internal/util"
 )
 
@@ -202,6 +203,7 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 		KindNote  string `json:"kind_note"`
 	}
 	models := []modelView{}
+	operatorAutoRoute := false
 	for rows.Next() {
 		var m modelView
 		if err := rows.Scan(&m.Alias, &m.Model, &m.Provider, &m.Priority, &m.Kind); err != nil {
@@ -212,7 +214,20 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 		m.Provider = branding.ProviderName
 		info := modelkind.Lookup(m.Kind)
 		m.Kind, m.KindLabel, m.KindNote = info.Code, info.Label, info.Note
+		if m.Alias == routing.AutoAliasName {
+			operatorAutoRoute = true
+		}
 		models = append(models, m)
+	}
+	// auto 是网关内置的虚拟别名，不在 routing_rules 里，SQL 查不到，需额外注入一行。
+	// 运营自建了同名真实路由时不注入，以运营配置为准（与网关 AutoAlias 的 ErrAutoOff 一致）。
+	// kind 复用 other 的筛选归类，label 单独写「智能路由」，前端不新增映射。
+	if a.cfg.AutoRouteEnabled && !operatorAutoRoute {
+		models = append(models, modelView{
+			Alias: routing.AutoAliasName, Model: "按场景自动选择", Provider: branding.ProviderName,
+			Priority: -1, Kind: string(modelkind.Other), KindLabel: "智能路由",
+			KindNote: "按请求内容自动选择当前场景下最便宜的可用模型，点数按实际切换到的模型计费；目前支持文本对话与图片理解。",
+		})
 	}
 	writeJSON(w, 200, map[string]any{"models": models, "kinds": modelkind.All()})
 }

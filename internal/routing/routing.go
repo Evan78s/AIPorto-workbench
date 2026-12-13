@@ -74,6 +74,9 @@ type route struct {
 type cacheEntry struct {
 	at     time.Time
 	routes map[string][]route
+	// auto 是「功能性质 → 本次缓存快照下最便宜的可用别名」，由 pickAutoAliases 算出。
+	// 与 routes 同一份缓存一起刷新，auto 请求不会额外产生数据库查询。
+	auto map[string]string
 }
 
 type Router struct {
@@ -85,13 +88,14 @@ type Router struct {
 	// 成本快照按「生效倍率 × baseCostPer1M」写入：既不免费，账单也不会虚高盈利。
 	fallbackMultiplier float64
 	baseCostPer1M      float64
+	autoEnabled        bool
 
 	mu       sync.Mutex
 	cache    map[string]cacheEntry
 	counters sync.Map // string -> *atomic.Uint64
 }
 
-func New(pg *pgxpool.Pool, masterKey []byte, ttl time.Duration, fallbackMultiplier, baseCostPer1M float64) *Router {
+func New(pg *pgxpool.Pool, masterKey []byte, ttl time.Duration, fallbackMultiplier, baseCostPer1M float64, autoEnabled bool) *Router {
 	if fallbackMultiplier <= 0 || math.IsNaN(fallbackMultiplier) || math.IsInf(fallbackMultiplier, 0) {
 		fallbackMultiplier = defaultFallbackMultiplier
 	}
@@ -104,6 +108,7 @@ func New(pg *pgxpool.Pool, masterKey []byte, ttl time.Duration, fallbackMultipli
 		ttl:                ttl,
 		fallbackMultiplier: fallbackMultiplier,
 		baseCostPer1M:      baseCostPer1M,
+		autoEnabled:        autoEnabled,
 		cache:              make(map[string]cacheEntry),
 	}
 }
@@ -362,6 +367,16 @@ func (r *Router) routesFor(ctx context.Context, tenantID string) (map[string][]r
 		return nil, err
 	}
 
-	r.cache[tenantID] = cacheEntry{at: time.Now(), routes: result}
+	// 顺带算一次「各功能性质下最便宜的可用别名」，与路由共用同一 TTL 缓存。
+	// ModelKinds 走独立轻量 SQL（与 AvailableModels 同过滤条件），查询失败时 auto 为空，
+	// 结果是 auto 请求返回 ErrAutoNoTarget，绝不影响正常路由与计费。
+	var auto map[string]string
+	if r.autoEnabled {
+		// 关闭开关时不给计费热路径多加一次查询。
+		if kinds, err := r.ModelKinds(ctx, tenantID); err == nil {
+			auto = pickAutoAliases(result, kinds)
+		}
+	}
+	r.cache[tenantID] = cacheEntry{at: time.Now(), routes: result, auto: auto}
 	return result, nil
 }

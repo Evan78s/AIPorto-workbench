@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -77,9 +78,50 @@ func (h *Handler) ServeModels(w http.ResponseWriter, r *http.Request) {
 		}
 		data = append(data, obj)
 	}
+	// auto 是网关内置的虚拟别名，不对应 routing_rules 里的一行，因此 AvailableModels
+	// 查不到它；开关打开且运营没有自建同名路由时，作为额外一项列出供 SDK 发现。
+	if h.router.AutoEnabled() {
+		exists := false
+		for _, alias := range aliases {
+			if alias == routing.AutoAliasName {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			data = append(data, modelObject{ID: routing.AutoAliasName, Object: "model",
+				Created: time.Now().Unix(), OwnedBy: branding.ProviderName,
+				Kind: "other", KindLabel: "智能路由"})
+		}
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+}
+
+// resolveAutoModel 把 auto 虚拟别名改写成按请求场景选中的目标别名。
+// 关键：只改「交给 Resolve 的名字」，不改 model 本身——账单 model_alias 与客户端响应里
+// 仍应是用户实际填的 auto，真正扣费的模型由 Resolve 返回的候选倍率与 model_resolved 决定。
+// 因此整条预扣 / 结算 / 用量日志链路零改动，计费天然按切换到的模型走。
+// selected 非空时由调用方写入 X-Aiporto-Auto-Model 响应头，便于复现与排查。
+func (h *Handler) resolveAutoModel(r *http.Request, tenantID, requested string, body []byte) (resolveModel, selected string, err error) {
+	if requested != routing.AutoAliasName {
+		return requested, "", nil
+	}
+	kind := routing.DetectKind(body, r.Header.Get(routing.AutoKindHeader))
+	if !routing.SupportedAutoKind(string(kind)) {
+		return requested, "", fmt.Errorf("%w: %q (gateway currently serves text and vision only; image/video generation needs a dedicated endpoint)",
+			routing.ErrAutoUnsupportedKind, kind)
+	}
+	target, err := h.router.AutoAlias(r.Context(), tenantID, string(kind))
+	if errors.Is(err, routing.ErrAutoOff) {
+		// 开关关闭或运营自建了同名路由：按普通别名交给 Resolve 处理。
+		return requested, "", nil
+	}
+	if err != nil {
+		return requested, "", fmt.Errorf("auto route: %w, contact the operator to enable a model for this scenario", routing.ErrAutoNoTarget)
+	}
+	return target, target, nil
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -105,7 +147,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	inputTokens := util.EstimateTokens(inputText)
 
-	candidates, err := h.router.Resolve(r.Context(), identity.TenantID, model)
+	resolveModel, autoSelected, autoErr := h.resolveAutoModel(r, identity.TenantID, model, body)
+	if autoErr != nil {
+		code := http.StatusNotFound
+		if errors.Is(autoErr, routing.ErrAutoUnsupportedKind) {
+			code = http.StatusBadRequest
+		}
+		writeError(w, code, autoErr.Error())
+		return
+	}
+	if autoSelected != "" {
+		w.Header().Set(routing.AutoSelectedHeader, autoSelected)
+	}
+
+	candidates, err := h.router.Resolve(r.Context(), identity.TenantID, resolveModel)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "no route for model")
 		return
@@ -337,7 +392,20 @@ func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	inputTokens := util.EstimateTokens(inputText)
 
-	candidates, err := h.router.Resolve(r.Context(), identity.TenantID, model)
+	resolveModel, autoSelected, autoErr := h.resolveAutoModel(r, identity.TenantID, model, body)
+	if autoErr != nil {
+		code := http.StatusNotFound
+		if errors.Is(autoErr, routing.ErrAutoUnsupportedKind) {
+			code = http.StatusBadRequest
+		}
+		writeAnthropicError(w, code, anthropicErrBody(autoErr.Error()))
+		return
+	}
+	if autoSelected != "" {
+		w.Header().Set(routing.AutoSelectedHeader, autoSelected)
+	}
+
+	candidates, err := h.router.Resolve(r.Context(), identity.TenantID, resolveModel)
 	if err != nil {
 		writeAnthropicError(w, http.StatusNotFound, anthropicErrBody("no route for model: "+model))
 		return
@@ -677,7 +745,9 @@ func rewriteModel(body []byte, resolved string) []byte {
 }
 
 func copyRequestHeaders(dst, src http.Header) {
-	skip := map[string]bool{"authorization": true, "content-length": true, "transfer-encoding": true, "connection": true, "host": true}
+	// x-aiporto-* 是网关自己消费的控制头，绝不透传给上游厂商，避免污染上游请求。
+	skip := map[string]bool{"authorization": true, "content-length": true, "transfer-encoding": true,
+		"connection": true, "host": true, "x-aiporto-kind": true, "x-aiporto-auto-model": true}
 	for k, values := range src {
 		if skip[strings.ToLower(k)] {
 			continue

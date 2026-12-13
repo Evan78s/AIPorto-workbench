@@ -125,9 +125,15 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
 
 - **用户端页面**：`GET /api/user/models`（需登录会话），返回 `{models:[{alias, model, provider, priority, kind, kind_label, kind_note}], kinds:[...]}`。**`provider` 已白标映射为 `Aiporto 智港`**：模型名做了 `alias` → 真实模型映射，厂商编号同样不向客户暴露，统一返回品牌别名；真实 `upstream_providers.code` 仅在运营后台 `/api/admin/*` 可见，供排障使用。
 - **网关标准接口**：`GET /v1/models`（需客户 Key `sk-wb-`），返回 OpenAI 兼容的 `{"object":"list","data":[{"id":模型名,"owned_by":"Aiporto 智港","kind":"text","kind_label":"文本对话",...}]}`，可被 OpenAI SDK / Cursor / OpenClaw 等 **OpenAI 兼容**客户端用来拉取可选模型；附加的类型字段标准客户端会忽略。`owned_by` 与用户端 `provider` 取同一品牌常量（`internal/branding.ProviderName`）。Claude Code 不走这个接口。
-- **功能性质**：由运营在后台「模型路由」按路由配置（`routing_rules.model_kind`，见 `migrations/011_model_kind.sql`），7 类代码与中文标签 / 能力说明的唯一真源在 `internal/modelkind`，后台选项与用户端展示共用同一份清单，前端不另写映射。**只影响展示与筛选，不参与路由、鉴权或点数计费**；存量路由默认「文本对话」。`/models` 与 `/workbench` ②「可用模型」都显示类型徽标与能力说明；图片 / 视频等非对话类模型需运营先确认上游端点与网关协议兼容。
+- **功能性质**：由运营在后台「模型路由」按路由配置（`routing_rules.model_kind`，见 `migrations/011_model_kind.sql`），7 类代码与中文标签 / 能力说明的唯一真源在 `internal/modelkind`，后台选项与用户端展示共用同一份清单，前端不另写映射。**只影响展示、筛选与 auto 智能路由的场景分类，不参与鉴权与点数计费口径**；存量路由默认「文本对话」。`/models` 与 `/workbench` ②「可用模型」都显示类型徽标与能力说明；图片 / 视频等非对话类模型需运营先确认上游端点与网关协议兼容。
 
 两处使用**完全相同的过滤口径**：路由启用、厂商 active、至少一把活跃密钥、且路由为全局或该租户专属——保证用户「看得到的」一定「调得通」。对话请求里 `model` 填模型名（网关内部叫别名），网关改写成真实模型名转发；同一模型名有多个上游通道时按优先级/权重自动分配，并支持故障转移。
+
+**auto 智能路由（少花钱）**：列表里的 `auto` 是网关内置的虚拟别名，不是后台接入的一条路由。把 `model` 填成 `auto`，网关按请求内容识别场景（请求里带图片块判「图片理解」，其余判「文本对话」），自动选用该场景下**点数倍率最低**的可用模型，**点数按实际切换到的模型计费**，不必一直开着高价模型。实现落在 `internal/routing/auto.go`，只改「交给 `Resolve` 的名字」，预扣 / 结算 / 用量日志链路零改动；账单的 `model_alias` 仍是 `auto`，`model_resolved` 是真实模型名，`X-Aiporto-Auto-Model` 响应头回显选中的别名。
+
+- 目前仅支持**文本对话**与**图片理解**：网关只有 `/v1/chat/completions` 与 `/v1/messages` 两个对话端点，图片生成 / 视频生成需要独立端点与异步任务协议，暂未开放（显式指定这类场景会返回 400 明确报错，不会静默回落）。当前上架模型里也没有生图 / 生视频类。
+- 可用 `X-Aiporto-Kind` 请求头显式指定场景（`text` / `vision`），网关不透传该头给上游；场景没有对应模型时回落「文本对话」。
+- 故障转移切到更贵的模型时按实际命中模型扣点，因此 auto 是「尽量选便宜」而非「锁定最低价」。开关是 `.env` 的 `AUTO_ROUTE_ENABLED`（默认开启），运营在后台「模型路由」页可看到各场景首选模型。详见 `UI-README.md` §2.3。
 
 ### 客户端接入：与 DeepSeek 官方一致
 

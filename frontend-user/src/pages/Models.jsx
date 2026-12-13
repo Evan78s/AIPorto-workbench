@@ -90,6 +90,12 @@ export default function Models() {
         把鼠标停在标签上可看该能力的说明，也可以按类型筛选。功能性质由运营在后台「模型路由」配置，仅说明模型能做什么，
         不改变调用方式与点数计费口径；图片 / 视频等非对话类模型需上游提供对应端点，接入前请以 <Link to="/docs">接入指南</Link> 为准。
       </p>
+      <p className="muted">
+        列表里的 <code>auto</code> 是<strong>智能路由</strong>：把 <code>model</code> 填成 <code>auto</code>，
+        网关会按请求内容识别场景，自动选用该场景下点数倍率最低的可用模型，<strong>点数按实际切换到的模型计费</strong>，
+        不用一直开着高价模型。目前支持文本对话与图片理解；图片生成 / 视频生成需要专门端点，暂未开放。
+        实际选中的别名会在 <code>X-Aiporto-Auto-Model</code> 响应头里回显。
+      </p>
 
       {loading && <div className="card"><p className="muted">加载中…</p></div>}
       {error && <div className="card"><p className="error">{error}</p></div>}

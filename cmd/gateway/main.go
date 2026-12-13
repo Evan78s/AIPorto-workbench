@@ -41,9 +41,10 @@ func main() {
 	authn := auth.New(st, cfg.KeyPepper, cfg.AuthCacheTTL)
 	limiter := quota.New(st.RDB)
 	router := routing.New(st.PG, cfg.MasterKey, cfg.RouteCacheTTL,
-		cfg.PricingFallbackMultiplier, cfg.PricingBaseCostPer1M)
+		cfg.PricingFallbackMultiplier, cfg.PricingBaseCostPer1M, cfg.AutoRouteEnabled)
 	log.Printf("pricing fallback: multiplier>=%.4g, cost base %.4g yuan/million credits",
 		cfg.PricingFallbackMultiplier, cfg.PricingBaseCostPer1M)
+	log.Printf("auto route: enabled=%v (alias %q)", cfg.AutoRouteEnabled, routing.AutoAliasName)
 
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,

@@ -24,7 +24,7 @@
 | `/admin/tenants` | 租户与 key | 列表、创建租户并签发 key、签发额外 key、设置额度 |
 | `/admin/channels` | 简易设置（新增） | CC Switch 风格单页：名称/别名/Base URL/API Key/真实模型；同一别名点「切换」一键生效，支持拉取模型。已有的厂商/密钥/路由会自动显示为通道 |
 | `/admin/providers` | 厂商管理 | 新增/停用厂商、加密写入厂商 key（只显示掩码）、查看该厂商 key 列表。协议见下方「厂商地址与协议」（高级设置，保留） |
-| `/admin/routes` | 模型路由 | 新增/编辑/启停/删除路由；全局路由与租户专属路由，别名→真实模型；**并可配置模型功能性质**（文本对话 / 图片理解 / 图片生成 / 视频生成 / 语音 / 向量嵌入 / 其他），选项由 `/api/admin/model-kinds` 下发，展示到用户端「可用模型」（高级设置，保留） |
+| `/admin/routes` | 模型路由 | 新增/编辑/启停/删除路由；全局路由与租户专属路由，别名→真实模型；**并可配置模型功能性质**（文本对话 / 图片理解 / 图片生成 / 视频生成 / 语音 / 向量嵌入 / 其他），选项由 `/api/admin/model-kinds` 下发，展示到用户端「可用模型」；另有 **auto 智能路由只读状态卡片**（开关、各场景首选别名与候选数），见 §2.3（高级设置，保留） |
 | `/admin/usage` | 用量看板 | 按天/按租户/按模型聚合，含 token、点数与费用，按天有曲线 |
 | `/admin/ledger` | 账本流水 | 手动充值、流水列表 |
 | `/admin/alerts` | 异常告警 | 余额低、单日用量 3 倍突增、上游 429 激增 |
@@ -100,6 +100,7 @@
 | GET / POST | `/api/admin/routes` | 路由列表（含 `model_kind` / `model_kind_label`）/ 新增路由（可带 `model_kind`） |
 | PUT / DELETE | `/api/admin/routes/{id}` | 修改路由（厂商/模型/优先级/启停/功能性质，`model_kind` 不传则保持原值）/ 删除路由 |
 | GET | `/api/admin/model-kinds` | 模型功能性质清单（code / label / note），后台下拉与用户端筛选共用，文案唯一真源在 `internal/modelkind` |
+| GET | `/api/admin/auto-route/status` | auto 智能路由只读状态：开关、是否存在运营自建同名路由、支持的场景、各场景首选别名 / 输入倍率 / 候选数（见 §2.3） |
 | GET / POST | `/api/admin/channels` | 通道列表（含 Key 掩码）/ 新增通道（自动建厂商、加密 Key、建路由） |
 | PUT / DELETE | `/api/admin/channels/{id}` | 修改通道（Key 留空则保留原 Key）/ 删除通道（停用路由、归档 Key 与厂商） |
 | POST | `/api/admin/channels/{id}/activate` | 一键切换：同一别名下只启用该通道 |
@@ -109,7 +110,7 @@
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| GET | `/v1/models` | 列出当前 Key 可调用的全部模型名（OpenAI 标准格式，供 OpenAI SDK / Cursor / OpenClaw 等兼容客户端自动发现；Claude Code 不走此接口）。每条附加 `kind` / `kind_label` 说明功能性质，标准客户端会忽略；类型查询失败时静默省略这两个字段，不影响主列表 |
+| GET | `/v1/models` | 列出当前 Key 可调用的全部模型名（OpenAI 标准格式，供 OpenAI SDK / Cursor / OpenClaw 等兼容客户端自动发现；Claude Code 不走此接口）。每条附加 `kind` / `kind_label` 说明功能性质，标准客户端会忽略；类型查询失败时静默省略这两个字段，不影响主列表；开关打开时额外列出内置虚拟别名 `auto`（智能路由，见 §2.3） |
 | POST | `/v1/chat/completions` | 对话补全，`model` 填上面的模型名（网关内部叫别名），支持 `stream: true` |
 | POST | `/v1/messages` | Anthropic Messages 端点，供 Claude Code / CC Switch 直连；按通道协议决定纯透传或双向转换，支持 SSE 流式与工具调用 |
 | POST | `/v1/messages/count_tokens` | Anthropic token 计数（本地估算，不发上游），避免 Claude Code 长上下文时报错 |
@@ -149,7 +150,7 @@
 | GET | `/api/user/limits` | 用户中心额度面板：月/日点数、RPM、并发**四个维度全部账户级**限额与实时用量、Key 状态、重置时间、429 诊断；直接读 `gw:cr:*`（月/日）、`gw:rpm2:*`、`gw:conc2:*` 硬闸计数器，Redis 不可用时降级到 `usage_logs` 并标 `source=ledger`。另返回 `effective_multiplier`（实际扣点倍率）/ `fallback_multiplier` / `prehold_min` / `prehold_typical` / `blocked_keys`，用于诊断「进度条未满但剩余不足一次预扣」的 `429 daily_credits`。**限额取 `plans`（唯一真源），与 `auth.go` 鉴权同源**；所有查询由登录会话推导租户 |
 | GET | `/api/user/usage?days=` | 用户中心用量与账单：本计费周期总览（含点数）、按天、按模型、充值记录；从登录会话推导租户。**`overview.month_credits` 与 `/api/user/limits` 的 `monthly.used` 完全同源**（共用 `currentCycleCredits`：同一 `quota.CreditPeriod` 周期 + 同一 Redis 硬闸计数器），因此「额度与用量」与「账单总览」百分比一致，不再出现「额度没用完、账单 100%」。周期边界由 Go 传入（`$2/$3/$4`），不再用 DB 的 `date_trunc('month', now())`；`credits` 不与 `model_pricing` JOIN，避免同名价格行放大点数。另返回 `billing_period_start` / `monthly_reset_at` / `credits_source` / `ledger_month_credits`（账单口径，仅诊断）。费用与 token 仍是已入账账单口径，与实时点数可能略有差异 |
 | GET | `/api/user/usage.csv?days=` | 用户中心按天用量 CSV 导出（含 `credits` 列） |
-| GET | `/api/user/models` | 可调用的全部模型（别名/真实模型/厂商/优先级 + `kind` / `kind_label` / `kind_note` 功能性质），与网关 `/v1/models` 同口径；另返回顶层 `kinds` 清单供筛选与图例；**`provider` 白标映射为 `Aiporto 智港`**，不下发上游厂商编号（运营后台 `/api/admin/*` 仍见真实 `upstream_providers.code`） |
+| GET | `/api/user/models` | 可调用的全部模型（别名/真实模型/厂商/优先级 + `kind` / `kind_label` / `kind_note` 功能性质），与网关 `/v1/models` 同口径；另返回顶层 `kinds` 清单供筛选与图例；开关打开时额外注入内置虚拟别名 `auto`（标签「智能路由」，见 §2.3）；**`provider` 白标映射为 `Aiporto 智港`**，不下发上游厂商编号（运营后台 `/api/admin/*` 仍见真实 `upstream_providers.code`） |
 | GET | `/api/user/upgrade/quotes` | 所有可售套餐的实付报价：高于当前档 `order_kind=upgrade` + 补差价明细，低于当前档 `order_kind=downgrade` + `downgrade.effective_at` / `note`（0 元、下周期生效），同档 / 币种不一致标 `unavailable`；首次购买全额月费。另返回 `billing_period_start` / `monthly_reset_at` / `period_anchored`，以及 `price_source`（`plan` / `order` / `missing`）：**当前套餐月费 <= 0（存量遗留套餐）时，用最近一笔 paid 订单实收金额还原旧套餐月费**并返回 `price_note`；取不到则返回 `warning`，避免「抵扣 ¥0、实付=新套餐全价」被误认为补差价没计算。前端 `/plans` 报价接口失败会显式报错并可重试，不再静默按原价展示 |
 | POST | `/api/user/orders` | 下单（服务端判定 `purchase` / `upgrade` / `downgrade`，金额由服务端算出，不接受前端传入；降级 0 元、不走支付渠道，落单即 `paid` 并写 `subscriptions.pending_plan_id` / `pending_effective_at`；升级把计价快照固化进 `orders.upgrade_meta`） |
 | GET | `/api/user/orders` | 我的订单（含 `order_kind`：purchase / upgrade / downgrade；纯购买记录） |
@@ -218,7 +219,24 @@ m_out = k × 官方按量输出单价
 | 下发 | `/api/user/models`、`GET /v1/models` | 每行带 `kind` / `kind_label` / `kind_note`；`/v1/models` 另由 `routing.ModelKinds` 轻量查库（与 `AvailableModels` 完全相同的过滤条件，不改动计费热路径 `routesSQL` 的列数与 Scan 顺序），查询失败时省略这两个字段、不阻断主列表 |
 | 展示 | 用户端 `/models`、`/workbench` ②「可用模型」 | 卡片显示彩色类型徽标 + 能力说明，`/models` 支持按类型筛选、`/workbench` 下拉括号里带类型；同一别名挂多条路由时类型合并去重，不漏标 |
 
-功能性质**只影响展示与筛选**，不参与路由选择、鉴权或点数计费；它描述的是能力而非厂商，不属于白标口径，用户端厂商仍统一 `Aiporto 智港`。图片 / 视频 / 语音等非对话类模型需上游提供对应端点，**接入前必须由运营确认网关协议兼容**，避免用户端标注了能力却调不通。迁移必须先于代码部署（列不存在会让 `/api/user/models` 报 500），`update.sh` 的顺序天然满足。
+功能性质**只影响展示、筛选与 auto 智能路由的场景分类**，不参与鉴权与点数计费口径；它描述的是能力而非厂商，不属于白标口径，用户端厂商仍统一 `Aiporto 智港`。图片 / 视频 / 语音等非对话类模型需上游提供对应端点，**接入前必须由运营确认网关协议兼容**，避免用户端标注了能力却调不通。迁移必须先于代码部署（列不存在会让 `/api/user/models` 报 500），`update.sh` 的顺序天然满足。
+
+### 2.3 auto 智能路由（按场景自动选最便宜模型）
+
+`auto` 是**网关内置的虚拟别名**，不是 `routing_rules` 里的一行：一行路由的语义是「别名 → 单个厂商 + 真实模型」，没有「按场景挑模型」的表达能力。实现放在调用 `Resolve` **之前**，见 `internal/routing/auto.go` 与 `internal/proxy/proxy.go` 的 `resolveAutoModel`。
+
+| 环节 | 行为 |
+| --- | --- |
+| 场景识别 | `DetectKind` 解析 `messages[].content`：只有明确出现 `image_url` / `input_image` / `image` 块才判 `vision`，其余一律 `text`；同一份解析覆盖 OpenAI 与 Anthropic 两个端点。可用 `X-Aiporto-Kind` 请求头显式指定（该头列入 `copyRequestHeaders` 跳过名单，不透传上游） |
+| 目标挑选 | `AutoAlias` 复用 `routesFor` 缓存 + `ModelKinds`，由纯函数 `pickAutoAliases` 按「有效倍率升序、别名升序」挑该场景下最便宜的可用别名；排序键优先 `input_multiplier`、回退旧 `credit_multiplier`。**不新增表、不改 `routesSQL` 计费热路径**，也不给每次 auto 请求加数据库查询（结果随路由缓存同 TTL 刷新） |
+| 计费 | **零改动**：只改「交给 `Resolve` 的名字」，不改 `model` 本身。候选自带按真实模型名 join 的倍率，预扣用 `candidates[0]`、结算用实际命中的 `used`，`SettleCredits` 已支持两者倍率不同，因此点数天然按实际切换到的模型计算 |
+| 账单与回显 | 用量日志 `model_alias` 仍是用户填的 `auto`，`model_resolved` 是真实模型名；`X-Aiporto-Auto-Model` 响应头回显选中的别名，便于复现排查 |
+| 列表注入 | `GET /v1/models` 与 `/api/user/models` 额外列出 `auto`（`kind=other`、标签「智能路由」），`/models` 卡片说明按场景自动选最便宜模型；运营自建了同名真实路由时以运营配置为准（`ErrAutoOff`），不注入也不接管 |
+| 开关 | `.env` 的 `AUTO_ROUTE_ENABLED`（默认 `true`），改后重启网关；后台 `/admin/routes` 的「auto 智能路由」只读卡片与 `GET /api/admin/auto-route/status` 展示开关、各场景首选别名与候选数 |
+
+**端点边界（重要）**：网关只有 `/v1/chat/completions` 与 `/v1/messages`，上游路径原样透传、token 从响应 `usage` 里取。图片生成 / 视频生成是另一套端点、请求体与异步任务协议，`routing.SupportedAutoKind` 只放行 `text` / `vision`；显式指定 `image` / `video` 等场景返回 400 明确报错，**绝不静默回落文本模型让用户误以为在生图**。当前 63 行价格表里也没有任何 image / video 类模型（唯一的 `qwen3-vl-plus` 属图片理解）。要说这两类「自动切换」，需先补端点适配并上架对应模型。
+
+两个需要向用户说明的边界：场景没有对应模型时回落 `text`；故障转移切到更贵的模型时，结算按实际命中模型扣点，因此 auto 是「尽量选便宜」而非「锁定最低价」。计费周期、四维度额度与白标口径都不受 auto 影响。
 
 ## 3. 两条硬约束怎么保证
 

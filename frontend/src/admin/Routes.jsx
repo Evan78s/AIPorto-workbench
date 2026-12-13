@@ -46,6 +46,8 @@ export default function Routes() {
   // 功能性质选项来自后端 internal/modelkind，前后端共用一份文案；
   // 清单接口失败时留「默认」占位，仍可提交（后端按 text 兜底）。
   const kinds = useFetch(() => adminAPI.get('/admin/model-kinds'), [])
+  // auto 智能路由的只读状态：网关内置虚拟别名，不需要在这里新增路由行。
+  const autoStatus = useFetch(() => adminAPI.get('/admin/auto-route/status'), [])
   const [form, setForm] = useState(emptyRoute)
   const [editing, setEditing] = useState(null)
   const [msg, setMsg] = useState('')
@@ -155,6 +157,54 @@ export default function Routes() {
             {routes.data && routes.data.length === 0 && <tr><td colSpan="8" className="empty">暂无路由，先在下方添加</td></tr>}
           </tbody>
         </table>
+      </div>
+
+      <div className="card">
+        <h2>auto 智能路由</h2>
+        <p className="muted">
+          网关内置虚拟别名 <code>auto</code>：按请求内容识别场景，自动选用该场景下<strong>点数倍率最低</strong>的可用模型，
+          点数按<strong>实际切换到的模型</strong>计费，用户不必一直开着高价模型。
+          场景由本页配置的「功能性质」（<code>model_kind</code>）决定，无需另建路由或映射表。
+        </p>
+        {autoStatus.error && <p className="error">状态读取失败：{autoStatus.error}</p>}
+        {autoStatus.data && (
+          <>
+            <p className="muted">
+              当前状态：<strong>{autoStatus.data.enabled ? '已启用' : '未启用'}</strong>
+              （.env 的 <code>AUTO_ROUTE_ENABLED</code>，默认开启，改后需重启网关）。
+              目前仅支持 <strong>文本对话</strong> 与 <strong>图片理解</strong>：网关只有
+              <code>/v1/chat/completions</code> 与 <code>/v1/messages</code> 两个对话端点，
+              图片生成 / 视频生成需要独立端点与异步任务协议，暂未开放。
+            </p>
+            {autoStatus.data.explicit_route_exists && (
+              <p className="error">已存在名为 auto 的真实路由，智能路由不接管，以该路由配置为准。</p>
+            )}
+            <div className="table-wrap">
+              <table>
+                <thead><tr><th>场景</th><th>自动选用别名</th><th>输入倍率（约）</th><th>候选模型数</th></tr></thead>
+                <tbody>
+                  {(autoStatus.data.targets || []).map((t) => (
+                    <tr key={t.kind}>
+                      <td>{t.kind_label}</td>
+                      <td><code>{t.alias || '—'}</code></td>
+                      <td>{t.multiplier}</td>
+                      <td>{t.candidates}</td>
+                    </tr>
+                  ))}
+                  {(!autoStatus.data.targets || autoStatus.data.targets.length === 0) && (
+                    <tr><td colSpan="4" className="empty">暂无可用路由，auto 请求会返回 404</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <p className="muted">
+              客户端可用 <code>X-Aiporto-Kind</code> 请求头显式指定场景（<code>text</code> / <code>vision</code>），
+              网关回显 <code>X-Aiporto-Auto-Model</code> 响应头说明实际选中的别名；这两个头不会透传给上游。
+              场景没有对应模型时回落「文本对话」；故障转移切到更贵的模型时，结算会按实际命中模型扣点。
+              想让某个模型不参与自动选择，停用它的路由即可。
+            </p>
+          </>
+        )}
       </div>
 
       {editing && (
