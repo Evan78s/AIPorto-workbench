@@ -211,6 +211,7 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 		InputModalityLabels []string `json:"input_modality_labels"`
 		Capability          string   `json:"capability"`
 		CapabilityLabel     string   `json:"capability_label"`
+		CapabilityNote      string   `json:"capability_note,omitempty"`
 		Endpoint            string   `json:"endpoint,omitempty"`
 		CreditsPerCall      int64    `json:"credits_per_call,omitempty"`
 	}
@@ -232,11 +233,12 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 		for _, code := range m.InputModalities {
 			m.InputModalityLabels = append(m.InputModalityLabels, modality.Lookup(code).Label)
 		}
-		// 能力类型决定该调哪个端点：chat 走 /v1/chat/completions，生图 / 生视频各走
-		// 自己的端点。文案与端点路径的唯一真源是 internal/capability，前端不写死。
+		// 能力类型决定网关内部切到哪个上游端点；客户端 URL 始终不用改。
+		// 文案（含「只换 model 即可」的提示）与端点路径的唯一真源是 internal/capability。
 		capCode := capability.Normalize(m.Capability)
 		m.Capability = string(capCode)
 		m.CapabilityLabel = capability.Lookup(string(capCode)).Label
+		m.CapabilityNote = capability.Lookup(string(capCode)).ClientNote
 		m.Endpoint = capability.ExternalPath(capCode, capability.OpCreate)
 		if capability.IsChat(capCode) {
 			m.CreditsPerCall = 0

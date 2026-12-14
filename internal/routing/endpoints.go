@@ -3,6 +3,7 @@ package routing
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"aiporto/internal/capability"
 	"aiporto/internal/modelkind"
@@ -41,6 +42,59 @@ const capabilityRoutesSQL = `
 	  AND (rr.tenant_id IS NULL OR rr.tenant_id = $1)
 	  AND (k.tenant_id IS NULL OR k.tenant_id = rr.tenant_id)
 	ORDER BY (rr.tenant_id IS NULL) ASC, rr.priority ASC, rr.model_alias ASC, k.priority ASC`
+
+// capabilityIndexSQL 一次性列出该租户可见的全部启用路由的「别名 → 能力」索引。
+// 与 capabilityModelsSQL 的差别：这里包含 chat 行，用途是让统一分派器能在缓存内
+// 判断任何模型名对应的能力，而不是只给 /v1/models 做展示。
+// 过滤口径与 AvailableModels 一致（启用 / 厂商 active / 至少一把活跃密钥 / 租户作用域），
+// 保证「能查到能力的别名」一定「调得通」。只读，不碰 model_pricing 与 usage_logs。
+const capabilityIndexSQL = `
+	SELECT DISTINCT ON (rr.model_alias) rr.model_alias, COALESCE(rr.capability, 'chat')
+	FROM routing_rules rr
+	JOIN upstream_providers p ON p.id = rr.provider_id AND p.status = 'active'
+	WHERE rr.enabled = true
+	  AND (rr.tenant_id IS NULL OR rr.tenant_id = $1)
+	  AND EXISTS (SELECT 1 FROM upstream_keys k
+	              WHERE k.provider_id = p.id AND k.status = 'active')
+	ORDER BY rr.model_alias, (rr.tenant_id IS NULL) ASC, rr.priority ASC`
+
+// loadCapabilityIndex 由 routesFor 在锁内调用，失败时返回空索引（分派器一律按 chat 兜底），
+// 绝不让附带信息拖垮正常路由与计费。
+func (r *Router) loadCapabilityIndex(ctx context.Context, tenantID string) map[string]capability.Code {
+	out := map[string]capability.Code{}
+	if r.pg == nil {
+		return out
+	}
+	rows, err := r.pg.Query(ctx, capabilityIndexSQL, tenantID)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var alias, code string
+		if err := rows.Scan(&alias, &code); err != nil {
+			return out
+		}
+		out[alias] = capability.Normalize(code)
+	}
+	return out
+}
+
+// CapabilityOf 返回某别名对应的能力类型，供统一分派器按模型名切换上游 URL。
+// 走 routesFor 的 TTL 缓存：缓存命中时零新增 SQL；未知别名 / 查询失败一律按 chat 兜底，
+// 存量对话链路行为完全不变。读缓存与 routesFor 的写入用同一把锁互斥。
+func (r *Router) CapabilityOf(ctx context.Context, tenantID, alias string) capability.Code {
+	if _, err := r.routesFor(ctx, tenantID); err != nil {
+		return capability.Chat
+	}
+	r.mu.Lock()
+	e := r.cache[tenantID]
+	r.mu.Unlock()
+	if c, ok := e.capabilities[strings.TrimSpace(alias)]; ok {
+		return c
+	}
+	return capability.Chat
+}
 
 // CapabilityModel 是 /v1/models 与用户端「可用模型」用来说明「这个模型该调哪个端点」的一行。
 type CapabilityModel struct {

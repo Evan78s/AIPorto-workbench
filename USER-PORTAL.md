@@ -123,20 +123,20 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
 
 运营方在后台「简易设置 / 厂商管理 + 模型路由」里接入的厂商与模型，会自动出现在用户端 `/models` 和网关 `GET /v1/models` 里，用户无需运营方逐个告知别名。**用户端只看到模型别名与统一品牌厂商名，不显示上游真实厂商编号。**品牌名统一维护在两处：`internal/branding.ProviderName`（Go 侧接口）与 `frontend-user/src/branding.js`（前端展示兜底），改品牌名只需改这两处。
 
-- **用户端页面**：`GET /api/user/models`（需登录会话），返回 `{models:[{alias, model, provider, priority, kind, kind_label, kind_note, input_modalities, input_modality_labels, capability, capability_label, endpoint, credits_per_call}], kinds:[...], modalities:[...]}`。**`provider` 已白标映射为 `Aiporto 智港`**：模型名做了 `alias` → 真实模型映射，厂商编号同样不向客户暴露，统一返回品牌别名；真实 `upstream_providers.code` 仅在运营后台 `/api/admin/*` 可见，供排障使用。
+- **用户端页面**：`GET /api/user/models`（需登录会话），返回 `{models:[{alias, model, provider, priority, kind, kind_label, kind_note, input_modalities, input_modality_labels, capability, capability_label, capability_note, endpoint, credits_per_call}], kinds:[...], modalities:[...]}`。**`provider` 已白标映射为 `Aiporto 智港`**：模型名做了 `alias` → 真实模型映射，厂商编号同样不向客户暴露，统一返回品牌别名；真实 `upstream_providers.code` 仅在运营后台 `/api/admin/*` 可见，供排障使用。
 - **网关标准接口**：`GET /v1/models`（需客户 Key `sk-wb-`），返回 OpenAI 兼容的 `{"object":"list","data":[{"id":模型名,"owned_by":"Aiporto 智港","kind":"text","kind_label":"文本对话",...}]}`，可被 OpenAI SDK / Cursor / OpenClaw 等 **OpenAI 兼容**客户端用来拉取可选模型；附加的类型字段标准客户端会忽略。`owned_by` 与用户端 `provider` 取同一品牌常量（`internal/branding.ProviderName`）。Claude Code 不走这个接口。
 - **功能性质**：由运营在后台「模型路由」按路由配置（`routing_rules.model_kind`，见 `migrations/011_model_kind.sql`），7 类代码与中文标签 / 能力说明的唯一真源在 `internal/modelkind`，后台选项与用户端展示共用同一份清单，前端不另写映射。**只影响展示、筛选与 auto 智能路由的目标选择，不参与鉴权与点数计费口径**；存量路由默认「文本对话」。`/models` 与 `/workbench` ②「可用模型」都显示类型徽标与能力说明；图片 / 视频等非对话类模型需运营先确认上游端点与网关协议兼容。
 
 - **支持的输入模态**：由运营在后台「模型路由」逐模型多选（`routing_rules.input_modalities`，见 `migrations/012_input_modalities.sql`），4 类代码（文本 / 图片 / 音频 / 视频）与中文标签的唯一真源在 `internal/modality`。与「功能性质」正交：前者描述「吃得下哪些输入」，后者描述「主要干什么」；**两者都不参与鉴权与点数计费口径**，但输入模态决定 auto 智能路由能否选中该模型。存量路由默认「仅文本」，`/models` 与 `/workbench` ②「可用模型」都显示输入模态徽标。
 
-- **能力类型与调用端点**：运营在「模型路由」按路由配置（`routing_rules.capability`，见 `migrations/014_capability_endpoints.sql`），唯一真源 `internal/capability`。列表每行带 `capability` / `capability_label` / `endpoint`，说明该别名该调哪个端点；非 chat 能力另带 `credits_per_call`。`chat` 走 `/v1/chat/completions` 按 token 倍率计费，`image_generation` 走 `/v1/images/generations`、`video_generation` 走 `/v1/contents/generations/tasks`（异步任务）按**次**扣固定点数，与 token 倍率无关。`/models` 的模型卡片会显示「调用端点」与按次点数，前端不写死文案。生图 / 生视频路由不进 auto 候选池、不被定时拨测，见 `UI-README.md` §2.4。
+- **能力类型与调用端点**：运营在「模型路由」按路由配置（`routing_rules.capability`，见 `migrations/014_capability_endpoints.sql`），唯一真源 `internal/capability`。列表每行带 `capability` / `capability_label` / `capability_note` / `endpoint`，说明网关内部切到哪个上游端点、以及客户端不用改 URL；非 chat 能力另带 `credits_per_call`。`chat` 走 `/v1/chat/completions` 按 token 倍率计费，`image_generation` 走 `/v1/images/generations`、`video_generation` 走 `/v1/contents/generations/tasks`（异步任务）按**次**扣固定点数，与 token 倍率无关。`/models` 的模型卡片会显示「网关端点」「客户端配置」与按次点数，前端不写死文案。生图 / 生视频路由不进 auto 候选池、不被定时拨测，见 `UI-README.md` §2.4、§2.4.1。
 
 两处使用**完全相同的过滤口径**：路由启用、厂商 active、至少一把活跃密钥、且路由为全局或该租户专属——保证用户「看得到的」一定「调得通」。对话请求里 `model` 填模型名（网关内部叫别名），网关改写成真实模型名转发；同一模型名有多个上游通道时按优先级/权重自动分配，并支持故障转移。
 
 **auto 智能路由（智能调度）**：列表里的 `auto` 是网关内置的虚拟别名，不是后台接入的一条路由。把 `model` 填成 `auto`，网关提取本次请求**所需的输入模态**（从 `messages[].content` 的块识别文本 / 图片 / 音频 / 视频），在**支持输入**能覆盖该集合的模型里，按**运营在后台选定的智能调度策略**打分选出最优的一个，**点数按实际切换到的模型计费**。可选 A「智能调度模型，基于「效果 + 速度」双维度智能匹配算力与模型组合」或 B「智能调度模型，基于「效果 + 费用」双维度智能匹配算力与模型组合」（默认 B）；效果与速度由网关**定时拨测实际通道**实测，不按模型名推断，运营无需逐条填分。实现落在 `internal/routing/auto.go` 与 `internal/routing/probe.go`，只改「交给 `Resolve` 的名字」，预扣 / 结算 / 用量日志链路零改动；账单的 `model_alias` 仍是 `auto`，`model_resolved` 是真实模型名，`X-Aiporto-Auto-Model` 响应头回显选中的别名。`kind_note` 会随当前策略给出对应说明，前端不写死文案。
 
 - 这是**集合覆盖匹配**，不是按「类型」分组：这样才能区分「文本+图片」与「文本+图片+音频+视频」两档能力，也不会把带图请求送到只支持文本的便宜模型上。没有模型能覆盖所需模态时明确报错，不会静默降级。
-- 对话端点只有 `/v1/chat/completions` 与 `/v1/messages`，目前只支持**文本**与**图片**输入：音频 / 视频输入需要上游端点与协议兼容，暂未开放（请求真的需要这类模态会返回 400 明确报错，不会静默回落）。生图 / 生视频是另一套独立端点（见上一条与 `UI-README.md` §2.4），不参与 auto，二者不要混淆。
+- 对话端点只有 `/v1/chat/completions` 与 `/v1/messages`，目前只支持**文本**与**图片**输入：音频 / 视频输入需要上游端点与协议兼容，暂未开放（请求真的需要这类模态会返回 400 明确报错，不会静默回落）。生图 / 生视频在网关内部仍是另一套上游端点与按次计费（见上一条与 `UI-README.md` §2.4、§2.4.1），由模型名自动分派，不参与 auto，二者不要混淆。
 - **后来新增模型会自动算入队列**：候选池完全数据驱动，运营在后台勾好新模型的「支持的输入模态」并在「套餐与价格」配好倍率，最迟一个路由缓存周期（`ROUTE_CACHE_TTL` 默认 5s）就会自动进入候选池、参与覆盖匹配，无需改代码或另建映射表；后台「模型路由」的 auto 状态卡片会把还没适配端点的模态标成「已入队 · 待端点适配」。补齐端点与协议后自动变为「已就绪」，届时把 `model` 填 `auto` 即可按新模型的实际倍率计费。
 - 可用 `X-Aiporto-Kind` 请求头显式指定所需模态（如 `text,image`，兼容旧值 `vision`），网关不透传该头给上游。
 - 故障转移切到更贵的模型时按实际命中模型扣点，因此 auto 是「尽量按策略选优」而非锁定某个模型。开关是 `.env` 的 `AUTO_ROUTE_ENABLED`（默认开启）；策略与定时拨测在后台「模型路由」页配置，保存后随路由缓存（默认 5s）生效，无需重启。该页候选池按当前策略排序并展示效果 / 速度 / 省钱 / 总分与拨测样本数。拨测请求不写用量日志、不扣客户点数、不进账本。详见 `UI-README.md` §2.3。
@@ -151,9 +151,13 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
 | API Key | `sk-wb-...` | `sk-...` |
 | Model | 运营方配置的模型名，建议直接用 `deepseek-chat` 等厂商官方名 | `deepseek-chat` / `deepseek-reasoner` |
 
-系统允许**别名与厂商真实模型名完全相同**，运营方在「简易设置 / 模型路由」里把别名直接设成厂商官方模型名即可（后台有「别名同真实模型」一键同步），客户端代码就与 DeepSeek 官方教程一致，只换地址与 Key。任何支持自定义 OpenAI 端点的 Agent 软件（Cursor、Cline、OpenClaw、Continue、Cherry Studio 等）都按这三项配置；`GET /v1/models` 可用于自动拉取模型名，其 `endpoint` / `capability` 字段说明每个别名该调哪个端点。完整 curl / Python / Node.js 示例见用户端 `/docs`。
+系统允许**别名与厂商真实模型名完全相同**，运营方在「简易设置 / 模型路由」里把别名直接设成厂商官方模型名即可（后台有「别名同真实模型」一键同步），客户端代码就与 DeepSeek 官方教程一致，只换地址与 Key。任何支持自定义 OpenAI 端点的 Agent 软件（Cursor、Cline、OpenClaw、Continue、Cherry Studio 等）都按这三项配置；`GET /v1/models` 可用于自动拉取模型名，其 `endpoint` / `capability` / `capability_note` 字段说明网关内部切到哪个上游端点、以及客户端无需改 URL。完整 curl / Python / Node.js 示例见用户端 `/docs`。
 
-**生图 / 生视频不复用对话端点**：查看 `/models` 里该别名的「调用端点」，生图用 `POST /v1/images/generations`，生视频用 `POST /v1/contents/generations/tasks` 创建任务、再轮询 `GET /v1/contents/generations/tasks/{id}`（可用 `DELETE` 取消）。请求体 `model` 仍填别名；创建成功按运营配置的**固定点数**扣一次，查询 / 列表 / 取消不扣点。响应头 `X-Aiporto-Capability-Model` 回显实际选中的别名，后续轮询用 `X-Aiporto-Model` 请求头或 `?model=` 带上它即可锁定同一条通道。官方这类能力按积分抵扣系数（像素档 / 分辨率 / 时长）计费、没有 token 概念，因此与「套餐与价格」的 token 倍率互不影响；详见 `UI-README.md` §2.4。
+**切到生图 / 生视频模型不用改地址**：Base URL 和 `POST /v1/chat/completions` 都保持上表那三项配置不变，只把 `model` 换成 `/models` 里标注「图片生成 / 视频生成」的别名。网关按模型名查出能力类型，在 token 预扣之前自动切到对应上游 URL（生图 `/images/generations`、生视频 `/contents/generations/tasks`），请求体里的 `messages` 会被补成 `prompt` / `content[]`（含图生图、图生视频的图片块），成功响应再包成对话格式：图片给 markdown 可直接渲染，视频任务给状态与任务 ID，原始响应完整放在 `aiporto_capability` 字段里。Claude Code 走 `/v1/messages` 时同理，响应包成 Anthropic `message` 形状。见 `UI-README.md` §2.4.1。
+
+**视频任务轮询也在原地址上**：带 `X-Aiporto-Task-Id`（或 `?task_id=`）即查询任务，加 `X-Aiporto-Task-Action: delete` 取消，`action=list` 列任务；查询 / 列表 / 取消都不扣点。响应头 `X-Aiporto-Capability-Model` 回显实际选中的别名，用 `X-Aiporto-Model` 请求头或 `?model=` 带上它即可锁定同一条通道；`X-Aiporto-Capability` 回显切到的能力类型。
+
+**也支持原生端点**（可选，不是必须改地址）：生图 `POST /v1/images/generations`，生视频 `POST /v1/contents/generations/tasks` 创建、轮询 `GET /v1/contents/generations/tasks/{id}`、`DELETE` 取消。`size` / `duration` / `resolution` 等原生参数可直接透传。创建成功按运营配置的**固定点数**扣一次，查询 / 列表 / 取消不扣点。官方这类能力按积分抵扣系数（像素档 / 分辨率 / 时长）计费、没有 token 概念，因此与「套餐与价格」的 token 倍率互不影响；详见 `UI-README.md` §2.4。
 
 ### Claude Code 直连网关（Anthropic 原生）
 

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"aiporto/internal/capability"
 	"aiporto/internal/config"
 	"aiporto/internal/modality"
 	"aiporto/internal/modelkind"
@@ -78,6 +79,9 @@ type cacheEntry struct {
 	// auto 是按倍率排好的候选池（别名 + 成本 + 支持的输入模态），由 pickAutoCandidates 算出。
 	// 与 routes 同一份缓存一起刷新，auto 请求不会额外产生数据库查询。
 	auto []AutoCandidate
+	// capabilities 是「别名 → 能力类型」的索引，包含全部启用路由（不限 chat）。
+	// 统一分派器据此在缓存内判断「这个模型该切到哪个上游 URL」，命中时不产生额外 SQL。
+	capabilities map[string]capability.Code
 }
 
 type Router struct {
@@ -333,6 +337,11 @@ func (r *Router) routesFor(ctx context.Context, tenantID string) (map[string][]r
 	if e, ok := r.cache[tenantID]; ok && time.Since(e.at) < r.ttl {
 		return e.routes, nil
 	}
+	// 无连接池时（单测 / 降级）不 panic，交给调用方兜底；
+	// CapabilityOf 会因此收敛为 chat，存量对话行为不变。
+	if r.pg == nil {
+		return nil, ErrNoRoute
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -414,6 +423,9 @@ func (r *Router) routesFor(ctx context.Context, tenantID string) (map[string][]r
 		strategy, _, _ := LoadAutoConfig(ctx, r.pg)
 		auto = pickAutoCandidates(result, mods, probes, strategy)
 	}
-	r.cache[tenantID] = cacheEntry{at: time.Now(), routes: result, auto: auto}
+	// 能力索引与路由共用同一 TTL：新增 / 停用模型、改能力类型后，最多 ROUTE_CACHE_TTL
+	// 就会反映到分派器上，无需重启，也不给单次请求加查询。
+	caps := r.loadCapabilityIndex(ctx, tenantID)
+	r.cache[tenantID] = cacheEntry{at: time.Now(), routes: result, auto: auto, capabilities: caps}
 	return result, nil
 }

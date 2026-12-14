@@ -77,6 +77,7 @@ func (h *Handler) ServeModels(w http.ResponseWriter, r *http.Request) {
 		InputModalityLabels []string `json:"input_modality_labels,omitempty"`
 		Capability          string   `json:"capability,omitempty"`
 		CapabilityLabel     string   `json:"capability_label,omitempty"`
+		CapabilityNote      string   `json:"capability_note,omitempty"`
 		Endpoint            string   `json:"endpoint,omitempty"`
 		CreditsPerCall      int64    `json:"credits_per_call,omitempty"`
 	}
@@ -124,7 +125,8 @@ func (h *Handler) ServeModels(w http.ResponseWriter, r *http.Request) {
 		obj := modelObject{ID: cm.Alias, Object: "model", Created: time.Now().Unix(),
 			OwnedBy: branding.ProviderName, Kind: cm.Kind, KindLabel: modelkind.Lookup(cm.Kind).Label,
 			Capability: cm.Capability, CapabilityLabel: capability.Lookup(cm.Capability).Label,
-			Endpoint: cm.Endpoint, CreditsPerCall: cm.CreditsPerCall}
+			CapabilityNote: capability.Lookup(cm.Capability).ClientNote,
+			Endpoint:       cm.Endpoint, CreditsPerCall: cm.CreditsPerCall}
 		if caps, ok := mods[cm.Alias]; ok {
 			obj.InputModalities = modality.NormalizeSet(caps)
 			for _, m := range obj.InputModalities {
@@ -181,6 +183,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "cannot read body")
+		return
+	}
+
+	// 模型名即路由：只换了 model、没换 Base URL 的生图 / 生视频请求在这里改投到
+	// 对应能力端点与上游 URL，客户端 URL 不变；对话模型继续走下面的 chat 链路。
+	if h.dispatchCapability(w, r, identity, body, capability.StyleOpenAI) {
 		return
 	}
 
@@ -429,6 +437,12 @@ func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
 		writeAnthropicError(w, http.StatusBadRequest, anthropicErrBody("cannot read body"))
 		return
 	}
+	// Anthropic 入口同样按模型名分派：Claude Code 等只换 model 也能直连生图 / 生视频，
+	// 响应会包装成 Anthropic message 形状，客户端 URL 与协议都不用改。
+	if h.dispatchCapability(w, r, identity, body, capability.StyleAnthropic) {
+		return
+	}
+
 	model, stream, inputText, err := parseAnthropicRequest(body)
 	if err != nil || model == "" {
 		writeAnthropicError(w, http.StatusBadRequest, anthropicErrBody("invalid body or missing model"))
@@ -791,7 +805,8 @@ func rewriteModel(body []byte, resolved string) []byte {
 func copyRequestHeaders(dst, src http.Header) {
 	// x-aiporto-* 是网关自己消费的控制头，绝不透传给上游厂商，避免污染上游请求。
 	skip := map[string]bool{"authorization": true, "content-length": true, "transfer-encoding": true,
-		"connection": true, "host": true, capabilityModelHeaderLower: true,
+		"connection": true, "host": true, "x-api-key": true,
+		"x-aiporto-model": true, "x-aiporto-task-id": true, "x-aiporto-task-action": true,
 		"x-aiporto-kind": true, "x-aiporto-auto-model": true}
 	for k, values := range src {
 		if skip[strings.ToLower(k)] {

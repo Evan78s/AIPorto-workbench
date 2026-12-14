@@ -29,6 +29,7 @@ function groupByAlias(rows) {
         code: cap,
         label: row.capability_label || '对话与文本生成',
         endpoint: row.endpoint || '/v1/chat/completions',
+        client_note: row.capability_note || '',
         credits: row.credits_per_call || 0,
       })
     }
@@ -168,8 +169,11 @@ export default function Models() {
                     <div><span>真实模型</span>{g.models.join(' / ')}</div>
                     <div><span>厂商</span>{DISPLAY_PROVIDER}</div>
                     {g.capabilities.map((c) => (
-                      <div key={c.code}><span>调用端点</span><code>{c.endpoint}</code>
+                      <div key={c.code}><span>网关端点</span><code>{c.endpoint}</code>
                         {c.credits ? ` · ${c.credits} 点/次` : ''}</div>
+                    ))}
+                    {g.capabilities.filter((c) => c.client_note && c.code !== 'chat').map((c) => (
+                      <div key={`${c.code}-note`}><span>客户端配置</span>{c.client_note}</div>
                     ))}
                   </div>
                   {g.kinds.some((k) => k.note) && (
@@ -186,13 +190,22 @@ export default function Models() {
               用你的 API Key 调用 <code>POST /v1/chat/completions</code>，把 <code>model</code> 填成上面的别名。
               也可以调用 <code>GET /v1/models</code> 让程序自动获取当前可用模型列表；该列表的每条记录同样附带
               <code>kind</code> / <code>kind_label</code> 与 <code>input_modalities</code> / <code>input_modality_labels</code>，
-              可直接用来判断模型能力与支持的输入模态；<code>endpoint</code> / <code>capability</code> 字段说明该别名该调哪个端点。
+              可直接用来判断模型能力与支持的输入模态；<code>endpoint</code> / <code>capability</code> / <code>capability_note</code>
+              字段说明网关内部会切到哪个上游端点。
             </p>
             <p className="muted">
-              标注了「图片生成 / 视频生成」等能力的模型<strong>不走对话端点</strong>：生图用
-              <code>POST /v1/images/generations</code>，生视频用 <code>POST /v1/contents/generations/tasks</code> 创建任务后
-              轮询 <code>GET /v1/contents/generations/tasks/{'{id}'}</code>，按次扣点（创建时扣一次，查询 / 取消不扣）。
-              请求体里的 <code>model</code> 仍填上面的别名；后续轮询可用 <code>X-Aiporto-Model</code> 请求头指定同一条通道。
+              <strong>切换到图片生成 / 视频生成模型时，地址不用改</strong>：Base URL 和
+              <code>POST /v1/chat/completions</code> 都保持原样，只把 <code>model</code> 换成对应别名，
+              网关会按该模型的能力自动切到正确的上游 URL 并按次扣点，返回结果也会包装成对话格式供 agent 直接读取。
+              Claude Code 等走 <code>/v1/messages</code> 的客户端同理。
+            </p>
+            <p className="muted">
+              需要原生格式时也可直接用 <code>POST /v1/images/generations</code> 与
+              <code>POST /v1/contents/generations/tasks</code>（创建后轮询
+              <code>GET /v1/contents/generations/tasks/{'{id}'}</code>）。视频任务若仍用原来的对话地址，
+              轮询在同一 URL 上带 <code>X-Aiporto-Task-Id</code>（或 <code>?task_id=</code>），取消再加
+              <code>X-Aiporto-Task-Action: delete</code>；查询与取消不扣点。
+              按次点数在创建时扣一次，可用 <code>X-Aiporto-Model</code> 请求头指定同一条通道。
             </p>
             <p className="muted">
               还没有 API Key？先到 <Link to="/plans">选择套餐</Link>，支付后到 <Link to="/keys">API Key 页</Link> 领取（一个账户只有一把）。

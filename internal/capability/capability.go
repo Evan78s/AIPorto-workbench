@@ -52,6 +52,9 @@ type Info struct {
 	Async        bool   `json:"async"`
 	Billing      string `json:"billing"` // tokens=token 倍率 / per_call=按次固定点数
 	CreditNote   string `json:"credit_note"`
+	// ClientNote 是「客户端要不要改 URL」的唯一真源，下发到后台卡片、
+	// /api/user/models 与 /v1/models，前端不另写映射。
+	ClientNote string `json:"client_note"`
 }
 
 // catalog 的顺序即后台下拉框与用户端提示的展示顺序。
@@ -60,15 +63,18 @@ var catalog = []Info{
 	{string(Chat), "对话与文本生成",
 		"文本生成、多轮对话、代码与推理；走 /v1/chat/completions，按 token 倍率扣点，参与 auto 智能路由与定时拨测。",
 		"/v1/chat/completions", "/chat/completions", false, "tokens",
-		"点数 = ceil(输入 token × 输入倍率 + 输出 token × 输出倍率)"},
+		"点数 = ceil(输入 token × 输入倍率 + 输出 token × 输出倍率)",
+		"客户端 Base URL 不用改，POST /v1/chat/completions 即可。"},
 	{string(ImageGeneration), "图片生成",
 		"文生图 / 图生图，同步返回图片；走 /v1/images/generations。官方按积分抵扣系数（输出像素档、输入图张数）计费，与 token 无关。",
 		"/v1/images/generations", "/images/generations", false, "per_call",
-		"按次固定点数，由本页「按次点数」配置；建议按官方抵扣系数的最高档定，避免高价分辨率亏本"},
+		"按次固定点数，由本页「按次点数」配置；建议按官方抵扣系数的最高档定，避免高价分辨率亏本",
+		"客户端 Base URL 和 /v1/chat/completions 都不用改，只把 model 换成该别名，网关自动切到图片生成端点；也可直接用 OpenAI 兼容的 /v1/images/generations。"},
 	{string(VideoGeneration), "视频生成",
 		"文生视频 / 图生视频，异步任务：POST 创建、GET /{id} 轮询、DELETE /{id} 取消。官方抵扣系数按分辨率、时长与是否含视频输入分档。",
 		"/v1/contents/generations/tasks", "/contents/generations/tasks", true, "per_call",
-		"仅创建任务时按次扣一次点；查询 / 列表 / 取消不扣点。建议按最高抵扣系数定"},
+		"仅创建任务时按次扣一次点；查询 / 列表 / 取消不扣点。建议按最高抵扣系数定",
+		"客户端 Base URL 和 /v1/chat/completions 都不用改，只把 model 换成该别名，网关自动切到视频任务端点；轮询仍在原 URL 上带 X-Aiporto-Task-Id（或 ?task_id=），取消加 X-Aiporto-Task-Action: delete，均不扣点。"},
 }
 
 var index = func() map[string]Info {

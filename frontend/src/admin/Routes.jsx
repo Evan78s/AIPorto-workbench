@@ -364,6 +364,12 @@ export default function Routes() {
       <div className="card">
         <h2>能力端点配置（生图 / 生视频）</h2>
         <p className="muted">
+          <strong>用户端不用改 aiporto 的地址</strong>：客户端 Base URL 与 <code>/v1/chat/completions</code> 保持原样，
+          只把 <code>model</code> 换成下面配好的生图 / 生视频别名，网关会按「模型名 → 能力类型」自动切到对应的上游 URL
+          并按次计费，成功响应还会包装成对话格式让 agent 直接读到结果。这里的端点是网关内部路径与可选的原生调用方式，
+          不是要求客户改配置。
+        </p>
+        <p className="muted">
           火山方舟 Agent Plan 的图片生成、视频生成不是 <code>/chat/completions</code>，而是版本化 Base URL 之后的独立路径。
           <strong>不要把完整端点 URL 填进厂商的 Base URL</strong>：Base URL 只放版本根，网关会在后面拼能力路径，
           填了完整 URL 会再拼一次客户端路径必然出错。因此拆成两层，运营各配各的。
@@ -391,7 +397,7 @@ export default function Routes() {
         <h3 style={{ marginBottom: 8 }}>② 路由层 · 能力类型与路径模板（在上方「新增 / 编辑路由」配）</h3>
         <div className="table-wrap">
           <table>
-            <thead><tr><th>能力</th><th>网关对外端点</th><th>上游路径模板（相对 Base URL）</th><th>计费</th><th>说明</th></tr></thead>
+            <thead><tr><th>能力</th><th>网关对外端点</th><th>上游路径模板（相对 Base URL）</th><th>计费</th><th>说明</th><th>客户端要不要改 URL</th></tr></thead>
             <tbody>
               {(capabilities.data?.capabilities || []).map((c) => (
                 <tr key={c.code}>
@@ -400,6 +406,7 @@ export default function Routes() {
                   <td><code>{c.path_template}</code></td>
                   <td>{c.billing === 'per_call' ? '按次固定点数' : 'token 倍率'}</td>
                   <td className="muted">{c.credit_note}</td>
+                  <td className="muted">{c.client_note}</td>
                 </tr>
               ))}
             </tbody>
@@ -410,6 +417,9 @@ export default function Routes() {
           <code>GET /v1/contents/generations/tasks/{'{id}'}</code> 轮询 → <code>DELETE /v1/contents/generations/tasks/{'{id}'}</code> 取消；
           查询 / 列表 / 取消都不扣点。响应头 <code>X-Aiporto-Capability-Model</code> 回显实际选中的别名，
           后续轮询用 <code>X-Aiporto-Model</code> 请求头或 <code>?model=</code> 带上它即可锁定同一条通道。
+          若客户端坚持用原来的 <code>/v1/chat/completions</code>，轮询就在同一 URL 上带
+          <code>X-Aiporto-Task-Id</code>（或 <code>?task_id=</code>），取消再加 <code>X-Aiporto-Task-Action: delete</code>，
+          同样不扣点；响应头 <code>X-Aiporto-Capability</code> 回显本次切到的能力类型。
           端点路径模板留空用内置值；只有上游路径不同时才在「端点路径覆盖」里填相对路径（以 / 开头，不能填完整 URL）。
         </p>
         <p className="muted">
@@ -418,8 +428,9 @@ export default function Routes() {
           留 0 表示未配置，网关会明确拒绝调用而不是免费放行。上游受理成功即扣一次，受理失败全额退回。
         </p>
         <p className="muted">
-          只有 <strong>chat 能力</strong>会进入 <code>/v1/chat/completions</code>、auto 候选池与定时拨测；
-          生图 / 生视频路由有自己的端点与计费，不参与 auto，也不会被拨测器按对话探针误判为不健康。
+          只有 <strong>chat 能力</strong>会走 chat 的 token 计费链路、auto 候选池与定时拨测；
+          生图 / 生视频请求即使从 <code>/v1/chat/completions</code> 进来，也会在 token 预扣之前被分派到自己的端点与按次计费，
+          不参与 auto，也不会被拨测器按对话探针误判为不健康。
         </p>
       </div>
 
