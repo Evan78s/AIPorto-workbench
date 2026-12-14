@@ -2,7 +2,11 @@ import { useEffect, useState } from 'react'
 import { adminAPI } from '../api'
 import { useFetch } from '../components/useFetch'
 
-const emptyRoute = { model_alias: '', provider_id: '', model: '', tenant_id: '', priority: 100, model_kind: 'text', input_modalities: ['text'] }
+const emptyRoute = {
+  model_alias: '', provider_id: '', model: '', tenant_id: '', priority: 100,
+  model_kind: 'text', input_modalities: ['text'],
+  capability: 'chat', endpoint_path: '', credits_per_call: 0,
+}
 
 // 把拉取到的模型显示成可见、可点击的芯片；点一下就填入「真实模型名」。
 // 之前只用 <datalist>，那是浏览器原生隐藏下拉，页面上看不到拉取结果。
@@ -59,6 +63,19 @@ function ModalityCheckboxes({ value, onChange, modalities }) {
   )
 }
 
+// 能力类型下拉：决定走哪个网关端点、哪套计费，以及是否参与 auto / 拨测。
+// 选项、端点路径模板与计费说明都来自 GET /admin/capabilities（internal/capability）。
+function CapabilitySelect({ value, onChange, capabilities }) {
+  return (
+    <select value={value || 'chat'} onChange={(e) => onChange(e.target.value)}
+      title="能力类型：决定该路由走哪个端点与计费口径">
+      {(capabilities || []).map((c) => (
+        <option key={c.code} value={c.code} title={c.note}>{c.label}</option>
+      ))}
+    </select>
+  )
+}
+
 // 策略分数保留 1 位小数，避免浮点长尾撑坏表格；文案与权重由后端下发。
 function fmtScore(v) { return Number(v || 0).toFixed(1) }
 
@@ -71,6 +88,8 @@ export default function Routes() {
   const kinds = useFetch(() => adminAPI.get('/admin/model-kinds'), [])
   // 输入模态选项来自后端 internal/modality，前后端共用一份文案。
   const modalities = useFetch(() => adminAPI.get('/admin/modalities'), [])
+  // 能力类型与 Base URL 推荐值来自 internal/capability，前后端共用一份文案。
+  const capabilities = useFetch(() => adminAPI.get('/admin/capabilities'), [])
   // auto 智能路由的只读状态：网关内置虚拟别名，不需要在这里新增路由行。
   const autoStatus = useFetch(() => adminAPI.get('/admin/auto-route/status'), [])
   // 已登记模态的中文标签由后端 supported_modalities + modalities 清单推导，
@@ -158,6 +177,9 @@ export default function Routes() {
         enabled: editing.enabled,
         model_kind: editing.model_kind || 'text',
         input_modalities: editing.input_modalities || ['text'],
+        capability: editing.capability || 'chat',
+        endpoint_path: editing.endpoint_path || '',
+        credits_per_call: Number(editing.credits_per_call || 0),
       })
       setEditing(null)
       routes.reload()
@@ -189,6 +211,8 @@ export default function Routes() {
         <strong>功能性质</strong>（文本对话 / 图片理解 / 图片生成 / 视频生成 …）在这里配置，会展示到用户端「可用模型」；
         <strong>支持的输入模态</strong>决定 auto 智能路由能否选中该模型，能力分档（如「文本+图片」与「文本+图片+音频+视频」）逐模型勾选。
         存量路由默认为「文本对话 + 仅文本输入」，接入多模态模型时记得改。
+        <strong>能力类型</strong>决定这条路由走哪个网关端点与哪套计费（对话按 token 倍率、生图 / 生视频按次点数），
+        详见下方「能力端点配置」。
       </p>
       {msg && <div className="error">{msg}</div>}
       {okMsg && <div className="badge active">{okMsg}</div>}
@@ -196,15 +220,21 @@ export default function Routes() {
       <div className="card table-wrap">
         <h2>路由列表</h2>
         <table>
-          <thead><tr><th>模型别名</th><th>厂商</th><th>真实模型</th><th>功能性质</th><th>支持输入</th><th>作用域</th><th>优先级</th><th>状态</th><th>操作</th></tr></thead>
+          <thead><tr><th>模型别名</th><th>厂商</th><th>真实模型</th><th>能力 / 端点</th><th>功能性质</th><th>支持输入</th><th>端点路径覆盖</th><th>按次点数</th><th>作用域</th><th>优先级</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>
             {(routes.data || []).map((r) => (
               <tr key={r.id}>
                 <td><code>{r.model_alias}</code></td>
                 <td>{r.provider_code}</td>
                 <td>{r.model}</td>
+                <td title={(capabilities.data?.capabilities || []).find((c) => c.code === r.capability)?.note || ''}>
+                  {r.capability_label || '对话与文本生成'}
+                  <div className="muted"><code>{(capabilities.data?.capabilities || []).find((c) => c.code === r.capability)?.endpoint || '/v1/chat/completions'}</code></div>
+                </td>
                 <td>{r.model_kind_label || '文本对话'}</td>
                 <td>{(r.input_modality_labels || ['文本']).join(' / ')}</td>
+                <td>{r.endpoint_path ? <code>{r.endpoint_path}</code> : <span className="muted">内置模板</span>}</td>
+                <td>{r.capability === 'chat' ? '—' : (r.credits_per_call || <span className="muted">未配置</span>)}</td>
                 <td>{r.tenant_id ? '租户专属' : '全局'}</td>
                 <td>{r.priority}</td>
                 <td>{r.enabled ? '启用' : '停用'}</td>
@@ -215,7 +245,7 @@ export default function Routes() {
                 </td>
               </tr>
             ))}
-            {routes.data && routes.data.length === 0 && <tr><td colSpan="9" className="empty">暂无路由，先在下方添加</td></tr>}
+            {routes.data && routes.data.length === 0 && <tr><td colSpan="12" className="empty">暂无路由，先在下方添加</td></tr>}
           </tbody>
         </table>
       </div>
@@ -228,6 +258,7 @@ export default function Routes() {
           再按下方<strong>后台选定的智能调度策略</strong>对效果、速度 / 费用加权打分，取分最高的；
           点数按<strong>实际切换到的模型</strong>计费。效果与速度由网关<strong>定时拨测实际通道</strong>实测，
           不需要运营逐条填分，也不按模型名推断或另建映射表。
+          候选池只包含 <strong>chat 能力</strong>的路由；生图 / 生视频走独立端点与按次计费，不参与 auto。
         </p>
         {autoStatus.error && <p className="error">状态读取失败：{autoStatus.error}</p>}
         {autoStatus.data && (
@@ -330,6 +361,68 @@ export default function Routes() {
         )}
       </div>
 
+      <div className="card">
+        <h2>能力端点配置（生图 / 生视频）</h2>
+        <p className="muted">
+          火山方舟 Agent Plan 的图片生成、视频生成不是 <code>/chat/completions</code>，而是版本化 Base URL 之后的独立路径。
+          <strong>不要把完整端点 URL 填进厂商的 Base URL</strong>：Base URL 只放版本根，网关会在后面拼能力路径，
+          填了完整 URL 会再拼一次客户端路径必然出错。因此拆成两层，运营各配各的。
+        </p>
+        <h3 style={{ marginBottom: 8 }}>① 厂商层 · 版本化 Base URL（在「厂商管理」配）</h3>
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>通道</th><th>Base URL</th><th>说明</th></tr></thead>
+            <tbody>
+              {(capabilities.data?.base_url_hints || []).map((h) => (
+                <tr key={h.url}>
+                  <td>{h.label}</td>
+                  <td><code>{h.url}</code></td>
+                  <td className="muted">{h.note}</td>
+                </tr>
+              ))}
+              {!capabilities.data && <tr><td colSpan="3" className="empty">能力清单读取中…</td></tr>}
+            </tbody>
+          </table>
+        </div>
+        <p className="muted">
+          两种通道的<strong>能力路径模板完全相同</strong>：从 Agent Plan 切到按量只改 Base URL 与 Key，路径一行都不用动。
+          每条路由指向哪个厂商由上面的「厂商」列决定，所以「大部分走 Agent Plan、少数走按量」可以逐条混配。
+        </p>
+        <h3 style={{ marginBottom: 8 }}>② 路由层 · 能力类型与路径模板（在上方「新增 / 编辑路由」配）</h3>
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>能力</th><th>网关对外端点</th><th>上游路径模板（相对 Base URL）</th><th>计费</th><th>说明</th></tr></thead>
+            <tbody>
+              {(capabilities.data?.capabilities || []).map((c) => (
+                <tr key={c.code}>
+                  <td>{c.label}</td>
+                  <td><code>{c.endpoint}</code></td>
+                  <td><code>{c.path_template}</code></td>
+                  <td>{c.billing === 'per_call' ? '按次固定点数' : 'token 倍率'}</td>
+                  <td className="muted">{c.credit_note}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="muted">
+          视频是<strong>异步任务</strong>：<code>POST /v1/contents/generations/tasks</code> 创建（扣一次点）→
+          <code>GET /v1/contents/generations/tasks/{'{id}'}</code> 轮询 → <code>DELETE /v1/contents/generations/tasks/{'{id}'}</code> 取消；
+          查询 / 列表 / 取消都不扣点。响应头 <code>X-Aiporto-Capability-Model</code> 回显实际选中的别名，
+          后续轮询用 <code>X-Aiporto-Model</code> 请求头或 <code>?model=</code> 带上它即可锁定同一条通道。
+          端点路径模板留空用内置值；只有上游路径不同时才在「端点路径覆盖」里填相对路径（以 / 开头，不能填完整 URL）。
+        </p>
+        <p className="muted">
+          <strong>按次点数</strong>与「套餐与价格」里的 token 倍率完全无关：官方生图 / 生视频按积分抵扣系数（像素档、分辨率、时长、是否含视频输入）计费，
+          没有 token 概念。建议按该模型<strong>最高抵扣系数</strong>定，避免高价分辨率 / 4K 视频亏本；
+          留 0 表示未配置，网关会明确拒绝调用而不是免费放行。上游受理成功即扣一次，受理失败全额退回。
+        </p>
+        <p className="muted">
+          只有 <strong>chat 能力</strong>会进入 <code>/v1/chat/completions</code>、auto 候选池与定时拨测；
+          生图 / 生视频路由有自己的端点与计费，不参与 auto，也不会被拨测器按对话探针误判为不健康。
+        </p>
+      </div>
+
       {editing && (
         <div className="card">
           <h2>编辑路由 · <code>{editing.model_alias}</code></h2>
@@ -347,7 +440,18 @@ export default function Routes() {
             </datalist>
             <ModelPicker models={editingModels} value={editing.model} onPick={(m) => setEditing({ ...editing, model: m })} fetched={editFetched} />
             <input type="number" placeholder="优先级" value={editing.priority} onChange={(e) => setEditing({ ...editing, priority: e.target.value })} />
+            <CapabilitySelect value={editing.capability} onChange={(v) => setEditing({ ...editing, capability: v })} capabilities={capabilities.data?.capabilities} />
             <KindSelect value={editing.model_kind} onChange={(v) => setEditing({ ...editing, model_kind: v })} kinds={kinds.data?.kinds} />
+            {(editing.capability || 'chat') !== 'chat' && (
+              <>
+                <input placeholder="端点路径覆盖，留空用内置模板，如 /images/generations"
+                  value={editing.endpoint_path || ''}
+                  onChange={(e) => setEditing({ ...editing, endpoint_path: e.target.value })} />
+                <input type="number" min="0" placeholder="按次点数（0 = 未配置，调用会被拒绝）"
+                  value={editing.credits_per_call || 0}
+                  onChange={(e) => setEditing({ ...editing, credits_per_call: e.target.value })} />
+              </>
+            )}
             <ModalityCheckboxes value={editing.input_modalities} onChange={(v) => setEditing({ ...editing, input_modalities: v })} modalities={modalities.data?.modalities} />
             <select value={editing.enabled ? '1' : '0'} onChange={(e) => setEditing({ ...editing, enabled: e.target.value === '1' })}>
               <option value="1">启用</option><option value="0">停用</option>
@@ -381,13 +485,24 @@ export default function Routes() {
             {(tenants.data || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
           <input type="number" placeholder="优先级" value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })} />
+          <CapabilitySelect value={form.capability} onChange={(v) => setForm({ ...form, capability: v })} capabilities={capabilities.data?.capabilities} />
           <KindSelect value={form.model_kind} onChange={(v) => setForm({ ...form, model_kind: v })} kinds={kinds.data?.kinds} />
+          {form.capability !== 'chat' && (
+            <>
+              <input placeholder="端点路径覆盖，留空用内置模板，如 /images/generations"
+                value={form.endpoint_path} onChange={(e) => setForm({ ...form, endpoint_path: e.target.value })} />
+              <input type="number" min="0" placeholder="按次点数（0 = 未配置，调用会被拒绝）"
+                value={form.credits_per_call} onChange={(e) => setForm({ ...form, credits_per_call: e.target.value })} />
+            </>
+          )}
           <ModalityCheckboxes value={form.input_modalities} onChange={(v) => setForm({ ...form, input_modalities: v })} modalities={modalities.data?.modalities} />
           <button>添加路由</button>
         </form>
         <p className="muted">先选厂商再点「拉取模型」，网关会用该厂商已保存的密钥调用上游 <code>/models</code> 接口，把模型列表填进输入框的候选项，选中后即为真实模型名。部分厂商不提供该接口，可手工填写。<strong>别名可以与真实模型名完全相同</strong>（如 <code>deepseek-chat</code>），填好后点「别名同真实模型」一键同步，用户端会直接显示厂商官方名，便于识别。同一别名可配多条路由指向不同厂商，网关按优先级做负载均衡与失败转移；租户专属路由优先于全局路由。<br />
         <strong>功能性质</strong>只用于用户端展示与筛选，不改变路由选择、鉴权或点数计费；
-        <strong>支持的输入模态</strong>决定 auto 的覆盖匹配，同样不参与计费。两者选项文案都由后端统一提供。
+        <strong>支持的输入模态</strong>决定 auto 的覆盖匹配，同样不参与计费；
+        <strong>能力类型</strong>才决定端点与计费口径，非 chat 能力必须配好按次点数才能被客户调用。
+        三者选项文案都由后端统一提供。
         音频 / 视频等输入需先确认上游端点与网关协议兼容再勾选，否则模型虽已入候选池，请求真的带这类模态时会被明确拒绝。</p>
       </div>
     </>

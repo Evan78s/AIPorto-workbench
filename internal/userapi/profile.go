@@ -8,6 +8,7 @@ import (
 	"aiporto/internal/autostrategy"
 	"aiporto/internal/billing"
 	"aiporto/internal/branding"
+	"aiporto/internal/capability"
 	"aiporto/internal/modality"
 	"aiporto/internal/modelkind"
 	"aiporto/internal/routing"
@@ -184,7 +185,8 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.pg.Query(ctx, `
 		SELECT DISTINCT rr.model_alias, rr.model, p.code, rr.priority,
 		       COALESCE(rr.model_kind, 'text'),
-		       COALESCE(rr.input_modalities, ARRAY['text']::text[])
+		       COALESCE(rr.input_modalities, ARRAY['text']::text[]),
+		       COALESCE(rr.capability, 'chat'), rr.credits_per_call
 		FROM routing_rules rr
 		JOIN upstream_providers p ON p.id=rr.provider_id AND p.status='active'
 		WHERE rr.enabled = true
@@ -207,12 +209,17 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 		KindNote            string   `json:"kind_note"`
 		InputModalities     []string `json:"input_modalities"`
 		InputModalityLabels []string `json:"input_modality_labels"`
+		Capability          string   `json:"capability"`
+		CapabilityLabel     string   `json:"capability_label"`
+		Endpoint            string   `json:"endpoint,omitempty"`
+		CreditsPerCall      int64    `json:"credits_per_call,omitempty"`
 	}
 	models := []modelView{}
 	operatorAutoRoute := false
 	for rows.Next() {
 		var m modelView
-		if err := rows.Scan(&m.Alias, &m.Model, &m.Provider, &m.Priority, &m.Kind, &m.InputModalities); err != nil {
+		if err := rows.Scan(&m.Alias, &m.Model, &m.Provider, &m.Priority, &m.Kind,
+			&m.InputModalities, &m.Capability, &m.CreditsPerCall); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
@@ -224,6 +231,15 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 		m.InputModalityLabels = make([]string, 0, len(m.InputModalities))
 		for _, code := range m.InputModalities {
 			m.InputModalityLabels = append(m.InputModalityLabels, modality.Lookup(code).Label)
+		}
+		// 能力类型决定该调哪个端点：chat 走 /v1/chat/completions，生图 / 生视频各走
+		// 自己的端点。文案与端点路径的唯一真源是 internal/capability，前端不写死。
+		capCode := capability.Normalize(m.Capability)
+		m.Capability = string(capCode)
+		m.CapabilityLabel = capability.Lookup(string(capCode)).Label
+		m.Endpoint = capability.ExternalPath(capCode, capability.OpCreate)
+		if capability.IsChat(capCode) {
+			m.CreditsPerCall = 0
 		}
 		if m.Alias == routing.AutoAliasName {
 			operatorAutoRoute = true
@@ -239,6 +255,9 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 			Alias: routing.AutoAliasName, Model: "按场景自动选择", Provider: branding.ProviderName,
 			Priority: -1, Kind: string(modelkind.Other), KindLabel: "智能路由",
 			KindNote:        autostrategy.Lookup(string(strategy)).UserNote,
+			Capability:      string(capability.Chat),
+			CapabilityLabel: capability.Lookup(string(capability.Chat)).Label,
+			Endpoint:        capability.ExternalPath(capability.Chat, capability.OpCreate),
 			InputModalities: routing.SupportedModalities(),
 			InputModalityLabels: func() []string {
 				out := []string{}

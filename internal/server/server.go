@@ -104,6 +104,14 @@ func New(addr string, h *proxy.Handler, st *store.Store, cfg config.Config) *htt
 	r.Get("/v1/models", h.ServeModels)
 	r.Post("/v1/messages/count_tokens", h.ServeCountTokens)
 	r.Post("/v1/messages", h.ServeMessages)
+	// 能力端点（生图 / 生视频）必须注册在通配 /v1/* 之前：它们不走 chat 的
+	// token 计费与 SSE 聚合链路，而是按 capability 分流到独立上游路径与按次点数。
+	// 视频是异步任务：POST 创建（扣一次点）→ GET /{id} 轮询 → DELETE /{id} 取消。
+	r.Post("/v1/images/generations", h.ServeImageGenerations)
+	r.Post("/v1/contents/generations/tasks", h.ServeVideoTaskCreate)
+	r.Get("/v1/contents/generations/tasks", h.ServeVideoTaskList)
+	r.Get("/v1/contents/generations/tasks/{id}", h.ServeVideoTaskGet)
+	r.Delete("/v1/contents/generations/tasks/{id}", h.ServeVideoTaskDelete)
 	r.HandleFunc("/v1/*", h.ServeHTTP)
 
 	// B 方案：用户端与支付。邮件未配置时 mailer 为 nil，注册接口返回 503 提示。

@@ -15,6 +15,7 @@ import (
 	"aiporto/internal/auth"
 	"aiporto/internal/autostrategy"
 	"aiporto/internal/branding"
+	"aiporto/internal/capability"
 	"aiporto/internal/metering"
 	"aiporto/internal/metrics"
 	"aiporto/internal/modality"
@@ -74,6 +75,10 @@ func (h *Handler) ServeModels(w http.ResponseWriter, r *http.Request) {
 		KindNote            string   `json:"kind_note,omitempty"`
 		InputModalities     []string `json:"input_modalities,omitempty"`
 		InputModalityLabels []string `json:"input_modality_labels,omitempty"`
+		Capability          string   `json:"capability,omitempty"`
+		CapabilityLabel     string   `json:"capability_label,omitempty"`
+		Endpoint            string   `json:"endpoint,omitempty"`
+		CreditsPerCall      int64    `json:"credits_per_call,omitempty"`
 	}
 	data := make([]modelObject, 0, len(aliases))
 	for _, alias := range aliases {
@@ -112,6 +117,21 @@ func (h *Handler) ServeModels(w http.ResponseWriter, r *http.Request) {
 				KindNote:        autostrategy.Lookup(string(h.router.Strategy(r.Context()))).UserNote,
 				InputModalities: autoMods, InputModalityLabels: autoLabels})
 		}
+	}
+	// 非对话能力不在 routesFor 缓存里（能力闸只放行 chat），用独立轻量查询补进列表，
+	// 并标明该调哪个端点、按次点数多少，避免 SDK 拿 /v1/chat/completions 去调生图模型。
+	for _, cm := range h.router.CapabilityModels(r.Context(), identity.TenantID) {
+		obj := modelObject{ID: cm.Alias, Object: "model", Created: time.Now().Unix(),
+			OwnedBy: branding.ProviderName, Kind: cm.Kind, KindLabel: modelkind.Lookup(cm.Kind).Label,
+			Capability: cm.Capability, CapabilityLabel: capability.Lookup(cm.Capability).Label,
+			Endpoint: cm.Endpoint, CreditsPerCall: cm.CreditsPerCall}
+		if caps, ok := mods[cm.Alias]; ok {
+			obj.InputModalities = modality.NormalizeSet(caps)
+			for _, m := range obj.InputModalities {
+				obj.InputModalityLabels = append(obj.InputModalityLabels, modality.Lookup(m).Label)
+			}
+		}
+		data = append(data, obj)
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
@@ -771,7 +791,8 @@ func rewriteModel(body []byte, resolved string) []byte {
 func copyRequestHeaders(dst, src http.Header) {
 	// x-aiporto-* 是网关自己消费的控制头，绝不透传给上游厂商，避免污染上游请求。
 	skip := map[string]bool{"authorization": true, "content-length": true, "transfer-encoding": true,
-		"connection": true, "host": true, "x-aiporto-kind": true, "x-aiporto-auto-model": true}
+		"connection": true, "host": true, capabilityModelHeaderLower: true,
+		"x-aiporto-kind": true, "x-aiporto-auto-model": true}
 	for k, values := range src {
 		if skip[strings.ToLower(k)] {
 			continue

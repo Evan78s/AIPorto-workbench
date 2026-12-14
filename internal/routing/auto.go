@@ -332,6 +332,7 @@ const autoProbeScoresSQL = `
 	JOIN upstream_providers p ON p.id = rr.provider_id AND p.status = 'active'
 	JOIN route_probe_results pr ON pr.route_id = rr.id::text AND pr.sample_count > 0
 	WHERE rr.enabled = true
+	  AND rr.capability = 'chat'
 	  AND (rr.tenant_id IS NULL OR rr.tenant_id = $1)
 	  AND EXISTS (SELECT 1 FROM upstream_keys k
 	              WHERE k.provider_id = p.id AND k.status = 'active')

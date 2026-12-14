@@ -26,7 +26,7 @@ const autoRouteStatusSQL = `
 		       MAX(pr.checked_at) AS checked_at
 		FROM routing_rules rr
 		JOIN route_probe_results pr ON pr.route_id = rr.id::text AND pr.sample_count > 0
-		WHERE rr.enabled = true
+		WHERE rr.enabled = true AND rr.capability = 'chat'
 		GROUP BY rr.model_alias
 	), eff AS (
 		SELECT rr.model_alias AS alias,
@@ -38,6 +38,7 @@ const autoRouteStatusSQL = `
 		JOIN upstream_providers p ON p.id = rr.provider_id AND p.status = 'active'
 		LEFT JOIN model_pricing mp ON mp.model = rr.model
 		WHERE rr.enabled = true
+		  AND rr.capability = 'chat'
 		  AND rr.model_alias <> 'auto'
 		  AND EXISTS (SELECT 1 FROM upstream_keys k
 		              WHERE k.provider_id = p.id AND k.status = 'active')

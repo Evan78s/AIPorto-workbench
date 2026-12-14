@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"aiporto/internal/capability"
 	"aiporto/internal/modality"
 	"aiporto/internal/modelkind"
 	"aiporto/internal/util"
@@ -456,6 +457,10 @@ type routeView struct {
 	ModelKindLabel      string   `json:"model_kind_label"`
 	InputModalities     []string `json:"input_modalities"`
 	InputModalityLabels []string `json:"input_modality_labels"`
+	Capability          string   `json:"capability"`
+	CapabilityLabel     string   `json:"capability_label"`
+	EndpointPath        string   `json:"endpoint_path"`
+	CreditsPerCall      int64    `json:"credits_per_call"`
 }
 
 // listRoutes 列出所有模型路由，带厂商代号、功能性质与支持的输入模态。
@@ -466,7 +471,8 @@ func (a *API) listRoutes(w http.ResponseWriter, r *http.Request) {
 		SELECT rr.id::text, COALESCE(rr.tenant_id::text,''), rr.model_alias,
 		       rr.provider_id::text, p.code, rr.model, rr.priority, rr.enabled,
 		       COALESCE(rr.model_kind, 'text'),
-		       COALESCE(rr.input_modalities, ARRAY['text']::text[])
+		       COALESCE(rr.input_modalities, ARRAY['text']::text[]),
+		       COALESCE(rr.capability, 'chat'), COALESCE(rr.endpoint_path, ''), rr.credits_per_call
 		FROM routing_rules rr JOIN upstream_providers p ON p.id = rr.provider_id
 		ORDER BY rr.model_alias, (rr.tenant_id IS NULL) DESC, rr.priority`)
 	if err != nil {
@@ -478,7 +484,8 @@ func (a *API) listRoutes(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var v routeView
 		if err := rows.Scan(&v.ID, &v.TenantID, &v.ModelAlias, &v.ProviderID, &v.Provider, &v.Model,
-			&v.Priority, &v.Enabled, &v.ModelKind, &v.InputModalities); err != nil {
+			&v.Priority, &v.Enabled, &v.ModelKind, &v.InputModalities,
+			&v.Capability, &v.EndpointPath, &v.CreditsPerCall); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
@@ -489,6 +496,8 @@ func (a *API) listRoutes(w http.ResponseWriter, r *http.Request) {
 		for _, m := range v.InputModalities {
 			v.InputModalityLabels = append(v.InputModalityLabels, modality.Lookup(m).Label)
 		}
+		v.Capability = string(capability.Normalize(v.Capability))
+		v.CapabilityLabel = capability.Lookup(v.Capability).Label
 		out = append(out, v)
 	}
 	writeJSON(w, 200, out)
@@ -504,6 +513,15 @@ func (a *API) listModalities(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"modalities": modality.All()})
 }
 
+// listCapabilities 下发「能力类型」下拉与 Base URL 推荐值；唯一真源在 internal/capability。
+// 端点路径模板、中文标签、按次计费说明都由后端给，前端不另写一份映射。
+func (a *API) listCapabilities(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{
+		"capabilities":   capability.All(),
+		"base_url_hints": capability.BaseURLHints(),
+	})
+}
+
 type routeReq struct {
 	TenantID        string   `json:"tenant_id"`
 	ModelAlias      string   `json:"model_alias"`
@@ -512,6 +530,9 @@ type routeReq struct {
 	Priority        int      `json:"priority"`
 	ModelKind       string   `json:"model_kind"`
 	InputModalities []string `json:"input_modalities"`
+	Capability      string   `json:"capability"`
+	EndpointPath    string   `json:"endpoint_path"`
+	CreditsPerCall  int64    `json:"credits_per_call"`
 }
 
 // normalizeRouteKind 校验运营提交的功能性质：留空按默认 text，
@@ -538,6 +559,29 @@ func normalizeRouteModalities(raw []string) ([]string, string) {
 	return modality.NormalizeSet(raw), ""
 }
 
+// normalizeRouteCapability 校验能力类型：留空按默认 chat，非法代码明确报错。
+// 能力是端点 / 计费 / auto / 拨测的分流闸，绝不能静默吞掉非法值。
+func normalizeRouteCapability(raw string) (string, string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return string(capability.Chat), ""
+	}
+	if !capability.IsValid(raw) {
+		return "", "invalid capability: " + raw
+	}
+	return string(capability.Normalize(raw)), ""
+}
+
+// normalizeRouteEndpoint 校验上游能力路径覆盖：只能是相对 base_url 的路径，
+// 完整 URL 属于 base_url 的误用（拼客户端路径必然出错）。chat 能力忽略该值。
+func normalizeRouteEndpoint(cap, raw string) (string, string) {
+	if capability.IsChat(capability.Code(cap)) {
+		return "", ""
+	}
+	p, msg := capability.ValidateEndpointPath(capability.Code(cap), raw)
+	return p, msg
+}
+
 // validateRouteReq 校验路由请求：别名/模型/厂商必填，tenant_id 留空=全局，填了必须存在。
 // 返回 (tenantArg, errorMsg)；errorMsg 非空表示校验失败。
 func (a *API) validateRouteReq(r *http.Request, req *routeReq) (any, string) {
@@ -554,6 +598,22 @@ func (a *API) validateRouteReq(r *http.Request, req *routeReq) (any, string) {
 		return nil, errMsg
 	}
 	req.InputModalities = mods
+	capCode, errMsg := normalizeRouteCapability(req.Capability)
+	if errMsg != "" {
+		return nil, errMsg
+	}
+	req.Capability = capCode
+	endpoint, errMsg := normalizeRouteEndpoint(capCode, req.EndpointPath)
+	if errMsg != "" {
+		return nil, errMsg
+	}
+	req.EndpointPath = endpoint
+	if errMsg := capability.ValidateCreditsPerCall(capability.Code(capCode), req.CreditsPerCall); errMsg != "" {
+		return nil, errMsg
+	}
+	if capability.IsChat(capability.Code(capCode)) {
+		req.CreditsPerCall = 0 // chat 永远走 token 倍率，不落按次点数
+	}
 	if req.ModelAlias == "" || req.Model == "" || req.ProviderID == "" {
 		return nil, "model_alias, provider_id and model required"
 	}
@@ -588,8 +648,11 @@ func (a *API) createRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	id := util.NewID()
 	_, err := a.pg.Exec(r.Context(), `
-		INSERT INTO routing_rules(id, tenant_id, model_alias, provider_id, model, priority, enabled, model_kind, input_modalities)
-		VALUES($1,$2,$3,$4,$5,$6,true,$7,$8::text[])`, id, tenantArg, req.ModelAlias, req.ProviderID, req.Model, req.Priority, req.ModelKind, req.InputModalities)
+		INSERT INTO routing_rules(id, tenant_id, model_alias, provider_id, model, priority, enabled,
+		                          model_kind, input_modalities, capability, endpoint_path, credits_per_call)
+		VALUES($1,$2,$3,$4,$5,$6,true,$7,$8::text[],$9::text,NULLIF($10::text,''),$11::bigint)`,
+		id, tenantArg, req.ModelAlias, req.ProviderID, req.Model, req.Priority,
+		req.ModelKind, req.InputModalities, req.Capability, req.EndpointPath, req.CreditsPerCall)
 	if err != nil {
 		if strings.Contains(err.Error(), "duplicate key") {
 			writeJSON(w, 409, map[string]string{"error": "route already exists"})
@@ -611,6 +674,9 @@ func (a *API) updateRoute(w http.ResponseWriter, r *http.Request) {
 		Enabled         *bool     `json:"enabled"`
 		ModelKind       *string   `json:"model_kind"`
 		InputModalities *[]string `json:"input_modalities"`
+		Capability      *string   `json:"capability"`
+		EndpointPath    *string   `json:"endpoint_path"`
+		CreditsPerCall  *int64    `json:"credits_per_call"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeJSON(w, 400, map[string]string{"error": "invalid json"})
@@ -644,6 +710,35 @@ func (a *API) updateRoute(w http.ResponseWriter, r *http.Request) {
 		}
 		modsArg = mods
 	}
+	// capability / endpoint_path / credits_per_call 同样用指针：启停按钮不传时保持原值，
+	// 绝不因为一次「停用 / 启用」把生图模型悄悄改回对话、或把按次点数清零。
+	var capArg any
+	if req.Capability != nil {
+		capCode, errMsg := normalizeRouteCapability(*req.Capability)
+		if errMsg != "" {
+			writeJSON(w, 400, map[string]string{"error": errMsg})
+			return
+		}
+		capArg = capCode
+	}
+	var endpointArg any
+	if req.EndpointPath != nil {
+		p, errMsg := capability.ValidateEndpointPath(capability.ImageGeneration, *req.EndpointPath)
+		if errMsg != "" {
+			writeJSON(w, 400, map[string]string{"error": errMsg})
+			return
+		}
+		endpointArg = p // 空串 = 清空覆盖、回退内置模板
+	}
+	var creditsArg any
+	if req.CreditsPerCall != nil {
+		// 用任意非 chat 能力做区间校验（这里只校验数值上下限，与能力无关）。
+		if errMsg := capability.ValidateCreditsPerCall(capability.ImageGeneration, *req.CreditsPerCall); errMsg != "" {
+			writeJSON(w, 400, map[string]string{"error": errMsg})
+			return
+		}
+		creditsArg = *req.CreditsPerCall
+	}
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
@@ -654,8 +749,14 @@ func (a *API) updateRoute(w http.ResponseWriter, r *http.Request) {
 	tag, err := a.pg.Exec(r.Context(), `
 		UPDATE routing_rules SET provider_id=$1, model=$2, priority=$3, enabled=$4,
 		       model_kind=COALESCE($5::text, model_kind),
-		       input_modalities=COALESCE($6::text[], input_modalities) WHERE id=$7`,
-		req.ProviderID, req.Model, req.Priority, enabled, kindArg, modsArg, id)
+		       input_modalities=COALESCE($6::text[], input_modalities),
+		       capability=COALESCE($7::text, capability),
+		       endpoint_path=CASE WHEN $8::text IS NULL THEN endpoint_path
+		                          WHEN $8::text = '' THEN NULL
+		                          ELSE $8::text END,
+		       credits_per_call=COALESCE($9::bigint, credits_per_call) WHERE id=$10`,
+		req.ProviderID, req.Model, req.Priority, enabled, kindArg, modsArg,
+		capArg, endpointArg, creditsArg, id)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return

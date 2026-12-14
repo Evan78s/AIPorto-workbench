@@ -103,6 +103,8 @@ export default function Channels() {
         像 CC Switch 一样配置：一条通道 = 一个模型别名 + 一个上游地址 + 一把 Key + 一个真实模型。
         同一别名下点「切换」即可启用目标通道、自动停用其他通道；改完立即生效。
         原有「厂商管理」「模型路由」两页仍保留，可作为高级设置继续使用，两边数据互通。
+        这里建的通道都是<strong>对话能力</strong>（走 /v1/chat/completions、按 token 倍率计费）；
+        生图 / 生视频等独立端点请到「模型路由」里选对应能力类型并配按次点数。
       </p>
       {msg && <div className="error" role="alert">{msg}</div>}
       {okMsg && <div className="badge active">{okMsg}</div>}

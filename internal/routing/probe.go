@@ -81,6 +81,7 @@ const probeTargetsSQL = `
 	JOIN upstream_providers p ON p.id = rr.provider_id AND p.status = 'active'
 	JOIN upstream_keys k ON k.provider_id = p.id AND k.status = 'active'
 	WHERE rr.enabled = true
+	  AND rr.capability = 'chat'
 	ORDER BY rr.id, k.priority ASC`
 
 type probeResult struct {

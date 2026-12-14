@@ -325,6 +325,7 @@ const routesSQL = `
 		CROSS JOIN fb
 		LEFT JOIN model_pricing mp ON mp.model = r.model
 		WHERE r.enabled = true AND (r.tenant_id IS NULL OR r.tenant_id = $1)
+		  AND r.capability = 'chat'
 		ORDER BY (r.tenant_id IS NULL) ASC, r.priority ASC, r.model_alias ASC, k.priority ASC
 	`
 

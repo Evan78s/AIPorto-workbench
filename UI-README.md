@@ -24,7 +24,7 @@
 | `/admin/tenants` | 租户与 key | 列表、创建租户并签发 key、签发额外 key、设置额度 |
 | `/admin/channels` | 简易设置（新增） | CC Switch 风格单页：名称/别名/Base URL/API Key/真实模型；同一别名点「切换」一键生效，支持拉取模型。已有的厂商/密钥/路由会自动显示为通道 |
 | `/admin/providers` | 厂商管理 | 新增/停用厂商、加密写入厂商 key（只显示掩码）、查看该厂商 key 列表。协议见下方「厂商地址与协议」（高级设置，保留） |
-| `/admin/routes` | 模型路由 | 新增/编辑/启停/删除路由；全局路由与租户专属路由，别名→真实模型；**并可配置模型功能性质**（文本对话 / 图片理解 / 图片生成 / 视频生成 / 语音 / 向量嵌入 / 其他，选项由 `/api/admin/model-kinds` 下发）与**支持的输入模态**（文本 / 图片 / 音频 / 视频多选，选项由 `/api/admin/modalities` 下发），前者展示到用户端「可用模型」，后者决定 auto 智能路由的覆盖匹配；另有 **auto 智能路由卡片**：可选 A「效果 + 速度」/ B「效果 + 费用」智能调度策略、配置定时拨测，并展示按当前策略打分排好的候选池，见 §2.3（高级设置，保留） |
+| `/admin/routes` | 模型路由 | 新增/编辑/启停/删除路由；全局路由与租户专属路由，别名→真实模型；**并可配置模型功能性质**（文本对话 / 图片理解 / 图片生成 / 视频生成 / 语音 / 向量嵌入 / 其他，选项由 `/api/admin/model-kinds` 下发）与**支持的输入模态**（文本 / 图片 / 音频 / 视频多选，选项由 `/api/admin/modalities` 下发），前者展示到用户端「可用模型」，后者决定 auto 智能路由的覆盖匹配；还可配置**能力类型**（chat / 图片生成 / 视频生成，选项由 `/api/admin/capabilities` 下发）、端点路径覆盖与按次点数，见 §2.4；另有 **auto 智能路由卡片**：可选 A「效果 + 速度」/ B「效果 + 费用」智能调度策略、配置定时拨测，并展示按当前策略打分排好的候选池，见 §2.3（高级设置，保留） |
 | `/admin/usage` | 用量看板 | 按天/按租户/按模型聚合，含 token、点数与费用，按天有曲线 |
 | `/admin/ledger` | 账本流水 | 手动充值、流水列表 |
 | `/admin/alerts` | 异常告警 | 余额低、单日用量 3 倍突增、上游 429 激增 |
@@ -46,6 +46,8 @@
 | 智谱 GLM | `https://open.bigmodel.cn/api/paas/v4` | 标准 | `https://open.bigmodel.cn/api/paas/v4/chat/completions` |
 
 订阅制方舟不支持 `GET /models`，请在后台「真实模型」里手动填 `ark-code-latest` 等套餐内模型名。厂商地址不要填 `/chat/completions`，网关自己会拼路径；改完路由缓存最多 5 秒后生效。
+
+**Agent Plan 的生图 / 生视频是独立端点，不是 `/chat/completions`**（官方 `console.volcengine.com/ark/.../docs/ark/agent-plan-personal-visual-models`）：图片生成 `POST /images/generations`、创建视频任务 `POST /contents/generations/tasks`、查询 `GET /contents/generations/tasks/{id}`、取消 `DELETE /contents/generations/tasks/{id}`。**这些完整 URL 绝不能填进厂商的「API 地址」**——`base_url` 只放版本根（`https://ark.cn-beijing.volces.com/api/plan/v3`），网关会按路由上的「能力类型」拼对应路径；填了完整端点会再拼一次客户端路径必然出错。按量端点 `https://ark.cn-beijing.volces.com/api/v3` 的后半段路径完全相同，因此切换通道只改 Base URL 与 Key。详见 §2.4。
 
 > **订阅套餐端点与按量端点不能混用模型名。** 套餐端点（`/api/plan/v3` / `/api/coding/v3`）只接受套餐支持清单里的模型名；把 `deepseek-flash`、`deepseek-chat` 这类按量别名当作「真实模型」填进去，上游会返回 `404 UnsupportedModel` / `does not support the agent plan feature`（附 `volcengine.com/docs/82379/2366394` 链接），网关原样透传，用户侧表现为「连接失败 404」。这类错误**不是**客户 Key、额度或地址问题。后台「简易设置」在订阅套餐端点的「真实模型」留空时会直接拒绝保存，保存后也会给出合规提醒。改通道时若换了新的真实模型名，务必在「套餐与价格」按该名字配好倍率并跑 `bash scripts/apply-pricing.sh --verify` ①——`internal/routing/routing.go` 按真实模型名关联价格行，漏配会走兜底倍率。官方明确 Agent/Coding Plan 的文本生成模型不可用于对外 API 调用，不建议作为生产上游。
 
@@ -97,10 +99,11 @@
 | PUT / DELETE | `/api/admin/providers/{id}` | 修改厂商（地址/协议/启停）/ 归档厂商并停用其 key 与路由 |
 | GET / POST | `/api/admin/providers/{id}/keys` | 厂商 key 列表（仅掩码）/ 加密写入新 key（明文只收一次） |
 | DELETE | `/api/admin/provider-keys/{id}` | 停用厂商 key |
-| GET / POST | `/api/admin/routes` | 路由列表（含 `model_kind` / `model_kind_label`）/ 新增路由（可带 `model_kind`） |
-| PUT / DELETE | `/api/admin/routes/{id}` | 修改路由（厂商/模型/优先级/启停/功能性质，`model_kind` 不传则保持原值）/ 删除路由 |
+| GET / POST | `/api/admin/routes` | 路由列表（含 `model_kind` / `capability` / `endpoint_path` / `credits_per_call`）/ 新增路由（可带功能性质、输入模态、能力类型、端点路径覆盖、按次点数） |
+| PUT / DELETE | `/api/admin/routes/{id}` | 修改路由（厂商/模型/优先级/启停/功能性质/输入模态/能力类型/端点路径覆盖/按次点数；指针字段不传则保持原值）/ 删除路由 |
 | GET | `/api/admin/model-kinds` | 模型功能性质清单（code / label / note），后台下拉与用户端筛选共用，文案唯一真源在 `internal/modelkind` |
 | GET | `/api/admin/modalities` | 输入模态清单（code / label / note），后台多选与用户端能力徽标共用，唯一真源在 `internal/modality` |
+| GET | `/api/admin/capabilities` | 能力类型清单（code / label / note / endpoint / path_template / async / billing / credit_note）与 Base URL 推荐值（Agent Plan 优先、方舟按量次之），唯一真源在 `internal/capability`，见 §2.4 |
 | GET | `/api/admin/auto-route/status` | auto 智能路由只读状态：开关、是否存在运营自建同名路由、当前策略与策略清单、拨测开关/间隔、已登记输入模态、按当前策略打分排好的候选池（别名 / 能力集合 / 倍率 / 效果·速度·省钱·总分 / 拨测样本 / 待适配模态），见 §2.3 |
 | PUT | `/api/admin/auto-route/config` | **后台可配置选择**智能调度策略（A `quality_speed` / B `quality_cost`）、定时拨测开关与间隔（60–3600s）；策略白名单校验，非法 400；保存后随路由缓存（默认 5s）生效，无需重启 |
 | GET / POST | `/api/admin/channels` | 通道列表（含 Key 掩码）/ 新增通道（自动建厂商、加密 Key、建路由） |
@@ -112,10 +115,14 @@
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| GET | `/v1/models` | 列出当前 Key 可调用的全部模型名（OpenAI 标准格式，供 OpenAI SDK / Cursor / OpenClaw 等兼容客户端自动发现；Claude Code 不走此接口）。每条附加 `kind` / `kind_label` 说明功能性质、`input_modalities` / `input_modality_labels` 说明支持的输入模态，标准客户端会忽略；两类查询各自独立轻量走库（与 `AvailableModels` 同过滤条件），失败时静默省略对应字段、不影响主列表；开关打开时额外列出内置虚拟别名 `auto`（智能路由，见 §2.3） |
-| POST | `/v1/chat/completions` | 对话补全，`model` 填上面的模型名（网关内部叫别名），支持 `stream: true` |
+| GET | `/v1/models` | 列出当前 Key 可调用的全部模型名（OpenAI 标准格式，供 OpenAI SDK / Cursor / OpenClaw 等兼容客户端自动发现；Claude Code 不走此接口）。每条附加 `kind` / `kind_label` 说明功能性质、`input_modalities` / `input_modality_labels` 说明支持的输入模态，标准客户端会忽略；两类查询各自独立轻量走库（与 `AvailableModels` 同过滤条件），失败时静默省略对应字段、不影响主列表；开关打开时额外列出内置虚拟别名 `auto`（智能路由，见 §2.3）；非 chat 能力由 `routing.CapabilityModels` 独立轻量查询补进列表，额外带 `capability` / `capability_label` / `endpoint` / `credits_per_call`，说明该别名该调哪个端点（见 §2.4） |
+| POST | `/v1/chat/completions` | 对话补全，`model` 填上面的模型名（网关内部叫别名），支持 `stream: true`；只解析 capability=chat 的路由 |
 | POST | `/v1/messages` | Anthropic Messages 端点，供 Claude Code / CC Switch 直连；按通道协议决定纯透传或双向转换，支持 SSE 流式与工具调用 |
 | POST | `/v1/messages/count_tokens` | Anthropic token 计数（本地估算，不发上游），避免 Claude Code 长上下文时报错 |
+| POST | `/v1/images/generations` | 图片生成，请求体 `model` 填 capability=image_generation 的别名，按次扣点（见 §2.4） |
+| POST | `/v1/contents/generations/tasks` | 创建视频生成任务，`model` 填 capability=video_generation 的别名，按次扣点 |
+| GET | `/v1/contents/generations/tasks` | 查询视频任务列表（不扣点） |
+| GET / DELETE | `/v1/contents/generations/tasks/{id}` | 查询 / 取消指定视频任务（不扣点）；用 `X-Aiporto-Model` 请求头或 `?model=` 锁定与创建时相同的通道 |
 
 #### 排障：502 `upstream unavailable`
 
@@ -152,7 +159,7 @@
 | GET | `/api/user/limits` | 用户中心额度面板：月/日点数、RPM、并发**四个维度全部账户级**限额与实时用量、Key 状态、重置时间、429 诊断；直接读 `gw:cr:*`（月/日）、`gw:rpm2:*`、`gw:conc2:*` 硬闸计数器，Redis 不可用时降级到 `usage_logs` 并标 `source=ledger`。另返回 `effective_multiplier`（实际扣点倍率）/ `fallback_multiplier` / `prehold_min` / `prehold_typical` / `blocked_keys`，用于诊断「进度条未满但剩余不足一次预扣」的 `429 daily_credits`。**限额取 `plans`（唯一真源），与 `auth.go` 鉴权同源**；所有查询由登录会话推导租户 |
 | GET | `/api/user/usage?days=` | 用户中心用量与账单：本计费周期总览（含点数）、按天、按模型、充值记录；从登录会话推导租户。**`overview.month_credits` 与 `/api/user/limits` 的 `monthly.used` 完全同源**（共用 `currentCycleCredits`：同一 `quota.CreditPeriod` 周期 + 同一 Redis 硬闸计数器），因此「额度与用量」与「账单总览」百分比一致，不再出现「额度没用完、账单 100%」。周期边界由 Go 传入（`$2/$3/$4`），不再用 DB 的 `date_trunc('month', now())`；`credits` 不与 `model_pricing` JOIN，避免同名价格行放大点数。另返回 `billing_period_start` / `monthly_reset_at` / `credits_source` / `ledger_month_credits`（账单口径，仅诊断）。费用与 token 仍是已入账账单口径，与实时点数可能略有差异 |
 | GET | `/api/user/usage.csv?days=` | 用户中心按天用量 CSV 导出（含 `credits` 列） |
-| GET | `/api/user/models` | 可调用的全部模型（别名/真实模型/厂商/优先级 + `kind` / `kind_label` / `kind_note` 功能性质 + `input_modalities` / `input_modality_labels` 输入模态），与网关 `/v1/models` 同口径；另返回顶层 `kinds` / `modalities` 清单供筛选与图例；开关打开时额外注入内置虚拟别名 `auto`（标签「智能路由」，见 §2.3）；**`provider` 白标映射为 `Aiporto 智港`**，不下发上游厂商编号（运营后台 `/api/admin/*` 仍见真实 `upstream_providers.code`） |
+| GET | `/api/user/models` | 可调用的全部模型（别名/真实模型/厂商/优先级 + `kind` / `kind_label` / `kind_note` 功能性质 + `input_modalities` / `input_modality_labels` 输入模态），与网关 `/v1/models` 同口径；另返回顶层 `kinds` / `modalities` 清单供筛选与图例；每行还带 `capability` / `capability_label` / `endpoint`（该别名该调哪个端点）与非 chat 能力的 `credits_per_call`，见 §2.4；开关打开时额外注入内置虚拟别名 `auto`（标签「智能路由」，见 §2.3）；**`provider` 白标映射为 `Aiporto 智港`**，不下发上游厂商编号（运营后台 `/api/admin/*` 仍见真实 `upstream_providers.code`） |
 | GET | `/api/user/upgrade/quotes` | 所有可售套餐的实付报价：高于当前档 `order_kind=upgrade` + 补差价明细，低于当前档 `order_kind=downgrade` + `downgrade.effective_at` / `note`（0 元、下周期生效），同档 / 币种不一致标 `unavailable`；首次购买全额月费。另返回 `billing_period_start` / `monthly_reset_at` / `period_anchored`，以及 `price_source`（`plan` / `order` / `missing`）：**当前套餐月费 <= 0（存量遗留套餐）时，用最近一笔 paid 订单实收金额还原旧套餐月费**并返回 `price_note`；取不到则返回 `warning`，避免「抵扣 ¥0、实付=新套餐全价」被误认为补差价没计算。前端 `/plans` 报价接口失败会显式报错并可重试，不再静默按原价展示 |
 | POST | `/api/user/orders` | 下单（服务端判定 `purchase` / `upgrade` / `downgrade`，金额由服务端算出，不接受前端传入；降级 0 元、不走支付渠道，落单即 `paid` 并写 `subscriptions.pending_plan_id` / `pending_effective_at`；升级把计价快照固化进 `orders.upgrade_meta`） |
 | GET | `/api/user/orders` | 我的订单（含 `order_kind`：purchase / upgrade / downgrade；纯购买记录） |
@@ -251,19 +258,54 @@ m_out = k × 官方按量输出单价
 | 列表注入 | `GET /v1/models` 与 `/api/user/models` 额外列出 `auto`（`kind=other`、标签「智能路由」、`input_modalities` 为已登记模态）；运营自建了同名真实路由时以运营配置为准（`ErrAutoOff`），不注入也不接管 |
 | 端点能力真源 | `routing.autoSupportedModalities` + `EnableModalities` / `SupportedModality` / `SupportedModalities`，默认只登记端点能承接的 `text` / `image`；后台状态接口的 `supported_modalities` 与每个候选的 `pending` 都取这份，不各写一份清单 |
 | 策略配置 | `PUT /api/admin/auto-route/config` 保存 A/B 策略、拨测开关与间隔；`autostrategy.SelectSQL` 是网关 / 后台 / 用户端共用的读取口径，`LoadAutoConfig` 失败回退默认 B。保存后随路由缓存（默认 5s）生效，**无需重启** |
-| 定时拨测 | `internal/routing/probe.go` 对每条启用路由发极小可校验请求，指数平滑累积 `route_probe_results`（013 迁移）；开关与间隔来自配置表，默认开启、300s、并发 4、单条 12s 超时。**不写 usage_logs、不扣客户点数、不进账本**，只更新评分表 |
+| 定时拨测 | `internal/routing/probe.go` 对每条启用的 **chat 能力**路由发极小可校验请求（非对话能力走 §2.4 独立端点，不参与拨测），指数平滑累积 `route_probe_results`（013 迁移）；开关与间隔来自配置表，默认开启、300s、并发 4、单条 12s 超时。**不写 usage_logs、不扣客户点数、不进账本**，只更新评分表 |
 | 开关 | `.env` 的 `AUTO_ROUTE_ENABLED`（默认 `true`），改后重启网关；后台 `/admin/routes` 的「auto 智能路由」卡片与 `GET /api/admin/auto-route/status` 展示开关、当前策略与策略清单、拨测设置、按策略排好的候选池（含各维度分数与拨测样本），以及「已就绪 / 已入队 · 音频/视频 待端点适配 / 效果偏低」状态 |
 
-**端点边界与「后来加模型」的设计（重要）**：网关只有 `/v1/chat/completions` 与 `/v1/messages`，上游路径原样透传、token 从响应 `usage` 里取。音频 / 视频**输入**需要上游端点与网关协议兼容，现在接不住；请求真的需要未登记模态时返回 400 明确报错（`ErrAutoUnsupportedModality`），**绝不静默落到只支持文本的模型上**。
+**端点边界与「后来加模型」的设计（重要）**：auto 只作用于对话链路（`/v1/chat/completions` 与 `/v1/messages`），上游路径原样透传、token 从响应 `usage` 里取；§2.4 的生图 / 生视频是另一套独立端点与按次计费，不进 auto 候选池。音频 / 视频**输入**（对话里的多模态输入）需要上游端点与网关协议兼容，现在接不住；请求真的需要未登记模态时返回 400 明确报错（`ErrAutoUnsupportedModality`），**绝不静默落到只支持文本的模型上**。注意这与「输出侧生成视频」是两件事：生视频模型上架后走 `/v1/contents/generations/tasks`，不属于 auto 的能力闸范围。
 
 这里刻意把**两件事解耦**，保证「以后后台增加模型，auto 也能自动把新模型算入队列」：
 
 1. **加模型是运营的日常操作，不需要改代码。** `pickAutoCandidates` 与后台 `autoRouteStatusSQL` 都按 `input_modalities` 动态取能力集合，没有任何模型名 / 模态白名单；运营在 `/admin/routes` 新增路由、勾好支持的输入模态并在「套餐与价格」配好倍率后，新模型最迟一个缓存周期就进入候选池，状态卡片自动多出一行并按倍率参与覆盖匹配。`internal/modality` 的 4 类清单、用户端 `modalities` 与能力徽标也已包含 audio / video，新增模型无需动前端映射。
 2. **能不能真的被选中，由端点能力表决定，而不是把模态种类写死在 auto 里。** `autoSupportedModalities` 默认只登记 `text` / `image`；标注了 audio / video 的模型虽已入池，状态卡片标「已入队 · audio/video 待端点适配」，请求需要这些模态时 `SupportedModality` 拒绝放行。将来适配音频 / 视频输入端点后，只需在 `cmd/gateway/main.go` 调一次 `routing.EnableModalities(modality.Audio, modality.Video)` 登记能力：候选选择、场景放行、后台状态卡片、用户端清单全自动跟进，`auto.go` 的挑选逻辑和计费链路一行都不用改。`X-Aiporto-Kind` 显式覆盖已采信全部已登记模态代码，补端点后无需重写识别层。
 
-**因此**：现在没有多模态 / 视频生成模型不是设计限制，只是还没上架；上架后它会自动出现在 auto 候选池里。当前 63 行价格表里没有任何 image / video 类模型（唯一的 `qwen3-vl-plus` 属图片理解），上架到能真正调用之间，还差一次端点适配，这与「自动入队」不是同一件事。
+**因此**：支持图片等多模态**输入**的对话模型上架后会自动出现在 auto 候选池里，这不是设计限制，只是还没上架；上架到能真正调用之间，还差一次输入端点适配，这与「自动入队」不是同一件事。当前 63 行价格表里没有任何 image / video 类输出模型（唯一的 `qwen3-vl-plus` 属图片理解）；将来上架生图 / 生视频模型时，按 §2.4 选好能力类型即可走独立端点，不会误入 auto。
 
 两个需要向用户说明的边界：没有模型能覆盖所需模态时明确报错而非回落文本；故障转移切到更贵的模型时，结算按实际命中模型扣点，因此 auto 是「尽量选便宜」而非「锁定最低价」。计费周期、四维度额度与白标口径都不受 auto 影响。
+
+### 2.4 能力端点：生图 / 生视频（2026-12-14，014 迁移）
+
+**问题**：火山方舟 Agent Plan 的图片生成与视频生成不走 `/chat/completions`，而是版本化 Base URL 之后的独立路径：图片 `POST /images/generations`；视频 `POST /contents/generations/tasks` 创建异步任务、`GET /contents/generations/tasks/{id}` 轮询、`DELETE /contents/generations/tasks/{id}` 取消（官方「视觉模型」文档）。按量端点 `/api/v3` 的后半段路径**完全相同**。
+
+**配置模型（两层正交）**，这是「怎样配置进去才合理」的答案：
+
+| 层 | 配在哪 | 填什么 |
+| --- | --- | --- |
+| ① 厂商层（版本根） | `upstream_providers.base_url`，在「厂商管理」配 | `https://ark.cn-beijing.volces.com/api/plan/v3`（主力，Agent Plan 专属 Key）或 `https://ark.cn-beijing.volces.com/api/v3`（少数按量通道）。**绝不填完整端点 URL**：`proxy.go` 的转发是 `base_url + 路径`，填完整 URL 会再拼一次客户端路径 |
+| ② 路由层（能力路径模板） | `/admin/routes` 每条路由的「能力类型」+ 可选「端点路径覆盖」+「按次点数」 | 选 `image_generation` / `video_generation`，路径模板由 `internal/capability` 内置；只有上游路径不同才填相对路径（以 `/` 开头，不能带 `://`） |
+
+因为每条路由自己指向厂商，「大部分走 Agent Plan、少数走按量」可以逐条混配；切换通道只改 Base URL 与 Key，路径模板一行都不用动。官方还明确要求 Agent Plan 必须用**专属 API Key**（其他方舟 Key 会调用失败或产生后付费额外费用），且文本生成模型不可用于对外 API 调用、非 AI 工具里用专属 Base URL 与 Key 可能被判定为滥用导致套餐停用或账号封禁——**对外售卖的生产通道建议用按量端点**，`subscriptionChannelWarning` 已给同样提醒。
+
+| 能力 | 网关对外端点 | 上游路径模板（相对 base_url） | 计费 |
+| --- | --- | --- | --- |
+| `chat`（默认） | `/v1/chat/completions` | `/chat/completions` | token 倍率（`model_pricing`） |
+| `image_generation` | `/v1/images/generations` | `/images/generations` | 按次固定点数（`credits_per_call`） |
+| `video_generation` | `/v1/contents/generations/tasks` + `/{id}` 查询/取消 | `/contents/generations/tasks` + `/{taskID}` | 按次固定点数，**仅创建时扣** |
+
+`migrations/014_capability_endpoints.sql` 幂等给 `routing_rules` 加 `capability`（默认 `chat`，存量行为不变，不回填）、`endpoint_path`（NULL = 内置模板）、`credits_per_call`（0 = 未配置），**迁移必须先于代码部署**。`internal/capability` 是能力代码、路径模板、中文文案、Base URL 推荐与校验的唯一真源，`GET /api/admin/capabilities` 下发，前端不写映射。
+
+实现要点：
+
+| 点 | 做法 |
+| --- | --- |
+| 端点分流 | `internal/server/server.go` 在通配 `/v1/*` 之前注册 5 条能力路由；`internal/proxy/endpoints.go` 的 `serveCapability` 与 chat 的 `ServeHTTP` 完全分开：不解析 `messages`、不做 SSE 聚合 / 协议转换、不做故障转移（异步任务 ID 绑定通道） |
+| 路由解析 | `routing.ResolveCapability` 用独立轻量 SQL 按 `(capability, 别名)` 找路由并解密 Key；`capability.UpstreamURL` 拼 `base_url + 路径模板`，**不调用** `util.UpstreamPath`，也不改 `routesSQL` 的列数与 Scan 顺序 |
+| 能力闸 | `routesSQL`、`probeTargetsSQL`、`autoProbeScoresSQL`、`autoRouteStatusSQL` 都加 `capability = 'chat'`：生图 / 生视频路由不进 chat 计费、不被拨测器按对话探针误判、不参与 auto 候选池；`TestCapabilityGateIsChatOnly` 锁死 |
+| 按次计费 | `quota.AcquireFixedCredits` 复用同一段 Lua（日 / 月额度闸、RPM、并发占位一致），`SettleCredits` 在**上游受理成功**时按 `credits_per_call` 落账、失败全额退回；写一条 `usage_logs`（`credits` = 实际点数、`credit_multiplier_snapshot` = 0、token 列为 0）。与 token 倍率 / `model_pricing` 完全无关 |
+| 异步任务 | 视频创建成功后扣一次，查询 / 列表 / 取消不扣；响应头 `X-Aiporto-Capability-Model` 回显选中别名，后续轮询用 `X-Aiporto-Model` 请求头或 `?model=` 带上它锁定同一条通道。该控制头列入 `copyRequestHeaders` 跳过名单，绝不透传上游 |
+| 按次点数配置 | 官方生图 / 生视频按**积分抵扣系数**（像素档、分辨率、时长、是否含视频输入）计费，没有 token 概念；建议按该模型最高抵扣系数定，避免 2K 图 / 4K 视频亏本。留 0 时网关明确拒绝调用，不免费放行 |
+| 用户可见 | `/api/user/models`、`GET /v1/models` 与用户端 `/models` 增加 `capability` / `endpoint` / `credits_per_call` 字段，说明每个别名该调哪个端点；标签文案仍取自 `internal/capability`，白标 `Aiporto 智港` 不变 |
+
+**上线步骤**：跑完整 `bash scripts/update.sh`（含 014 迁移，迁移先行）→ 在「厂商管理」确认 Base URL 是版本根并绑对专属 / 按量 Key → 在「模型路由」给生图 / 生视频路由选能力类型、按需填端点路径覆盖、配按次点数 → 用 `X-Aiporto-Capability-Model` 与账单核对一次创建 + 轮询链路。后台「能力端点配置」卡片会列出 Base URL 推荐值、三种能力的路径模板与按次计费说明。
 
 ## 3. 两条硬约束怎么保证
 

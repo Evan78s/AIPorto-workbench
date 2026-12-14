@@ -89,6 +89,7 @@ func (a *API) Mount(r chi.Router, extra ...func(chi.Router)) {
 			r.Get("/routes", a.listRoutes)
 			r.Get("/model-kinds", a.listModelKinds)
 			r.Get("/modalities", a.listModalities)
+			r.Get("/capabilities", a.listCapabilities)
 			// auto 智能路由：只读状态（开关、策略、拨测设置与候选池）+ 后台策略配置。
 			r.Get("/auto-route/status", a.autoRouteStatus)
 			r.Put("/auto-route/config", a.updateAutoRouteConfig)

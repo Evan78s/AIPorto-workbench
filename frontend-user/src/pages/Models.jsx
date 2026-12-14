@@ -12,7 +12,7 @@ import { DISPLAY_PROVIDER } from '../branding'
 function groupByAlias(rows) {
   const map = new Map()
   for (const row of rows) {
-    if (!map.has(row.alias)) map.set(row.alias, { models: new Set(), kinds: new Map(), modalities: new Map() })
+    if (!map.has(row.alias)) map.set(row.alias, { models: new Set(), kinds: new Map(), modalities: new Map(), capabilities: new Map() })
     const g = map.get(row.alias)
     if (row.model) g.models.add(row.model)
     const code = row.kind || 'text'
@@ -21,6 +21,15 @@ function groupByAlias(rows) {
         code,
         label: row.kind_label || '文本对话',
         note: row.kind_note || '',
+      })
+    }
+    const cap = row.capability || 'chat'
+    if (!g.capabilities.has(cap)) {
+      g.capabilities.set(cap, {
+        code: cap,
+        label: row.capability_label || '对话与文本生成',
+        endpoint: row.endpoint || '/v1/chat/completions',
+        credits: row.credits_per_call || 0,
       })
     }
     const labels = row.input_modality_labels || []
@@ -34,6 +43,7 @@ function groupByAlias(rows) {
     models: [...g.models],
     kinds: [...g.kinds.values()],
     modalities: [...g.modalities.entries()].map(([code, label]) => ({ code, label })),
+    capabilities: [...g.capabilities.values()],
   }))
 }
 
@@ -157,6 +167,10 @@ export default function Models() {
                   <div className="model-meta">
                     <div><span>真实模型</span>{g.models.join(' / ')}</div>
                     <div><span>厂商</span>{DISPLAY_PROVIDER}</div>
+                    {g.capabilities.map((c) => (
+                      <div key={c.code}><span>调用端点</span><code>{c.endpoint}</code>
+                        {c.credits ? ` · ${c.credits} 点/次` : ''}</div>
+                    ))}
                   </div>
                   {g.kinds.some((k) => k.note) && (
                     <p className="kind-note">{g.kinds.filter((k) => k.note).map((k) => k.note).join(' ')}</p>
@@ -172,7 +186,13 @@ export default function Models() {
               用你的 API Key 调用 <code>POST /v1/chat/completions</code>，把 <code>model</code> 填成上面的别名。
               也可以调用 <code>GET /v1/models</code> 让程序自动获取当前可用模型列表；该列表的每条记录同样附带
               <code>kind</code> / <code>kind_label</code> 与 <code>input_modalities</code> / <code>input_modality_labels</code>，
-              可直接用来判断模型能力与支持的输入模态。
+              可直接用来判断模型能力与支持的输入模态；<code>endpoint</code> / <code>capability</code> 字段说明该别名该调哪个端点。
+            </p>
+            <p className="muted">
+              标注了「图片生成 / 视频生成」等能力的模型<strong>不走对话端点</strong>：生图用
+              <code>POST /v1/images/generations</code>，生视频用 <code>POST /v1/contents/generations/tasks</code> 创建任务后
+              轮询 <code>GET /v1/contents/generations/tasks/{'{id}'}</code>，按次扣点（创建时扣一次，查询 / 取消不扣）。
+              请求体里的 <code>model</code> 仍填上面的别名；后续轮询可用 <code>X-Aiporto-Model</code> 请求头指定同一条通道。
             </p>
             <p className="muted">
               还没有 API Key？先到 <Link to="/plans">选择套餐</Link>，支付后到 <Link to="/keys">API Key 页</Link> 领取（一个账户只有一把）。

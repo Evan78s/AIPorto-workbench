@@ -251,6 +251,14 @@ func (l *Limiter) AcquireSplit(ctx context.Context, id auth.Identity, reqID stri
 	return l.acquireCredits(ctx, id, reqID, EstimateCreditsSplit(estimateIn, estimateOut, mIn, mOut))
 }
 
+// AcquireFixedCredits 是「按次固定点数」能力的预扣入口（生图 / 创建视频任务）。
+// 与 token 倍率无关：直接把运营配置的点数交给同一段 Lua，日 / 月额度闸、RPM、
+// 并发占位完全一致；结算时用 SettleCredits(bg, id, reqID, hold, actual) 校正。
+// 上游失败时 actual=0，预扣全额退回；成功时 actual=hold。
+func (l *Limiter) AcquireFixedCredits(ctx context.Context, id auth.Identity, reqID string, credits int) (Decision, error) {
+	return l.acquireCredits(ctx, id, reqID, credits)
+}
+
 func (l *Limiter) acquireCredits(ctx context.Context, id auth.Identity, reqID string, estCredits int) (Decision, error) {
 	now := time.Now()
 	midnight := nextMidnight(now)
