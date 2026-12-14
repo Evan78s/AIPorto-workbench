@@ -20,15 +20,15 @@ func TestResolveAutoModelPassthrough(t *testing.T) {
 	}
 }
 
-func TestResolveAutoModelRejectsUnsupportedKind(t *testing.T) {
-	h := &Handler{} // 不受支持的场景在 AutoAlias 之前就被拦下，不需要真实 Router
-	for _, kind := range []string{"image", "video", "audio", "embedding", "other"} {
+func TestResolveAutoModelRejectsUnsupportedModality(t *testing.T) {
+	h := &Handler{} // 未适配的模态在 AutoAlias 之前就被拦下，不需要真实 Router
+	for _, modality := range []string{"audio", "video", "text,audio", "vision,video"} {
 		r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{}`))
-		r.Header.Set(routing.AutoKindHeader, kind)
+		r.Header.Set(routing.AutoKindHeader, modality)
 		_, _, err := h.resolveAutoModel(r, "tenant-1", routing.AutoAliasName,
 			[]byte(`{"model":"auto","messages":[{"role":"user","content":"hi"}]}`))
-		if !errors.Is(err, routing.ErrAutoUnsupportedKind) {
-			t.Fatalf("kind %q should be rejected, got %v", kind, err)
+		if !errors.Is(err, routing.ErrAutoUnsupportedModality) {
+			t.Fatalf("modality %q should be rejected, got %v", modality, err)
 		}
 	}
 }

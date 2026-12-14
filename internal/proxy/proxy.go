@@ -16,6 +16,7 @@ import (
 	"aiporto/internal/branding"
 	"aiporto/internal/metering"
 	"aiporto/internal/metrics"
+	"aiporto/internal/modality"
 	"aiporto/internal/modelkind"
 	"aiporto/internal/quota"
 	"aiporto/internal/routing"
@@ -61,13 +62,16 @@ func (h *Handler) ServeModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kinds, _ := h.router.ModelKinds(r.Context(), identity.TenantID)
+	mods, _ := h.router.ModelModalities(r.Context(), identity.TenantID)
 	type modelObject struct {
-		ID        string `json:"id"`
-		Object    string `json:"object"`
-		Created   int64  `json:"created"`
-		OwnedBy   string `json:"owned_by"`
-		Kind      string `json:"kind,omitempty"`
-		KindLabel string `json:"kind_label,omitempty"`
+		ID                  string   `json:"id"`
+		Object              string   `json:"object"`
+		Created             int64    `json:"created"`
+		OwnedBy             string   `json:"owned_by"`
+		Kind                string   `json:"kind,omitempty"`
+		KindLabel           string   `json:"kind_label,omitempty"`
+		InputModalities     []string `json:"input_modalities,omitempty"`
+		InputModalityLabels []string `json:"input_modality_labels,omitempty"`
 	}
 	data := make([]modelObject, 0, len(aliases))
 	for _, alias := range aliases {
@@ -75,6 +79,12 @@ func (h *Handler) ServeModels(w http.ResponseWriter, r *http.Request) {
 		if code, ok := kinds[alias]; ok {
 			info := modelkind.Lookup(code)
 			obj.Kind, obj.KindLabel = info.Code, info.Label
+		}
+		if caps, ok := mods[alias]; ok {
+			obj.InputModalities = modality.NormalizeSet(caps)
+			for _, m := range obj.InputModalities {
+				obj.InputModalityLabels = append(obj.InputModalityLabels, modality.Lookup(m).Label)
+			}
 		}
 		data = append(data, obj)
 	}
@@ -89,9 +99,15 @@ func (h *Handler) ServeModels(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !exists {
+			autoMods := routing.SupportedModalities()
+			autoLabels := make([]string, 0, len(autoMods))
+			for _, m := range autoMods {
+				autoLabels = append(autoLabels, modality.Lookup(m).Label)
+			}
 			data = append(data, modelObject{ID: routing.AutoAliasName, Object: "model",
 				Created: time.Now().Unix(), OwnedBy: branding.ProviderName,
-				Kind: "other", KindLabel: "智能路由"})
+				Kind: "other", KindLabel: "智能路由",
+				InputModalities: autoMods, InputModalityLabels: autoLabels})
 		}
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -99,7 +115,7 @@ func (h *Handler) ServeModels(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
 }
 
-// resolveAutoModel 把 auto 虚拟别名改写成按请求场景选中的目标别名。
+// resolveAutoModel 把 auto 虚拟别名改写成按请求所需输入模态选中的目标别名。
 // 关键：只改「交给 Resolve 的名字」，不改 model 本身——账单 model_alias 与客户端响应里
 // 仍应是用户实际填的 auto，真正扣费的模型由 Resolve 返回的候选倍率与 model_resolved 决定。
 // 因此整条预扣 / 结算 / 用量日志链路零改动，计费天然按切换到的模型走。
@@ -108,18 +124,23 @@ func (h *Handler) resolveAutoModel(r *http.Request, tenantID, requested string, 
 	if requested != routing.AutoAliasName {
 		return requested, "", nil
 	}
-	kind := routing.DetectKind(body, r.Header.Get(routing.AutoKindHeader))
-	if !routing.SupportedAutoKind(string(kind)) {
-		return requested, "", fmt.Errorf("%w: %q (gateway currently serves text and vision only; image/video generation needs a dedicated endpoint)",
-			routing.ErrAutoUnsupportedKind, kind)
+	required := routing.DetectModalities(body, r.Header.Get(routing.AutoKindHeader))
+	for _, m := range required {
+		if !routing.SupportedModality(m) {
+			return requested, "", fmt.Errorf("%w: %q (gateway currently serves text and image input only; audio/video input needs endpoint adaptation)",
+				routing.ErrAutoUnsupportedModality, m)
+		}
 	}
-	target, err := h.router.AutoAlias(r.Context(), tenantID, string(kind))
+	target, err := h.router.AutoAlias(r.Context(), tenantID, required)
 	if errors.Is(err, routing.ErrAutoOff) {
 		// 开关关闭或运营自建了同名路由：按普通别名交给 Resolve 处理。
 		return requested, "", nil
 	}
+	if errors.Is(err, routing.ErrAutoUnsupportedModality) {
+		return requested, "", err
+	}
 	if err != nil {
-		return requested, "", fmt.Errorf("auto route: %w, contact the operator to enable a model for this scenario", routing.ErrAutoNoTarget)
+		return requested, "", fmt.Errorf("auto route: %w, contact the operator to add a model covering these input modalities", routing.ErrAutoNoTarget)
 	}
 	return target, target, nil
 }
@@ -150,7 +171,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	resolveModel, autoSelected, autoErr := h.resolveAutoModel(r, identity.TenantID, model, body)
 	if autoErr != nil {
 		code := http.StatusNotFound
-		if errors.Is(autoErr, routing.ErrAutoUnsupportedKind) {
+		if errors.Is(autoErr, routing.ErrAutoUnsupportedModality) {
 			code = http.StatusBadRequest
 		}
 		writeError(w, code, autoErr.Error())
@@ -395,7 +416,7 @@ func (h *Handler) ServeMessages(w http.ResponseWriter, r *http.Request) {
 	resolveModel, autoSelected, autoErr := h.resolveAutoModel(r, identity.TenantID, model, body)
 	if autoErr != nil {
 		code := http.StatusNotFound
-		if errors.Is(autoErr, routing.ErrAutoUnsupportedKind) {
+		if errors.Is(autoErr, routing.ErrAutoUnsupportedModality) {
 			code = http.StatusBadRequest
 		}
 		writeAnthropicError(w, code, anthropicErrBody(autoErr.Error()))

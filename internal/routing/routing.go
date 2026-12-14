@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"aiporto/internal/config"
+	"aiporto/internal/modality"
 	"aiporto/internal/modelkind"
 	"aiporto/internal/util"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -74,9 +75,9 @@ type route struct {
 type cacheEntry struct {
 	at     time.Time
 	routes map[string][]route
-	// auto 是「功能性质 → 本次缓存快照下最便宜的可用别名」，由 pickAutoAliases 算出。
+	// auto 是按倍率排好的候选池（别名 + 成本 + 支持的输入模态），由 pickAutoCandidates 算出。
 	// 与 routes 同一份缓存一起刷新，auto 请求不会额外产生数据库查询。
-	auto map[string]string
+	auto []AutoCandidate
 }
 
 type Router struct {
@@ -212,6 +213,39 @@ func (r *Router) ModelKinds(ctx context.Context, tenantID string) (map[string]st
 			return nil, err
 		}
 		out[alias] = modelkind.Normalize(kind)
+	}
+	return out, rows.Err()
+}
+
+// ModelModalities 返回该租户可调用别名的「支持的输入模态集合」（alias → 模态代码数组）。
+// 过滤条件与 AvailableModels / routesFor 完全一致，只是额外带出运营配置的 input_modalities；
+// 单独走一条轻量 SQL，不复用 routesFor 缓存，避免改动计费热路径 routesSQL 的列数与 Scan 顺序。
+// 同一别名多路由时取「租户专属优先、其次优先级数字最小」的一条，与路由选择口径一致。
+// 读取侧用 modality.NormalizeSet 兜底（空 / 脏数据 / NULL 一律按 {text}），
+// 调用方应容忍查询失败（降级为全 {text}），不阻断正常路由与计费。
+func (r *Router) ModelModalities(ctx context.Context, tenantID string) (map[string][]string, error) {
+	rows, err := r.pg.Query(ctx, `
+		SELECT DISTINCT ON (rr.model_alias) rr.model_alias,
+		       COALESCE(rr.input_modalities, ARRAY['text']::text[])
+		FROM routing_rules rr
+		JOIN upstream_providers p ON p.id = rr.provider_id AND p.status = 'active'
+		WHERE rr.enabled = true
+		  AND (rr.tenant_id IS NULL OR rr.tenant_id = $1)
+		  AND EXISTS (SELECT 1 FROM upstream_keys k
+		              WHERE k.provider_id = p.id AND k.status = 'active')
+		ORDER BY rr.model_alias, (rr.tenant_id IS NULL) ASC, rr.priority ASC`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string][]string)
+	for rows.Next() {
+		var alias string
+		var mods []string
+		if err := rows.Scan(&alias, &mods); err != nil {
+			return nil, err
+		}
+		out[alias] = modality.NormalizeSet(mods)
 	}
 	return out, rows.Err()
 }
@@ -367,15 +401,13 @@ func (r *Router) routesFor(ctx context.Context, tenantID string) (map[string][]r
 		return nil, err
 	}
 
-	// 顺带算一次「各功能性质下最便宜的可用别名」，与路由共用同一 TTL 缓存。
-	// ModelKinds 走独立轻量 SQL（与 AvailableModels 同过滤条件），查询失败时 auto 为空，
-	// 结果是 auto 请求返回 ErrAutoNoTarget，绝不影响正常路由与计费。
-	var auto map[string]string
+	// 顺带构建 auto 候选池：按倍率排好的「别名 + 支持的输入模态」列表，与路由共用同一 TTL 缓存。
+	// ModelModalities 走独立轻量 SQL（与 AvailableModels 同过滤条件），查询失败时按全 {text}
+	// 兜底，仍不影响正常路由与计费；关闭开关时不给计费热路径多加一次查询。
+	var auto []AutoCandidate
 	if r.autoEnabled {
-		// 关闭开关时不给计费热路径多加一次查询。
-		if kinds, err := r.ModelKinds(ctx, tenantID); err == nil {
-			auto = pickAutoAliases(result, kinds)
-		}
+		mods, _ := r.ModelModalities(ctx, tenantID)
+		auto = pickAutoCandidates(result, mods)
 	}
 	r.cache[tenantID] = cacheEntry{at: time.Now(), routes: result, auto: auto}
 	return result, nil

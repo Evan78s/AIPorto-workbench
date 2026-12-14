@@ -4,23 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"sort"
 	"strings"
 	"sync"
 
-	"aiporto/internal/modelkind"
+	"aiporto/internal/modality"
 )
 
 const (
 	// AutoAliasName 是网关内置的「智能路由」虚拟别名：它不对应 routing_rules 里的某一行，
-	// 而是在调用 Resolve 之前按请求场景改写成某个真实别名，从而复用原有路由与计费链路。
+	// 而是在调用 Resolve 之前按请求所需模态改写成某个真实别名，复用原有路由与计费链路。
 	// 之所以不用 routing_rules 里加一行来表示：一行路由的语义是
 	// 「别名 → 单个厂商 + 真实模型」，没有「按场景挑模型」的表达能力。
 	AutoAliasName = "auto"
 
-	// AutoKindHeader 允许客户端显式声明场景（如 image / video），供以后接入新端点时使用。
-	// 该头只在网关内消费，copyRequestHeaders 会把它加入跳过列表，绝不透传给上游。
+	// AutoKindHeader 允许客户端显式声明所需模态（逗号分隔，如 text,image），
+	// 兼容旧值 vision（映射为 image）。该头只在网关内消费，copyRequestHeaders
+	// 会把它加入跳过列表，绝不透传给上游。
 	AutoKindHeader = "X-Aiporto-Kind"
 
 	// AutoSelectedHeader 回显本次智能路由实际选中的别名，便于客户端复现与排查。
@@ -33,129 +35,162 @@ var (
 	// 调用方应把 model 原样交给 Resolve（后者可能命中运营自建的路由，也可能 404）。
 	ErrAutoOff = errors.New("auto routing not active")
 
-	// ErrAutoNoTarget 表示该场景下没有任何可用别名，连文本兜底都没有。
-	ErrAutoNoTarget = errors.New("no available model for auto route")
+	// ErrAutoNoTarget 表示没有任何可用模型能覆盖请求所需模态。
+	// 必须明确报错，绝不静默挑一个不支持该模态的模型（上游只会回一个莫名的 4xx）。
+	ErrAutoNoTarget = errors.New("no available model covering the requested input modalities")
 
-	// ErrAutoUnsupportedKind 表示客户端显式指定了当前端点承接不了的场景（如 image / video）。
-	// 必须明确报错，不能静默回落到文本模型让用户误以为在生图 / 生视频。
-	ErrAutoUnsupportedKind = errors.New("auto route: scenario not supported by this endpoint")
+	// ErrAutoUnsupportedModality 表示请求需要的输入模态，网关当前端点还没适配。
+	// 必须明确报错，不能静默回落到文本模型让用户以为在传音频 / 视频。
+	ErrAutoUnsupportedModality = errors.New("auto route: input modality not supported by this endpoint")
 )
 
-// autoEndpointKinds 是「网关当前已具备端点与协议能力」的场景集合，
-// 是 SupportedAutoKind / SupportedAutoKinds / 后台状态卡片的唯一真源。
+// autoSupportedModalities 是「网关当前端点与协议能承接的输入模态」集合，
+// 是 SupportedModality / SupportedModalities / 后台状态卡片的唯一真源。
 //
-// 为什么要单独一张能力表，而不是把模型种类写死在 auto 里：
-// 候选池（pickAutoAliases）本来就是数据驱动的——运营在后台新增一条路由并选好
-// model_kind，路由缓存刷新后该模型会自动进入对应场景的候选队列，无需改代码。
-// 但「进队列」不等于「能调用」：生图 / 生视频需要独立端点、请求协议与按次计费，
-// 现在的对话端点接不住。所以把「能不能被 auto 选中」交给这张端点能力表决定，
-// 两件事解耦：加模型是运营的日常操作，补端点才需要改代码。
+// 与候选池解耦：候选池（pickAutoCandidates）完全数据驱动，运营在后台新增模型并
+// 标好 input_modalities，路由缓存刷新后自动入池、参与覆盖匹配，无需改代码。
+// 但「入池」不等于「能调用」：音频 / 视频输入需要上游端点与网关协议兼容，
+// 现在接不住。所以把放行交给这张能力表，加模型是运营日常操作，补端点才需要改代码。
 //
-// 将来接入生图 / 生视频端点时，只需在 cmd/gateway/main.go 注册端点的同一处
-// 调用 EnableAutoKinds(modelkind.Image, modelkind.Video) 登记能力：
-// 新模型早已在队列里，登记后 auto 立刻会把它们纳入最便宜候选的选择，
-// 候选选择、场景放行、后台状态卡片、用户端清单全自动跟进，选择逻辑一行都不用改。
+// 将来适配音频 / 视频端点时，只需在 cmd/gateway/main.go 调一次
+// EnableModalities(modality.Audio, modality.Video) 登记能力：
+// 新模型早已在池里，登记后 auto 立刻会把它们纳入选择，挑选逻辑与计费链路一行不用改。
 var (
-	autoKindsMu       sync.RWMutex
-	autoEndpointKinds = map[string]bool{
-		string(modelkind.Text):   true,
-		string(modelkind.Vision): true,
+	autoModalitiesMu        sync.RWMutex
+	autoSupportedModalities = map[string]bool{
+		string(modality.Text):  true,
+		string(modality.Image): true,
 	}
 )
 
-// EnableAutoKinds 登记新增端点可承接的场景（幂等、只增不减）。
+// EnableModalities 登记新增端点可承接的输入模态（幂等、只增不减）。
 // 应在网关启动、任何请求进来之前调用；之后能力表只读。
-// 只接受 modelkind 已登记的类型代码，避免把能力放行到一个根本没有标签的场景。
-func EnableAutoKinds(kinds ...modelkind.Kind) {
-	autoKindsMu.Lock()
-	defer autoKindsMu.Unlock()
-	for _, k := range kinds {
-		if modelkind.IsValid(string(k)) {
-			autoEndpointKinds[string(k)] = true
+func EnableModalities(codes ...modality.Code) {
+	autoModalitiesMu.Lock()
+	defer autoModalitiesMu.Unlock()
+	for _, c := range codes {
+		if modality.IsValid(string(c)) {
+			autoSupportedModalities[string(c)] = true
 		}
 	}
 }
 
-// SupportedAutoKind 判断网关当前端点能否承接这个场景。
-// 网关只实现 /v1/chat/completions 与 /v1/messages 两个对话端点，上游路径原样透传、
-// token 从响应 usage 里取；图片生成 / 视频生成是另一套端点与异步任务协议，
-// 现在接不住。显式指定这些场景必须明确报错，不能静默回落到文本模型让用户以为在生图。
-// 注意不能用 Normalize：它把未知代码收敛成 text，会让非法场景被误判为已支持。
-func SupportedAutoKind(kind string) bool {
-	autoKindsMu.RLock()
-	defer autoKindsMu.RUnlock()
-	return autoEndpointKinds[strings.TrimSpace(kind)]
+// SupportedModality 判断网关当前端点能否承接这个输入模态。
+func SupportedModality(code string) bool {
+	autoModalitiesMu.RLock()
+	defer autoModalitiesMu.RUnlock()
+	return autoSupportedModalities[strings.TrimSpace(code)]
 }
 
-// SupportedAutoKinds 按 modelkind 的展示顺序返回已就绪的场景代码，
+// SupportedModalities 按 modality 的展示顺序返回已就绪的模态代码，
 // 供运营后台状态接口下发，避免后台与网关各写一份清单后漂移。
-func SupportedAutoKinds() []string {
-	autoKindsMu.RLock()
-	defer autoKindsMu.RUnlock()
-	out := make([]string, 0, len(autoEndpointKinds))
-	for _, info := range modelkind.All() {
-		if autoEndpointKinds[info.Code] {
+func SupportedModalities() []string {
+	autoModalitiesMu.RLock()
+	defer autoModalitiesMu.RUnlock()
+	out := make([]string, 0, len(autoSupportedModalities))
+	for _, info := range modality.All() {
+		if autoSupportedModalities[info.Code] {
 			out = append(out, info.Code)
 		}
 	}
 	return out
 }
 
-// visionBlockTypes 是 OpenAI / Anthropic 对话请求里「输入侧多模态」的 content block 类型。
-// 只包含识图类输入，不含 document / input_audio：它们没有对应的上架模型，误判会把请求
-// 送到一个更贵的视觉模型上，反而违背 auto「少花钱」的初衷。
-var visionBlockTypes = map[string]bool{
-	"image_url":   true,
-	"input_image": true,
-	"image":       true,
+// inputBlockModalities 把 OpenAI / Anthropic 对话请求里的 content block 类型
+// 映射到输入模态。只登记有明确含义的块；document 等无对应能力的块忽略，
+// 误判会把请求送到更贵的模型上，反而违背 auto「少花钱」的初衷。
+var inputBlockModalities = map[string]string{
+	"text":        string(modality.Text),
+	"image_url":   string(modality.Image),
+	"input_image": string(modality.Image),
+	"image":       string(modality.Image),
+	"input_audio": string(modality.Audio),
+	"audio":       string(modality.Audio),
+	"video_url":   string(modality.Video),
+	"input_video": string(modality.Video),
+	"video":       string(modality.Video),
 }
 
-// DetectKind 从请求体判定场景。explicit（AutoKindHeader）优先，但只采信已登记的类型代码；
-// 自动识别保守：只有明确看到图片类 content block 才判 Vision，其余一律 Text。
-// OpenAI 与 Anthropic 的 messages[].content 都支持「字符串或 block 数组」两种写法，
-// 因此这一份解析同时覆盖两个端点，不需要各写一套。
-func DetectKind(body []byte, explicit string) modelkind.Kind {
-	e := strings.TrimSpace(explicit)
-	if e != "" && modelkind.IsValid(e) {
-		return modelkind.Kind(e)
-	}
-	if hasVisionContent(body) {
-		return modelkind.Vision
-	}
-	return modelkind.Text
+// contentFieldModalities 兼容少数客户端省略 type、直接给字段的写法。
+var contentFieldModalities = map[string]string{
+	"image_url": string(modality.Image),
+	"image":     string(modality.Image),
+	"audio":     string(modality.Audio),
+	"video":     string(modality.Video),
 }
 
-func hasVisionContent(body []byte) bool {
+// DetectModalities 从请求体提取「这次需要哪些输入模态」。
+// explicit（AutoKindHeader，逗号分隔）优先并做兼容映射（vision → image）；
+// 自动识别解析 messages[].content 的 block 数组，OpenAI 与 Anthropic 共用这一份解析。
+// 识别不到任何模态时兜底为 {text}。
+func DetectModalities(body []byte, explicit string) []string {
+	if got := parseExplicitModalities(explicit); len(got) > 0 {
+		return got
+	}
+	found := map[string]bool{}
 	var req struct {
 		Messages []struct {
 			Content json.RawMessage `json:"content"`
 		} `json:"messages"`
 	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		return false
-	}
-	for _, m := range req.Messages {
-		// content 为纯字符串时 Unmarshal 到 slice 会失败，直接跳过。
-		var blocks []map[string]json.RawMessage
-		if err := json.Unmarshal(m.Content, &blocks); err != nil {
-			continue
+	if err := json.Unmarshal(body, &req); err == nil {
+		for _, m := range req.Messages {
+			// content 为纯字符串时 Unmarshal 到 slice 会失败，按文本处理。
+			var blocks []map[string]json.RawMessage
+			if err := json.Unmarshal(m.Content, &blocks); err != nil {
+				found[string(modality.Text)] = true
+				continue
+			}
+			for _, b := range blocks {
+				var t string
+				_ = json.Unmarshal(b["type"], &t)
+				if code, ok := inputBlockModalities[strings.ToLower(t)]; ok {
+					found[code] = true
+					continue
+				}
+				for field, code := range contentFieldModalities {
+					if _, ok := b[field]; ok && !strings.EqualFold(t, "text") {
+						found[code] = true
+					}
+				}
+			}
 		}
-		for _, b := range blocks {
-			var t string
-			_ = json.Unmarshal(b["type"], &t)
-			if visionBlockTypes[strings.ToLower(t)] {
-				return true
-			}
-			// 少数客户端省略 type，直接给 image_url / image 字段。
-			if _, ok := b["image_url"]; ok {
-				return true
-			}
-			if _, ok := b["image"]; ok && !strings.EqualFold(t, "text") {
-				return true
-			}
+	}
+	if len(found) == 0 {
+		found[string(modality.Text)] = true
+	}
+	return modality.NormalizeSet(mapKeys(found))
+}
+
+// parseExplicitModalities 解析显式场景头。兼容旧的 modelkind 值：
+// text/vision/image/video/audio 中 vision 映射为 image（旧语义是「图片理解」）。
+func parseExplicitModalities(explicit string) []string {
+	e := strings.TrimSpace(explicit)
+	if e == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, part := range strings.Split(e, ",") {
+		p := strings.ToLower(strings.TrimSpace(part))
+		if p == "vision" {
+			p = string(modality.Image)
+		}
+		if modality.IsValid(p) {
+			seen[p] = true
 		}
 	}
-	return false
+	if len(seen) == 0 {
+		return nil
+	}
+	return modality.NormalizeSet(mapKeys(seen))
+}
+
+func mapKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }
 
 // autoCostKey 是「这个别名大概多贵」的排序键，仅用于 auto 挑最便宜的目标，
@@ -167,21 +202,24 @@ func autoCostKey(rt route) float64 {
 	return rt.multiplier
 }
 
-// pickAutoAliases 按功能性质挑出每个场景最便宜的可用别名。
-// 纯函数，便于单测；输入来自 routesFor 缓存（已按 enabled / active 厂商 / 有密钥过滤）
-// 与 ModelKinds（routing_rules.model_kind），不新增表、不改 routesSQL 计费热路径。
-// 同一别名挂多条通道时取其中最小的倍率作为排序键；倍率相同按别名升序保证结果稳定。
-func pickAutoAliases(routes map[string][]route, kinds map[string]string) map[string]string {
-	type candidate struct {
-		alias string
-		cost  float64
-	}
-	byKind := make(map[string][]candidate)
+// AutoCandidate 是 auto 候选池里的一行：别名、排序键、支持的输入模态集合。
+// Capabilities 来自运营配置的 routing_rules.input_modalities（读取侧兜底 {text}）。
+type AutoCandidate struct {
+	Alias        string
+	Cost         float64
+	Capabilities []string
+}
+
+// pickAutoCandidates 构建按「有效倍率升序、别名升序」排好的候选池。
+// 纯函数，便于单测；输入来自 routesFor 缓存与 ModelModalities（独立轻量 SQL），
+// 不改 routesSQL 计费热路径、不给每次请求加查询。
+// 同一别名挂多条通道时取其中最小的倍率作为排序键。
+func pickAutoCandidates(routes map[string][]route, modalities map[string][]string) []AutoCandidate {
+	out := make([]AutoCandidate, 0, len(routes))
 	for alias, rts := range routes {
 		if alias == AutoAliasName || len(rts) == 0 {
 			continue
 		}
-		code := modelkind.Normalize(kinds[alias])
 		cost := math.Inf(1)
 		for _, rt := range rts {
 			if c := autoCostKey(rt); c > 0 && c < cost {
@@ -191,27 +229,35 @@ func pickAutoAliases(routes map[string][]route, kinds map[string]string) map[str
 		if math.IsInf(cost, 1) {
 			continue
 		}
-		byKind[code] = append(byKind[code], candidate{alias: alias, cost: cost})
-	}
-	out := make(map[string]string, len(byKind))
-	for code, list := range byKind {
-		sort.Slice(list, func(i, j int) bool {
-			if list[i].cost != list[j].cost {
-				return list[i].cost < list[j].cost
-			}
-			return list[i].alias < list[j].alias
+		out = append(out, AutoCandidate{
+			Alias:        alias,
+			Cost:         cost,
+			Capabilities: modality.NormalizeSet(modalities[alias]),
 		})
-		out[code] = list[0].alias
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Cost != out[j].Cost {
+			return out[i].Cost < out[j].Cost
+		}
+		return out[i].Alias < out[j].Alias
+	})
 	return out
 }
 
-// AutoAlias 返回该租户在指定场景下应当改写成哪个真实别名。
-// 目标别名来自与 routesFor 同 TTL 的缓存快照，因此不会给每次 auto 请求加一次数据库查询。
-// 场景没有对应模型时回落 Text；连文本模型都没有则返回 ErrAutoNoTarget。
-func (r *Router) AutoAlias(ctx context.Context, tenantID, kind string) (string, error) {
+// AutoAlias 返回该租户在「请求所需模态」下应当改写成哪个真实别名。
+// 匹配规则：请求所需集合 ⊆ 模型能力集合，在满足者里取倍率最低的（候选已按倍率排好）。
+// 不覆盖就明确报错，绝不静默挑一个不支持该模态的模型。
+// 目标来自与 routesFor 同 TTL 的缓存快照，不会给每次 auto 请求加一次数据库查询。
+func (r *Router) AutoAlias(ctx context.Context, tenantID string, required []string) (string, error) {
 	if !r.autoEnabled {
 		return "", ErrAutoOff
+	}
+	required = modality.NormalizeSet(required)
+	for _, m := range required {
+		if !SupportedModality(m) {
+			return "", fmt.Errorf("%w: %q (gateway currently serves text and image input only; audio/video needs endpoint adaptation)",
+				ErrAutoUnsupportedModality, m)
+		}
 	}
 	if _, err := r.routesFor(ctx, tenantID); err != nil {
 		return "", err
@@ -223,13 +269,9 @@ func (r *Router) AutoAlias(ctx context.Context, tenantID, kind string) (string, 
 	if len(e.routes[AutoAliasName]) > 0 {
 		return "", ErrAutoOff
 	}
-	code := modelkind.Normalize(kind)
-	if a := e.auto[code]; a != "" {
-		return a, nil
-	}
-	if code != string(modelkind.Text) {
-		if a := e.auto[string(modelkind.Text)]; a != "" {
-			return a, nil
+	for _, c := range e.auto {
+		if modality.Covers(c.Capabilities, required) {
+			return c.Alias, nil
 		}
 	}
 	return "", ErrAutoNoTarget
@@ -237,17 +279,3 @@ func (r *Router) AutoAlias(ctx context.Context, tenantID, kind string) (string, 
 
 // AutoEnabled 供 /v1/models 与后台状态接口判断是否把 auto 作为虚拟别名列出来。
 func (r *Router) AutoEnabled() bool { return r.autoEnabled }
-
-// AutoTargets 返回该租户各场景当前会选中的别名快照（后台状态展示用，只读缓存）。
-func (r *Router) AutoTargets(ctx context.Context, tenantID string) (map[string]string, error) {
-	if _, err := r.routesFor(ctx, tenantID); err != nil {
-		return nil, err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make(map[string]string, len(r.cache[tenantID].auto))
-	for k, v := range r.cache[tenantID].auto {
-		out[k] = v
-	}
-	return out, nil
-}

@@ -60,6 +60,21 @@ export default function Workbench() {
     }
     return m
   }, [models])
+  // 支持的输入模态同样按别名合并去重，文案由后端下发（与 /models 页同源）。
+  const modalityByAlias = useMemo(() => {
+    const m = new Map()
+    for (const r of models) {
+      if (!m.has(r.alias)) m.set(r.alias, [])
+      const codes = r.input_modalities || []
+      const labels = r.input_modality_labels || []
+      codes.forEach((code, i) => {
+        if (!m.get(r.alias).some((x) => x.code === code)) {
+          m.get(r.alias).push({ code, label: labels[i] || code })
+        }
+      })
+    }
+    return m
+  }, [models])
   const visibleAliases = aliases.filter((a) => !filter || a.toLowerCase().includes(filter.toLowerCase()))
 
   const base = config?.api_base_url || 'https://gw.example.com'
@@ -134,7 +149,7 @@ Model:         ${modelAlias}`
       {/* ② 可用模型 */}
       <div className="card">
         <h2>② 可用模型</h2>
-        <p className="muted">运营方已接入、且你当前账号可调用的全部模型，标签说明每个模型的<strong>功能性质</strong>；点击「选用」即设为上方接入配置，完整能力说明与按类型筛选见 <Link to="/models">可用模型</Link>。</p>
+        <p className="muted">运营方已接入、且你当前账号可调用的全部模型，标签说明每个模型的<strong>功能性质</strong>与<strong>支持的输入模态</strong>；点击「选用」即设为上方接入配置，完整能力说明与按类型筛选见 <Link to="/models">可用模型</Link>。</p>
         {models.length === 0 ? (
           <p className="empty">暂无可用模型，请联系运营方在后台接入。</p>
         ) : (
@@ -142,6 +157,7 @@ Model:         ${modelAlias}`
             {aliases.map((a) => {
               const rows = models.filter((m) => m.alias === a)
               const kinds = kindByAlias.get(a) || []
+              const mods = modalityByAlias.get(a) || []
               return (
                 <div className="model-card" key={a}>
                   <div className="model-card-head">
@@ -154,6 +170,12 @@ Model:         ${modelAlias}`
                     {kinds.map((k) => (
                       <span key={k.code} className={`kind-badge kind-${k.code}`} title={k.note}>{k.label}</span>
                     ))}
+                  </div>
+                  <div className="modality-badges">
+                    <span className="muted">支持输入：</span>
+                    {mods.length ? mods.map((m) => (
+                      <span key={m.code} className={`modality-badge modality-${m.code}`}>{m.label}</span>
+                    )) : <span className="muted">文本</span>}
                   </div>
                   <div className="model-meta">
                     <div><span>真实模型</span>{[...new Set(rows.map((r) => r.model))].join(' / ')}</div>

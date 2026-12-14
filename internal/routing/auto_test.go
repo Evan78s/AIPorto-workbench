@@ -1,63 +1,107 @@
 package routing
 
 import (
+	"context"
+	"errors"
+	"reflect"
 	"testing"
+	"time"
 
-	"aiporto/internal/modelkind"
+	"aiporto/internal/modality"
 )
 
-func TestDetectKindTextAndVision(t *testing.T) {
+func TestDetectModalities(t *testing.T) {
 	cases := []struct {
 		name string
 		body string
-		want modelkind.Kind
+		want []string
 	}{
-		{"plain text chat", `{"model":"auto","messages":[{"role":"user","content":"你好"}]}`, modelkind.Text},
-		{"openai image_url block", `{"model":"auto","messages":[{"role":"user","content":[{"type":"text","text":"这是什么"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAA"}}]}]}`, modelkind.Vision},
-		{"anthropic image block", `{"model":"auto","messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","data":"AAA"}},{"type":"text","text":"描述一下"}]}]}`, modelkind.Vision},
-		{"input_image block", `{"model":"auto","messages":[{"role":"user","content":[{"type":"input_image","image_url":"https://x/y.png"}]}]}`, modelkind.Vision},
-		{"block without type", `{"model":"auto","messages":[{"role":"user","content":[{"image_url":{"url":"https://x/y.png"}}]}]}`, modelkind.Vision},
-		{"unknown block stays text", `{"model":"auto","messages":[{"role":"user","content":[{"type":"document","text":"x"}]}]}`, modelkind.Text},
-		{"malformed body stays text", `not json`, modelkind.Text},
-		{"empty messages stays text", `{"model":"auto","messages":[]}`, modelkind.Text},
+		{"plain text chat", `{"model":"auto","messages":[{"role":"user","content":"你好"}]}`, []string{"text"}},
+		{"openai image_url block", `{"messages":[{"content":[{"type":"text","text":"这是什么"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAA"}}]}]}`, []string{"text", "image"}},
+		{"anthropic image block", `{"messages":[{"content":[{"type":"image","source":{"type":"base64","data":"AAA"}},{"type":"text","text":"描述一下"}]}]}`, []string{"text", "image"}},
+		{"input_image block", `{"messages":[{"content":[{"type":"input_image","image_url":"https://x/y.png"}]}]}`, []string{"image"}},
+		{"block without type", `{"messages":[{"content":[{"image_url":{"url":"https://x/y.png"}}]}]}`, []string{"image"}},
+		{"input_audio block", `{"messages":[{"content":[{"type":"text","text":"转写"},{"type":"input_audio","input_audio":{"data":"AAA"}}]}]}`, []string{"text", "audio"}},
+		{"video_url block", `{"messages":[{"content":[{"type":"video_url","video_url":{"url":"https://x/y.mp4"}}]}]}`, []string{"video"}},
+		{"full multimodal", `{"messages":[{"content":[{"type":"text"},{"type":"image"},{"type":"audio"},{"type":"video"}]}]}`, []string{"text", "image", "audio", "video"}},
+		{"unknown block stays text", `{"messages":[{"content":[{"type":"document","text":"x"}]}]}`, []string{"text"}},
+		{"malformed body stays text", `not json`, []string{"text"}},
+		{"empty messages stays text", `{"messages":[]}`, []string{"text"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := DetectKind([]byte(tc.body), ""); got != tc.want {
-				t.Fatalf("DetectKind() = %q, want %q", got, tc.want)
+			if got := DetectModalities([]byte(tc.body), ""); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("DetectModalities() = %v, want %v", got, tc.want)
 			}
 		})
 	}
 }
 
-func TestDetectKindExplicitOverride(t *testing.T) {
-	body := []byte(`{"model":"auto","messages":[{"role":"user","content":"hi"}]}`)
-	if got := DetectKind(body, "image"); got != modelkind.Image {
-		t.Fatalf("explicit image = %q, want image", got)
+func TestDetectModalitiesExplicitOverride(t *testing.T) {
+	body := []byte(`{"messages":[{"content":"hi"}]}`)
+	cases := []struct {
+		explicit string
+		want     []string
+	}{
+		{"text,image", []string{"text", "image"}},
+		{"  video , audio ", []string{"audio", "video"}},
+		{"vision", []string{"image"}},
+		{"not-a-kind", []string{"text"}},
+		{"vision,bogus", []string{"image"}},
 	}
-	if got := DetectKind(body, "  video  "); got != modelkind.Video {
-		t.Fatalf("explicit video = %q, want video", got)
-	}
-	// 非法值不能覆盖自动识别，也不能把场景变成未知代码。
-	if got := DetectKind(body, "not-a-kind"); got != modelkind.Text {
-		t.Fatalf("invalid explicit = %q, want text", got)
-	}
-}
-
-func TestSupportedAutoKind(t *testing.T) {
-	for _, k := range []string{"text", "vision"} {
-		if !SupportedAutoKind(k) {
-			t.Fatalf("%q should be supported", k)
-		}
-	}
-	for _, k := range []string{"image", "video", "audio", "embedding", "other", "", "bogus"} {
-		if SupportedAutoKind(k) {
-			t.Fatalf("%q must not be supported on chat/messages endpoints", k)
+	for _, tc := range cases {
+		if got := DetectModalities(body, tc.explicit); !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("explicit %q = %v, want %v", tc.explicit, got, tc.want)
 		}
 	}
 }
 
-func TestPickAutoAliases(t *testing.T) {
+func TestSupportedModalities(t *testing.T) {
+	for _, m := range []string{"text", "image"} {
+		if !SupportedModality(m) {
+			t.Fatalf("%q should be supported", m)
+		}
+	}
+	for _, m := range []string{"audio", "video", "", "bogus"} {
+		if SupportedModality(m) {
+			t.Fatalf("%q must not be supported before endpoint adaptation", m)
+		}
+	}
+	if got := SupportedModalities(); !reflect.DeepEqual(got, []string{"text", "image"}) {
+		t.Fatalf("SupportedModalities() = %v", got)
+	}
+}
+
+// 补端点时只需登记一处能力，放行清单自动跟进；候选层完全不用改。
+func TestEnableModalitiesExtensible(t *testing.T) {
+	if SupportedModality("video") {
+		t.Fatal("video must not be supported before its endpoint exists")
+	}
+	EnableModalities(modality.Video)
+	t.Cleanup(func() {
+		autoModalitiesMu.Lock()
+		delete(autoSupportedModalities, string(modality.Video))
+		autoModalitiesMu.Unlock()
+	})
+	if !SupportedModality("video") {
+		t.Fatal("video should be supported right after EnableModalities")
+	}
+	found := false
+	for _, m := range SupportedModalities() {
+		if m == string(modality.Video) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("SupportedModalities must include the newly enabled modality: %v", SupportedModalities())
+	}
+	EnableModalities(modality.Code("bogus"))
+	if SupportedModality("bogus") {
+		t.Fatal("unknown modality must never be enabled")
+	}
+}
+
+func TestPickAutoCandidates(t *testing.T) {
 	routes := map[string][]route{
 		"cheap-text":   {{model: "m-cheap", multiplier: 10, inputMultiplier: 1.8}},
 		"expensive":    {{model: "m-expensive", multiplier: 40, inputMultiplier: 24.3}},
@@ -65,100 +109,88 @@ func TestPickAutoAliases(t *testing.T) {
 		"auto":         {{model: "m-manual", multiplier: 1, inputMultiplier: 0.1}},
 		"no-keys":      {},
 	}
-	kinds := map[string]string{
-		"cheap-text": "text", "expensive": "text", "vision-model": "vision",
+	mods := map[string][]string{
+		"cheap-text": {"text"}, "expensive": {"text"}, "vision-model": {"text", "image"},
 	}
-	got := pickAutoAliases(routes, kinds)
-	if got["text"] != "cheap-text" {
-		t.Fatalf("text target = %q, want cheap-text", got["text"])
+	got := pickAutoCandidates(routes, mods)
+	if len(got) != 3 {
+		t.Fatalf("want 3 candidates, got %+v", got)
 	}
-	if got["vision"] != "vision-model" {
-		t.Fatalf("vision target = %q, want vision-model", got["vision"])
+	if got[0].Alias != "cheap-text" || got[0].Cost != 1.8 {
+		t.Fatalf("cheapest must be first, got %+v", got[0])
 	}
-	if _, ok := got["auto"]; ok {
-		t.Fatal("operator-defined auto route must never be a candidate")
+	if !reflect.DeepEqual(got[0].Capabilities, []string{"text"}) {
+		t.Fatalf("default capabilities must be {text}, got %v", got[0].Capabilities)
 	}
-	if len(got) != 2 {
-		t.Fatalf("unexpected kinds: %v", got)
-	}
-}
-
-// 用户口径：现在没有视频生成模型，但后面后台会增加，auto 必须自动把新模型算入队列。
-// pickAutoAliases 完全数据驱动（routesFor 缓存 + model_kind），没有任何模型名/类型白名单，
-// 这个性质必须用测试锁死，防止以后有人往里加「只处理 text/vision」的硬编码。
-func TestPickAutoAliasesFutureKinds(t *testing.T) {
-	routes := map[string][]route{
-		"chat-a":       {{model: "m-chat", inputMultiplier: 2}},
-		"vision-a":     {{model: "m-vision", inputMultiplier: 4}},
-		"video-cheap":  {{model: "m-video-1", inputMultiplier: 30}},
-		"video-pricey": {{model: "m-video-2", inputMultiplier: 60}},
-		"image-gen":    {{model: "m-image", inputMultiplier: 12}},
-	}
-	kinds := map[string]string{
-		"chat-a": "text", "vision-a": "vision",
-		"video-cheap": "video", "video-pricey": "video", "image-gen": "image",
-	}
-	got := pickAutoAliases(routes, kinds)
-	if len(got) != 4 {
-		t.Fatalf("new kinds must appear automatically, got %v", got)
-	}
-	if got["video"] != "video-cheap" {
-		t.Fatalf("video target = %q, want cheapest video-cheap", got["video"])
-	}
-	if got["image"] != "image-gen" {
-		t.Fatalf("image target = %q, want image-gen", got["image"])
-	}
-	if got["text"] != "chat-a" || got["vision"] != "vision-a" {
-		t.Fatalf("existing kinds must stay intact: %v", got)
-	}
-}
-
-// 能力与候选解耦：补端点时只需登记一处能力，放行清单与后台展示同时跟进。
-func TestAutoEndpointKindsExtensible(t *testing.T) {
-	if SupportedAutoKind("video") {
-		t.Fatal("video must not be supported before its endpoint exists")
-	}
-	EnableAutoKinds(modelkind.Video)
-	t.Cleanup(func() {
-		autoKindsMu.Lock()
-		delete(autoEndpointKinds, string(modelkind.Video))
-		autoKindsMu.Unlock()
-	})
-	if !SupportedAutoKind("video") {
-		t.Fatal("video should be supported right after EnableAutoKinds")
-	}
-	found := false
-	for _, k := range SupportedAutoKinds() {
-		if k == string(modelkind.Video) {
-			found = true
+	for _, c := range got {
+		if c.Alias == "auto" {
+			t.Fatal("operator-defined auto route must never be a candidate")
 		}
 	}
-	if !found {
-		t.Fatalf("SupportedAutoKinds must include the newly enabled kind: %v", SupportedAutoKinds())
+}
+
+// 用户口径：现在没有多模态/视频模型，但后面后台会增加，auto 必须自动把新模型算入队列。
+// pickAutoCandidates 完全数据驱动（routesFor 缓存 + input_modalities），
+// 没有任何模型名或类型白名单，这个性质必须用测试锁死。
+func TestPickAutoCandidatesFutureModalities(t *testing.T) {
+	routes := map[string][]route{
+		"chat-a":      {{model: "m-chat", inputMultiplier: 2}},
+		"vision-a":    {{model: "m-vision", inputMultiplier: 4}},
+		"full-cheap":  {{model: "m-full-1", inputMultiplier: 30}},
+		"full-pricey": {{model: "m-full-2", inputMultiplier: 60}},
 	}
-	// 未登记的类型代码不能被放行。
-	EnableAutoKinds(modelkind.Kind("bogus"))
-	if SupportedAutoKind("bogus") {
-		t.Fatal("unknown kind must never be enabled")
+	mods := map[string][]string{
+		"chat-a":      {"text"},
+		"vision-a":    {"text", "image"},
+		"full-cheap":  {"text", "image", "audio", "video"},
+		"full-pricey": {"text", "image", "audio", "video"},
+	}
+	got := pickAutoCandidates(routes, mods)
+	if len(got) != 4 {
+		t.Fatalf("new models must appear automatically, got %+v", got)
+	}
+	for _, c := range got {
+		if c.Alias == "full-cheap" && !reflect.DeepEqual(c.Capabilities, []string{"text", "image", "audio", "video"}) {
+			t.Fatalf("full multimodal capabilities lost: %v", c.Capabilities)
+		}
+	}
+	if len(pickAutoCandidates(nil, nil)) != 0 {
+		t.Fatal("empty routes must produce an empty pool")
 	}
 }
 
-func TestPickAutoAliasesFallbacks(t *testing.T) {
-	// model_kind 缺省（老数据）按 text 处理；分开计费两列未回填时回退旧单倍率。
-	routes := map[string][]route{
-		"legacy": {{model: "m-legacy", multiplier: 12}},
-		"v7":     {{model: "m-v7", multiplier: 99, inputMultiplier: 5}},
-		"tied-a": {{model: "m-a", multiplier: 5}},
-		"tied-b": {{model: "m-b", multiplier: 5}},
+func TestAutoAliasCoverage(t *testing.T) {
+	r := New(nil, nil, time.Minute, 25.5, 10, true)
+	r.cache["tenant-1"] = cacheEntry{
+		at:     time.Now(),
+		routes: map[string][]route{},
+		auto: []AutoCandidate{
+			{Alias: "text-only", Cost: 1.8, Capabilities: []string{"text"}},
+			{Alias: "with-image", Cost: 3.6, Capabilities: []string{"text", "image"}},
+			{Alias: "full", Cost: 30, Capabilities: []string{"text", "image", "audio", "video"}},
+		},
 	}
-	got := pickAutoAliases(routes, nil)
-	if got["text"] != "tied-a" {
-		t.Fatalf("tie must break by alias, got %q", got["text"])
+	cases := []struct {
+		required []string
+		want     string
+	}{
+		{[]string{"text"}, "text-only"},
+		{[]string{"text", "image"}, "with-image"},
+		{[]string{"image"}, "with-image"},
 	}
-	if len(got) != 1 {
-		t.Fatalf("all rows should collapse into text, got %v", got)
+	for _, tc := range cases {
+		got, err := r.AutoAlias(context.Background(), "tenant-1", tc.required)
+		if err != nil || got != tc.want {
+			t.Fatalf("AutoAlias(%v) = %q / %v, want %q", tc.required, got, err, tc.want)
+		}
 	}
-	if pickAutoAliases(nil, nil)["text"] != "" {
-		t.Fatal("empty routes must produce no target")
+	if _, err := r.AutoAlias(context.Background(), "tenant-1", []string{"audio"}); !errors.Is(err, ErrAutoUnsupportedModality) {
+		t.Fatalf("audio should be rejected, got %v", err)
+	}
+	r.cache["tenant-1"] = cacheEntry{
+		at: time.Now(), routes: map[string][]route{AutoAliasName: {{model: "manual"}}},
+	}
+	if _, err := r.AutoAlias(context.Background(), "tenant-1", []string{"text"}); !errors.Is(err, ErrAutoOff) {
+		t.Fatalf("explicit auto route should turn off smart routing, got %v", err)
 	}
 }

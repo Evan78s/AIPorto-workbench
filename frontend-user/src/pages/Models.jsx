@@ -6,12 +6,13 @@ import { DISPLAY_PROVIDER } from '../branding'
 // 把后端按「别名 + 通道」返回的平铺列表，聚合成按别名分组的视图。
 // 模型名已做别名映射，厂商名也统一映射成品牌别名（白标），
 // 用户端不展示上游真实厂商编号；同一别名挂多个通道时网关按优先级自动分配。
-// 功能性质（kind / kind_label / kind_note）同样按别名去重合并：多通道配置不一致时
-// 全部列出，避免只显示第一条而漏标能力。标签文案由后端 internal/modelkind 下发。
+// 功能性质（kind / kind_label / kind_note）与支持的输入模态（input_modalities /
+// input_modality_labels）同样按别名去重合并：多通道配置不一致时全部列出，避免漏标能力。
+// 标签文案由后端 internal/modelkind、internal/modality 下发，前端不另写映射表。
 function groupByAlias(rows) {
   const map = new Map()
   for (const row of rows) {
-    if (!map.has(row.alias)) map.set(row.alias, { models: new Set(), kinds: new Map() })
+    if (!map.has(row.alias)) map.set(row.alias, { models: new Set(), kinds: new Map(), modalities: new Map() })
     const g = map.get(row.alias)
     if (row.model) g.models.add(row.model)
     const code = row.kind || 'text'
@@ -22,11 +23,17 @@ function groupByAlias(rows) {
         note: row.kind_note || '',
       })
     }
+    const labels = row.input_modality_labels || []
+    const codes = row.input_modalities || []
+    codes.forEach((code, i) => {
+      if (!g.modalities.has(code)) g.modalities.set(code, labels[i] || code)
+    })
   }
   return [...map.entries()].map(([alias, g]) => ({
     alias,
     models: [...g.models],
     kinds: [...g.kinds.values()],
+    modalities: [...g.modalities.entries()].map(([code, label]) => ({ code, label })),
   }))
 }
 
@@ -92,8 +99,9 @@ export default function Models() {
       </p>
       <p className="muted">
         列表里的 <code>auto</code> 是<strong>智能路由</strong>：把 <code>model</code> 填成 <code>auto</code>，
-        网关会按请求内容识别场景，自动选用该场景下点数倍率最低的可用模型，<strong>点数按实际切换到的模型计费</strong>，
-        不用一直开着高价模型。目前支持文本对话与图片理解；图片生成 / 视频生成需要专门端点，暂未开放。
+        网关会提取本次请求<strong>所需的输入模态</strong>（文本 / 图片等），在「支持输入」能覆盖这些模态的模型里
+        选点数倍率最低的，<strong>点数按实际切换到的模型计费</strong>，不用一直开着高价模型。
+        目前端点支持文本与图片输入；音频 / 视频输入需要专门端点，暂未开放。
         实际选中的别名会在 <code>X-Aiporto-Auto-Model</code> 响应头里回显。
       </p>
 
@@ -140,6 +148,12 @@ export default function Models() {
                       <span key={k.code} className={`kind-badge kind-${k.code}`} title={k.note}>{k.label}</span>
                     ))}
                   </div>
+                  <div className="modality-badges">
+                    <span className="muted">支持输入：</span>
+                    {g.modalities.length ? g.modalities.map((m) => (
+                      <span key={m.code} className={`modality-badge modality-${m.code}`}>{m.label}</span>
+                    )) : <span className="muted">文本</span>}
+                  </div>
                   <div className="model-meta">
                     <div><span>真实模型</span>{g.models.join(' / ')}</div>
                     <div><span>厂商</span>{DISPLAY_PROVIDER}</div>
@@ -157,7 +171,8 @@ export default function Models() {
             <p>
               用你的 API Key 调用 <code>POST /v1/chat/completions</code>，把 <code>model</code> 填成上面的别名。
               也可以调用 <code>GET /v1/models</code> 让程序自动获取当前可用模型列表；该列表的每条记录同样附带
-              <code>kind</code> / <code>kind_label</code>，可直接用来判断模型能力。
+              <code>kind</code> / <code>kind_label</code> 与 <code>input_modalities</code> / <code>input_modality_labels</code>，
+              可直接用来判断模型能力与支持的输入模态。
             </p>
             <p className="muted">
               还没有 API Key？先到 <Link to="/plans">选择套餐</Link>，支付后到 <Link to="/keys">API Key 页</Link> 领取（一个账户只有一把）。

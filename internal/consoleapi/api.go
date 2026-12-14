@@ -88,7 +88,8 @@ func (a *API) Mount(r chi.Router, extra ...func(chi.Router)) {
 			r.Delete("/provider-keys/{id}", a.deleteProviderKey)
 			r.Get("/routes", a.listRoutes)
 			r.Get("/model-kinds", a.listModelKinds)
-			// auto 智能路由的只读状态（开关、各场景首选模型），不写入任何业务数据。
+			r.Get("/modalities", a.listModalities)
+			// auto 智能路由的只读状态（开关、已登记模态与候选池），不写入任何业务数据。
 			r.Get("/auto-route/status", a.autoRouteStatus)
 			r.Post("/routes", a.createRoute)
 			r.Put("/routes/{id}", a.updateRoute)

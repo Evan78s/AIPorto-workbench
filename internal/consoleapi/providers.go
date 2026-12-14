@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"aiporto/internal/modality"
 	"aiporto/internal/modelkind"
 	"aiporto/internal/util"
 	"github.com/go-chi/chi/v5"
@@ -443,26 +444,29 @@ func (a *API) deleteProviderKey(w http.ResponseWriter, r *http.Request) {
 }
 
 type routeView struct {
-	ID             string `json:"id"`
-	TenantID       string `json:"tenant_id"`
-	ModelAlias     string `json:"model_alias"`
-	ProviderID     string `json:"provider_id"`
-	Provider       string `json:"provider_code"`
-	Model          string `json:"model"`
-	Priority       int    `json:"priority"`
-	Enabled        bool   `json:"enabled"`
-	ModelKind      string `json:"model_kind"`
-	ModelKindLabel string `json:"model_kind_label"`
+	ID                  string   `json:"id"`
+	TenantID            string   `json:"tenant_id"`
+	ModelAlias          string   `json:"model_alias"`
+	ProviderID          string   `json:"provider_id"`
+	Provider            string   `json:"provider_code"`
+	Model               string   `json:"model"`
+	Priority            int      `json:"priority"`
+	Enabled             bool     `json:"enabled"`
+	ModelKind           string   `json:"model_kind"`
+	ModelKindLabel      string   `json:"model_kind_label"`
+	InputModalities     []string `json:"input_modalities"`
+	InputModalityLabels []string `json:"input_modality_labels"`
 }
 
-// listRoutes 列出所有模型路由，带厂商代号与功能性质标签便于阅读。
-// 功能性质由运营在路由上配置（migrations/011_model_kind.sql），标签文案与
-// 用户端 /api/user/models 共用 internal/modelkind，避免前后端各写一份映射。
+// listRoutes 列出所有模型路由，带厂商代号、功能性质与支持的输入模态。
+// 两类配置都由运营在路由上配置（011_model_kind.sql / 012_input_modalities.sql），
+// 标签文案与用户端共用 internal/modelkind、internal/modality，避免前后端各写一份映射。
 func (a *API) listRoutes(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.pg.Query(r.Context(), `
 		SELECT rr.id::text, COALESCE(rr.tenant_id::text,''), rr.model_alias,
 		       rr.provider_id::text, p.code, rr.model, rr.priority, rr.enabled,
-		       COALESCE(rr.model_kind, 'text')
+		       COALESCE(rr.model_kind, 'text'),
+		       COALESCE(rr.input_modalities, ARRAY['text']::text[])
 		FROM routing_rules rr JOIN upstream_providers p ON p.id = rr.provider_id
 		ORDER BY rr.model_alias, (rr.tenant_id IS NULL) DESC, rr.priority`)
 	if err != nil {
@@ -474,12 +478,17 @@ func (a *API) listRoutes(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var v routeView
 		if err := rows.Scan(&v.ID, &v.TenantID, &v.ModelAlias, &v.ProviderID, &v.Provider, &v.Model,
-			&v.Priority, &v.Enabled, &v.ModelKind); err != nil {
+			&v.Priority, &v.Enabled, &v.ModelKind, &v.InputModalities); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
 		v.ModelKind = modelkind.Normalize(v.ModelKind)
 		v.ModelKindLabel = modelkind.Lookup(v.ModelKind).Label
+		v.InputModalities = modality.NormalizeSet(v.InputModalities)
+		v.InputModalityLabels = make([]string, 0, len(v.InputModalities))
+		for _, m := range v.InputModalities {
+			v.InputModalityLabels = append(v.InputModalityLabels, modality.Lookup(m).Label)
+		}
 		out = append(out, v)
 	}
 	writeJSON(w, 200, out)
@@ -490,13 +499,19 @@ func (a *API) listModelKinds(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"kinds": modelkind.All()})
 }
 
+// listModalities 下发「支持的输入模态」多选选项；唯一真源在 internal/modality。
+func (a *API) listModalities(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{"modalities": modality.All()})
+}
+
 type routeReq struct {
-	TenantID   string `json:"tenant_id"`
-	ModelAlias string `json:"model_alias"`
-	ProviderID string `json:"provider_id"`
-	Model      string `json:"model"`
-	Priority   int    `json:"priority"`
-	ModelKind  string `json:"model_kind"`
+	TenantID        string   `json:"tenant_id"`
+	ModelAlias      string   `json:"model_alias"`
+	ProviderID      string   `json:"provider_id"`
+	Model           string   `json:"model"`
+	Priority        int      `json:"priority"`
+	ModelKind       string   `json:"model_kind"`
+	InputModalities []string `json:"input_modalities"`
 }
 
 // normalizeRouteKind 校验运营提交的功能性质：留空按默认 text，
@@ -512,6 +527,17 @@ func normalizeRouteKind(raw string) (string, string) {
 	return raw, ""
 }
 
+// normalizeRouteModalities 校验运营提交的输入模态集合：留空按默认 {text}，
+// 明确写了非法代码则报错（不静默吞掉，避免脏数据影响 auto 的覆盖匹配）。
+func normalizeRouteModalities(raw []string) ([]string, string) {
+	for _, m := range raw {
+		if !modality.IsValid(strings.TrimSpace(m)) {
+			return nil, "invalid input_modality: " + m
+		}
+	}
+	return modality.NormalizeSet(raw), ""
+}
+
 // validateRouteReq 校验路由请求：别名/模型/厂商必填，tenant_id 留空=全局，填了必须存在。
 // 返回 (tenantArg, errorMsg)；errorMsg 非空表示校验失败。
 func (a *API) validateRouteReq(r *http.Request, req *routeReq) (any, string) {
@@ -523,6 +549,11 @@ func (a *API) validateRouteReq(r *http.Request, req *routeReq) (any, string) {
 		return nil, errMsg
 	}
 	req.ModelKind = kind
+	mods, errMsg := normalizeRouteModalities(req.InputModalities)
+	if errMsg != "" {
+		return nil, errMsg
+	}
+	req.InputModalities = mods
 	if req.ModelAlias == "" || req.Model == "" || req.ProviderID == "" {
 		return nil, "model_alias, provider_id and model required"
 	}
@@ -557,8 +588,8 @@ func (a *API) createRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	id := util.NewID()
 	_, err := a.pg.Exec(r.Context(), `
-		INSERT INTO routing_rules(id, tenant_id, model_alias, provider_id, model, priority, enabled, model_kind)
-		VALUES($1,$2,$3,$4,$5,$6,true,$7)`, id, tenantArg, req.ModelAlias, req.ProviderID, req.Model, req.Priority, req.ModelKind)
+		INSERT INTO routing_rules(id, tenant_id, model_alias, provider_id, model, priority, enabled, model_kind, input_modalities)
+		VALUES($1,$2,$3,$4,$5,$6,true,$7,$8::text[])`, id, tenantArg, req.ModelAlias, req.ProviderID, req.Model, req.Priority, req.ModelKind, req.InputModalities)
 	if err != nil {
 		if strings.Contains(err.Error(), "duplicate key") {
 			writeJSON(w, 409, map[string]string{"error": "route already exists"})
@@ -574,11 +605,12 @@ func (a *API) createRoute(w http.ResponseWriter, r *http.Request) {
 func (a *API) updateRoute(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var req struct {
-		ProviderID string  `json:"provider_id"`
-		Model      string  `json:"model"`
-		Priority   int     `json:"priority"`
-		Enabled    *bool   `json:"enabled"`
-		ModelKind  *string `json:"model_kind"`
+		ProviderID      string    `json:"provider_id"`
+		Model           string    `json:"model"`
+		Priority        int       `json:"priority"`
+		Enabled         *bool     `json:"enabled"`
+		ModelKind       *string   `json:"model_kind"`
+		InputModalities *[]string `json:"input_modalities"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeJSON(w, 400, map[string]string{"error": "invalid json"})
@@ -601,6 +633,17 @@ func (a *API) updateRoute(w http.ResponseWriter, r *http.Request) {
 		}
 		kindArg = kind
 	}
+	// input_modalities 同样用指针：启停路由不传该字段时保持原值，
+	// 绝不因为一次「停用 / 启用」把多模态模型悄悄重置成仅文本。
+	var modsArg any
+	if req.InputModalities != nil {
+		mods, errMsg := normalizeRouteModalities(*req.InputModalities)
+		if errMsg != "" {
+			writeJSON(w, 400, map[string]string{"error": errMsg})
+			return
+		}
+		modsArg = mods
+	}
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
@@ -610,8 +653,9 @@ func (a *API) updateRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	tag, err := a.pg.Exec(r.Context(), `
 		UPDATE routing_rules SET provider_id=$1, model=$2, priority=$3, enabled=$4,
-		       model_kind=COALESCE($5::text, model_kind) WHERE id=$6`,
-		req.ProviderID, req.Model, req.Priority, enabled, kindArg, id)
+		       model_kind=COALESCE($5::text, model_kind),
+		       input_modalities=COALESCE($6::text[], input_modalities) WHERE id=$7`,
+		req.ProviderID, req.Model, req.Priority, enabled, kindArg, modsArg, id)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { adminAPI } from '../api'
 import { useFetch } from '../components/useFetch'
 
-const emptyRoute = { model_alias: '', provider_id: '', model: '', tenant_id: '', priority: 100, model_kind: 'text' }
+const emptyRoute = { model_alias: '', provider_id: '', model: '', tenant_id: '', priority: 100, model_kind: 'text', input_modalities: ['text'] }
 
 // 把拉取到的模型显示成可见、可点击的芯片；点一下就填入「真实模型名」。
 // 之前只用 <datalist>，那是浏览器原生隐藏下拉，页面上看不到拉取结果。
@@ -39,6 +39,26 @@ function KindSelect({ value, onChange, kinds }) {
   )
 }
 
+// 支持的输入模态多选：选项文案与用户端「可用模型」同源（GET /admin/modalities）。
+// auto 用它做「请求所需模态 ⊆ 模型能力」的覆盖匹配，必须逐模型配置。
+function ModalityCheckboxes({ value, onChange, modalities }) {
+  const selected = Array.isArray(value) ? value : ['text']
+  return (
+    <div style={{ gridColumn: '1 / -1' }} className="modality-picker">
+      <span className="muted">支持的输入模态：</span>
+      {(modalities || []).map((m) => (
+        <label key={m.code} title={m.note} style={{ marginRight: 14, cursor: 'pointer' }}>
+          <input type="checkbox" checked={selected.includes(m.code)} onChange={(e) => {
+            const next = e.target.checked ? [...selected, m.code] : selected.filter((c) => c !== m.code)
+            onChange(next.length ? next : ['text'])
+          }} /> {m.label}
+        </label>
+      ))}
+      <span className="muted">（auto 按请求所需模态选能覆盖且最便宜的模型）</span>
+    </div>
+  )
+}
+
 export default function Routes() {
   const routes = useFetch(() => adminAPI.get('/admin/routes'), [])
   const providers = useFetch(() => adminAPI.get('/admin/providers'), [])
@@ -46,12 +66,14 @@ export default function Routes() {
   // 功能性质选项来自后端 internal/modelkind，前后端共用一份文案；
   // 清单接口失败时留「默认」占位，仍可提交（后端按 text 兜底）。
   const kinds = useFetch(() => adminAPI.get('/admin/model-kinds'), [])
+  // 输入模态选项来自后端 internal/modality，前后端共用一份文案。
+  const modalities = useFetch(() => adminAPI.get('/admin/modalities'), [])
   // auto 智能路由的只读状态：网关内置虚拟别名，不需要在这里新增路由行。
   const autoStatus = useFetch(() => adminAPI.get('/admin/auto-route/status'), [])
-  // 已就绪场景的中文标签由后端 supported_kinds + kinds 清单推导，不写死「文本/图片理解」，
-  // 将来网关补了生图 / 生视频端点，这里会自动跟着变。
-  const supportedLabels = (autoStatus.data?.supported_kinds || [])
-    .map((k) => (autoStatus.data.kinds || []).find((i) => i.code === k)?.label || k)
+  // 已登记模态的中文标签由后端 supported_modalities + modalities 清单推导，
+  // 不写死「文本 / 图片」，将来网关适配音频 / 视频端点时这里自动跟着变。
+  const supportedLabels = (autoStatus.data?.supported_modalities || [])
+    .map((m) => (autoStatus.data.modalities || []).find((i) => i.code === m)?.label || m)
     .join(' / ')
   const [form, setForm] = useState(emptyRoute)
   const [editing, setEditing] = useState(null)
@@ -120,6 +142,7 @@ export default function Routes() {
         priority: Number(editing.priority),
         enabled: editing.enabled,
         model_kind: editing.model_kind || 'text',
+        input_modalities: editing.input_modalities || ['text'],
       })
       setEditing(null)
       routes.reload()
@@ -133,7 +156,8 @@ export default function Routes() {
       <p className="muted">
         客户用别名调用，网关按路由翻译成厂商真实模型。租户专属路由优先于全局路由，可实现"某个客户单独用别的模型"。
         <strong>功能性质</strong>（文本对话 / 图片理解 / 图片生成 / 视频生成 …）在这里配置，会展示到用户端「可用模型」；
-        存量路由默认为「文本对话」，接入非文本模型时记得改。
+        <strong>支持的输入模态</strong>决定 auto 智能路由能否选中该模型，能力分档（如「文本+图片」与「文本+图片+音频+视频」）逐模型勾选。
+        存量路由默认为「文本对话 + 仅文本输入」，接入多模态模型时记得改。
       </p>
       {msg && <div className="error">{msg}</div>}
       {okMsg && <div className="badge active">{okMsg}</div>}
@@ -141,7 +165,7 @@ export default function Routes() {
       <div className="card table-wrap">
         <h2>路由列表</h2>
         <table>
-          <thead><tr><th>模型别名</th><th>厂商</th><th>真实模型</th><th>功能性质</th><th>作用域</th><th>优先级</th><th>状态</th><th>操作</th></tr></thead>
+          <thead><tr><th>模型别名</th><th>厂商</th><th>真实模型</th><th>功能性质</th><th>支持输入</th><th>作用域</th><th>优先级</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>
             {(routes.data || []).map((r) => (
               <tr key={r.id}>
@@ -149,6 +173,7 @@ export default function Routes() {
                 <td>{r.provider_code}</td>
                 <td>{r.model}</td>
                 <td>{r.model_kind_label || '文本对话'}</td>
+                <td>{(r.input_modality_labels || ['文本']).join(' / ')}</td>
                 <td>{r.tenant_id ? '租户专属' : '全局'}</td>
                 <td>{r.priority}</td>
                 <td>{r.enabled ? '启用' : '停用'}</td>
@@ -159,7 +184,7 @@ export default function Routes() {
                 </td>
               </tr>
             ))}
-            {routes.data && routes.data.length === 0 && <tr><td colSpan="8" className="empty">暂无路由，先在下方添加</td></tr>}
+            {routes.data && routes.data.length === 0 && <tr><td colSpan="9" className="empty">暂无路由，先在下方添加</td></tr>}
           </tbody>
         </table>
       </div>
@@ -167,9 +192,10 @@ export default function Routes() {
       <div className="card">
         <h2>auto 智能路由</h2>
         <p className="muted">
-          网关内置虚拟别名 <code>auto</code>：按请求内容识别场景，自动选用该场景下<strong>点数倍率最低</strong>的可用模型，
+          网关内置虚拟别名 <code>auto</code>：从请求体提取<strong>所需输入模态</strong>，
+          在本页配置的「支持的输入模态」里找<strong>能覆盖该集合</strong>的模型，取其中<strong>点数倍率最低</strong>的，
           点数按<strong>实际切换到的模型</strong>计费，用户不必一直开着高价模型。
-          场景由本页配置的「功能性质」（<code>model_kind</code>）决定，无需另建路由或映射表。
+          能力分档由本页的多选配置（<code>input_modalities</code>）决定，无需另建路由或映射表。
         </p>
         {autoStatus.error && <p className="error">状态读取失败：{autoStatus.error}</p>}
         {autoStatus.data && (
@@ -177,42 +203,41 @@ export default function Routes() {
             <p className="muted">
               当前状态：<strong>{autoStatus.data.enabled ? '已启用' : '未启用'}</strong>
               （.env 的 <code>AUTO_ROUTE_ENABLED</code>，默认开启，改后需重启网关）。
-              网关端点当前可承接：<strong>{supportedLabels || '—'}</strong>。
-              其余场景的模型依然会<strong>自动算入候选队列</strong>（下表「待端点适配」），
-              但网关还没有对应端点与异步任务协议，显式指定会返回 400 明确报错、不会静默回落文本。
+              网关端点当前可承接的输入模态：<strong>{supportedLabels || '—'}</strong>。
+              标注了音频 / 视频等尚未适配模态的模型依然会<strong>自动算入候选池</strong>（下表「待端点适配」），
+              但请求真的需要这些模态时会返回 400 明确报错，不会静默落到只支持文本的模型上。
             </p>
             {autoStatus.data.explicit_route_exists && (
               <p className="error">已存在名为 auto 的真实路由，智能路由不接管，以该路由配置为准。</p>
             )}
             <div className="table-wrap">
               <table>
-                <thead><tr><th>场景</th><th>自动选用别名</th><th>输入倍率（约）</th><th>候选模型数</th><th>状态</th></tr></thead>
+                <thead><tr><th>候选别名（按倍率升序）</th><th>支持输入模态</th><th>输入倍率（约）</th><th>状态</th></tr></thead>
                 <tbody>
-                  {(autoStatus.data.targets || []).map((t) => (
-                    <tr key={t.kind}>
-                      <td>{t.kind_label}</td>
-                      <td><code>{t.alias || '—'}</code></td>
-                      <td>{t.multiplier}</td>
-                      <td>{t.candidates}</td>
-                      <td>{t.ready ? <strong>已就绪</strong> : <span className="muted">已入队 · 待端点适配</span>}</td>
+                  {(autoStatus.data.candidates || []).map((c) => (
+                    <tr key={c.alias}>
+                      <td><code>{c.alias}</code></td>
+                      <td>{(c.modality_labels || []).join(' / ')}</td>
+                      <td>{c.multiplier}</td>
+                      <td>{c.ready ? <strong>已就绪</strong> : <span className="muted">已入队 · {(c.pending || []).join(' / ')} 待端点适配</span>}</td>
                     </tr>
                   ))}
-                  {(!autoStatus.data.targets || autoStatus.data.targets.length === 0) && (
-                    <tr><td colSpan="5" className="empty">暂无可用路由，auto 请求会返回 404</td></tr>
+                  {(!autoStatus.data.candidates || autoStatus.data.candidates.length === 0) && (
+                    <tr><td colSpan="4" className="empty">暂无可用路由，auto 请求会返回 404</td></tr>
                   )}
                 </tbody>
               </table>
             </div>
             <p className="muted">
-              <strong>后台新增模型会自动算入队列</strong>：本页把「功能性质」选成对应类型并配好价格后，
-              新模型会在路由缓存（<code>ROUTE_CACHE_TTL</code>，默认 5s）内自动进入该场景候选，
-              按倍率升序参与「最便宜」选择，无需改代码、加表或另建映射表；端点补齐后状态自动变为「已就绪」。
+              <strong>后台新增模型会自动算入队列</strong>：本页勾好「支持的输入模态」并在「套餐与价格」配好倍率后，
+              新模型会在路由缓存（<code>ROUTE_CACHE_TTL</code>，默认 5s）内自动进入候选池并参与覆盖匹配，
+              无需改代码或另建映射表；端点补齐后状态自动变为「已就绪」。
             </p>
             <p className="muted">
-              客户端可用 <code>X-Aiporto-Kind</code> 请求头显式指定场景
-              （<code>{(autoStatus.data.supported_kinds || []).join(' / ')}</code>），
+              客户端可用 <code>X-Aiporto-Kind</code> 请求头显式指定所需模态
+              （<code>{(autoStatus.data.supported_modalities || []).join(' / ')}</code>，可逗号分隔），
               网关回显 <code>X-Aiporto-Auto-Model</code> 响应头说明实际选中的别名；这两个头不会透传给上游。
-              场景没有对应模型时回落「文本对话」；故障转移切到更贵的模型时，结算会按实际命中模型扣点。
+              没有模型能覆盖所需模态时明确报错，不会静默降级；故障转移切到更贵的模型时，结算会按实际命中模型扣点。
               想让某个模型不参与自动选择，停用它的路由即可。
             </p>
           </>
@@ -237,6 +262,7 @@ export default function Routes() {
             <ModelPicker models={editingModels} value={editing.model} onPick={(m) => setEditing({ ...editing, model: m })} fetched={editFetched} />
             <input type="number" placeholder="优先级" value={editing.priority} onChange={(e) => setEditing({ ...editing, priority: e.target.value })} />
             <KindSelect value={editing.model_kind} onChange={(v) => setEditing({ ...editing, model_kind: v })} kinds={kinds.data?.kinds} />
+            <ModalityCheckboxes value={editing.input_modalities} onChange={(v) => setEditing({ ...editing, input_modalities: v })} modalities={modalities.data?.modalities} />
             <select value={editing.enabled ? '1' : '0'} onChange={(e) => setEditing({ ...editing, enabled: e.target.value === '1' })}>
               <option value="1">启用</option><option value="0">停用</option>
             </select>
@@ -270,11 +296,13 @@ export default function Routes() {
           </select>
           <input type="number" placeholder="优先级" value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })} />
           <KindSelect value={form.model_kind} onChange={(v) => setForm({ ...form, model_kind: v })} kinds={kinds.data?.kinds} />
+          <ModalityCheckboxes value={form.input_modalities} onChange={(v) => setForm({ ...form, input_modalities: v })} modalities={modalities.data?.modalities} />
           <button>添加路由</button>
         </form>
         <p className="muted">先选厂商再点「拉取模型」，网关会用该厂商已保存的密钥调用上游 <code>/models</code> 接口，把模型列表填进输入框的候选项，选中后即为真实模型名。部分厂商不提供该接口，可手工填写。<strong>别名可以与真实模型名完全相同</strong>（如 <code>deepseek-chat</code>），填好后点「别名同真实模型」一键同步，用户端会直接显示厂商官方名，便于识别。同一别名可配多条路由指向不同厂商，网关按优先级做负载均衡与失败转移；租户专属路由优先于全局路由。<br />
-        <strong>功能性质</strong>只用于用户端展示与筛选，不改变路由选择、鉴权或点数计费；选项文案由后端统一提供。
-        图片 / 视频 / 语音等非对话类模型，请先确认上游端点与网关协议兼容再上架，避免用户端标注了能力却调不通。</p>
+        <strong>功能性质</strong>只用于用户端展示与筛选，不改变路由选择、鉴权或点数计费；
+        <strong>支持的输入模态</strong>决定 auto 的覆盖匹配，同样不参与计费。两者选项文案都由后端统一提供。
+        音频 / 视频等输入需先确认上游端点与网关协议兼容再勾选，否则模型虽已入候选池，请求真的带这类模态时会被明确拒绝。</p>
       </div>
     </>
   )

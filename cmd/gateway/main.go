@@ -45,11 +45,11 @@ func main() {
 	log.Printf("pricing fallback: multiplier>=%.4g, cost base %.4g yuan/million credits",
 		cfg.PricingFallbackMultiplier, cfg.PricingBaseCostPer1M)
 	log.Printf("auto route: enabled=%v (alias %q, endpoint kinds %v)",
-		cfg.AutoRouteEnabled, routing.AutoAliasName, routing.SupportedAutoKinds())
-	// 将来在 internal/server/server.go 接入生图 / 生视频等独立端点时，
-	// 于本文件构造 router 之后调用一次 routing.EnableAutoKinds(modelkind.Image, modelkind.Video)
+		cfg.AutoRouteEnabled, routing.AutoAliasName, routing.SupportedModalities())
+	// 将来在 internal/server/server.go 适配音频 / 视频输入端点时，
+	// 于本文件构造 router 之后调用一次 routing.EnableModalities(modality.Audio, modality.Video)
 	// 登记能力即可：后台新增模型的候选入队本就是数据驱动的，登记后 auto 会自动把它们
-	// 纳入选择，不必改动 internal/routing/auto.go 的挑选逻辑或计费链路。
+	// 纳入覆盖匹配，不必改动 internal/routing/auto.go 的挑选逻辑或计费链路。
 
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,

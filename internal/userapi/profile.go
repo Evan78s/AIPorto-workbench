@@ -7,6 +7,7 @@ import (
 
 	"aiporto/internal/billing"
 	"aiporto/internal/branding"
+	"aiporto/internal/modality"
 	"aiporto/internal/modelkind"
 	"aiporto/internal/routing"
 	"aiporto/internal/util"
@@ -162,14 +163,15 @@ func (a *API) myPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 // listModels 返回当前用户可调用的全部模型：后台接入的模型别名 + 真实模型 + 白标厂商名
-// + 功能性质（文本 / 图片 / 视频 …）。
+// + 功能性质（文本 / 图片 / 视频 …）+ 支持的输入模态集合。
 // 过滤口径与网关完全一致（路由启用、厂商 active、至少一把活跃 key、全局或本租户专属），
 // 保证用户端「能看到的」一定「调得通」。同一别名挂多个上游通道会各占一行，前端按别名聚合。
 // 白标口径：模型名已做 alias → 真实模型映射，厂商编号同样映射为品牌别名
 // （branding.ProviderName），不向客户暴露 deepseek / ark 等上游通道编号；
 // 真实厂商编号仍留在 SQL 里参与去重与排序，运营后台接口不受影响。
-// 功能性质由运营在「模型路由」配置（routing_rules.model_kind），标签文案统一取
-// internal/modelkind；同时下发 kinds 清单，供前端做筛选与图例，避免前端硬编码一套映射。
+// 功能性质 / 输入模态由运营在「模型路由」配置（model_kind / input_modalities），
+// 标签文案统一取 internal/modelkind、internal/modality；同时下发 kinds 与 modalities
+// 清单，供前端做筛选与图例，避免前端硬编码一套映射。
 func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var tenantID string
@@ -180,7 +182,8 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := a.pg.Query(ctx, `
 		SELECT DISTINCT rr.model_alias, rr.model, p.code, rr.priority,
-		       COALESCE(rr.model_kind, 'text')
+		       COALESCE(rr.model_kind, 'text'),
+		       COALESCE(rr.input_modalities, ARRAY['text']::text[])
 		FROM routing_rules rr
 		JOIN upstream_providers p ON p.id=rr.provider_id AND p.status='active'
 		WHERE rr.enabled = true
@@ -194,19 +197,21 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	type modelView struct {
-		Alias     string `json:"alias"`
-		Model     string `json:"model"`
-		Provider  string `json:"provider"`
-		Priority  int    `json:"priority"`
-		Kind      string `json:"kind"`
-		KindLabel string `json:"kind_label"`
-		KindNote  string `json:"kind_note"`
+		Alias               string   `json:"alias"`
+		Model               string   `json:"model"`
+		Provider            string   `json:"provider"`
+		Priority            int      `json:"priority"`
+		Kind                string   `json:"kind"`
+		KindLabel           string   `json:"kind_label"`
+		KindNote            string   `json:"kind_note"`
+		InputModalities     []string `json:"input_modalities"`
+		InputModalityLabels []string `json:"input_modality_labels"`
 	}
 	models := []modelView{}
 	operatorAutoRoute := false
 	for rows.Next() {
 		var m modelView
-		if err := rows.Scan(&m.Alias, &m.Model, &m.Provider, &m.Priority, &m.Kind); err != nil {
+		if err := rows.Scan(&m.Alias, &m.Model, &m.Provider, &m.Priority, &m.Kind, &m.InputModalities); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
@@ -214,6 +219,11 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 		m.Provider = branding.ProviderName
 		info := modelkind.Lookup(m.Kind)
 		m.Kind, m.KindLabel, m.KindNote = info.Code, info.Label, info.Note
+		m.InputModalities = modality.NormalizeSet(m.InputModalities)
+		m.InputModalityLabels = make([]string, 0, len(m.InputModalities))
+		for _, code := range m.InputModalities {
+			m.InputModalityLabels = append(m.InputModalityLabels, modality.Lookup(code).Label)
+		}
 		if m.Alias == routing.AutoAliasName {
 			operatorAutoRoute = true
 		}
@@ -226,10 +236,20 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 		models = append(models, modelView{
 			Alias: routing.AutoAliasName, Model: "按场景自动选择", Provider: branding.ProviderName,
 			Priority: -1, Kind: string(modelkind.Other), KindLabel: "智能路由",
-			KindNote: "按请求内容自动选择当前场景下最便宜的可用模型，点数按实际切换到的模型计费；目前支持文本对话与图片理解。",
+			KindNote:        "按请求所需的输入模态自动选择能覆盖、且最便宜的可用模型，点数按实际切换到的模型计费；目前端点支持文本与图片输入。",
+			InputModalities: routing.SupportedModalities(),
+			InputModalityLabels: func() []string {
+				out := []string{}
+				for _, code := range routing.SupportedModalities() {
+					out = append(out, modality.Lookup(code).Label)
+				}
+				return out
+			}(),
 		})
 	}
-	writeJSON(w, 200, map[string]any{"models": models, "kinds": modelkind.All()})
+	writeJSON(w, 200, map[string]any{
+		"models": models, "kinds": modelkind.All(), "modalities": modality.All(),
+	})
 }
 
 // publicConfig 下发前端需要的公开配置。私钥、密钥一律不返回。
