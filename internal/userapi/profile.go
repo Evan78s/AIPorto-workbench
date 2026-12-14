@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"aiporto/internal/autostrategy"
 	"aiporto/internal/billing"
 	"aiporto/internal/branding"
 	"aiporto/internal/modality"
@@ -233,10 +234,11 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request) {
 	// 运营自建了同名真实路由时不注入，以运营配置为准（与网关 AutoAlias 的 ErrAutoOff 一致）。
 	// kind 复用 other 的筛选归类，label 单独写「智能路由」，前端不新增映射。
 	if a.cfg.AutoRouteEnabled && !operatorAutoRoute {
+		strategy, _, _ := routing.LoadAutoConfig(r.Context(), a.pg)
 		models = append(models, modelView{
 			Alias: routing.AutoAliasName, Model: "按场景自动选择", Provider: branding.ProviderName,
 			Priority: -1, Kind: string(modelkind.Other), KindLabel: "智能路由",
-			KindNote:        "按请求所需的输入模态自动选择能覆盖、且最便宜的可用模型，点数按实际切换到的模型计费；目前端点支持文本与图片输入。",
+			KindNote:        autostrategy.Lookup(string(strategy)).UserNote,
 			InputModalities: routing.SupportedModalities(),
 			InputModalityLabels: func() []string {
 				out := []string{}

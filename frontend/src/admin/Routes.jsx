@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { adminAPI } from '../api'
 import { useFetch } from '../components/useFetch'
 
@@ -54,10 +54,13 @@ function ModalityCheckboxes({ value, onChange, modalities }) {
           }} /> {m.label}
         </label>
       ))}
-      <span className="muted">（auto 按请求所需模态选能覆盖且最便宜的模型）</span>
+      <span className="muted">（auto 按请求所需模态选能覆盖、且当前策略打分最高的模型）</span>
     </div>
   )
 }
+
+// 策略分数保留 1 位小数，避免浮点长尾撑坏表格；文案与权重由后端下发。
+function fmtScore(v) { return Number(v || 0).toFixed(1) }
 
 export default function Routes() {
   const routes = useFetch(() => adminAPI.get('/admin/routes'), [])
@@ -83,6 +86,18 @@ export default function Routes() {
   const [modelOptions, setModelOptions] = useState([])
   const [editFetched, setEditFetched] = useState(false)
   const [editingModels, setEditingModels] = useState([])
+  // 后台可选的智能调度策略（A 效果+速度 / B 效果+费用）与路由定时拨测设置。
+  // 草稿由 status 接口同步，保存后随路由缓存生效；策略清单文案来自后端。
+  const [strategyDraft, setStrategyDraft] = useState('')
+  const [probeEnabled, setProbeEnabled] = useState(true)
+  const [probeInterval, setProbeInterval] = useState(300)
+  const [savingConfig, setSavingConfig] = useState(false)
+  useEffect(() => {
+    if (!autoStatus.data) return
+    setStrategyDraft(autoStatus.data.strategy || '')
+    setProbeEnabled(autoStatus.data.probe_enabled !== false)
+    setProbeInterval(autoStatus.data.probe_interval_seconds || 300)
+  }, [autoStatus.data])
 
   async function fetchModels(pid, target) {
     if (!pid) { notify(new Error('请先选择厂商')); return }
@@ -150,6 +165,22 @@ export default function Routes() {
     } catch (err) { notify(err) }
   }
 
+  async function saveConfig(e) {
+    e.preventDefault()
+    if (!strategyDraft) { notify(new Error('请先选择一个智能调度策略')); return }
+    setSavingConfig(true)
+    try {
+      await adminAPI.put('/admin/auto-route/config', {
+        strategy: strategyDraft,
+        probe_enabled: probeEnabled,
+        probe_interval_seconds: Number(probeInterval),
+      })
+      autoStatus.reload()
+      success('智能调度策略与拨测设置已保存，随路由缓存（默认 5s）生效')
+    } catch (err) { notify(err) }
+    finally { setSavingConfig(false) }
+  }
+
   return (
     <>
       <h1>模型路由管理</h1>
@@ -193,9 +224,10 @@ export default function Routes() {
         <h2>auto 智能路由</h2>
         <p className="muted">
           网关内置虚拟别名 <code>auto</code>：从请求体提取<strong>所需输入模态</strong>，
-          在本页配置的「支持的输入模态」里找<strong>能覆盖该集合</strong>的模型，取其中<strong>点数倍率最低</strong>的，
-          点数按<strong>实际切换到的模型</strong>计费，用户不必一直开着高价模型。
-          能力分档由本页的多选配置（<code>input_modalities</code>）决定，无需另建路由或映射表。
+          在本页配置的「支持的输入模态」里找<strong>能覆盖该集合</strong>的模型，
+          再按下方<strong>后台选定的智能调度策略</strong>对效果、速度 / 费用加权打分，取分最高的；
+          点数按<strong>实际切换到的模型</strong>计费。效果与速度由网关<strong>定时拨测实际通道</strong>实测，
+          不需要运营逐条填分，也不按模型名推断或另建映射表。
         </p>
         {autoStatus.error && <p className="error">状态读取失败：{autoStatus.error}</p>}
         {autoStatus.data && (
@@ -210,28 +242,82 @@ export default function Routes() {
             {autoStatus.data.explicit_route_exists && (
               <p className="error">已存在名为 auto 的真实路由，智能路由不接管，以该路由配置为准。</p>
             )}
+
+            <h3 style={{ marginBottom: 8 }}>智能调度策略（后台可配置选择）</h3>
+            <div style={{ display: 'grid', gap: 10, marginBottom: 12 }}>
+              {(autoStatus.data.strategies || []).map((s) => (
+                <label key={s.code} style={{
+                  display: 'block', cursor: 'pointer', padding: '10px 12px',
+                  border: strategyDraft === s.code ? '2px solid #3478f6' : '1px solid rgba(128,128,128,.35)',
+                  borderRadius: 8,
+                }}>
+                  <input type="radio" name="auto-strategy" checked={strategyDraft === s.code}
+                    onChange={() => setStrategyDraft(s.code)} />{' '}
+                  <strong>{s.name} · {s.label}</strong>：{s.description}
+                  <div className="muted" style={{ marginTop: 4 }}>
+                    维度 {s.dimensions.join(' + ')}｜权重 效果 {s.quality_weight} / {s.second_label} {s.second_weight}｜{s.probe_note}
+                  </div>
+                </label>
+              ))}
+            </div>
+            <form onSubmit={saveConfig} className="grid cols-4" style={{ marginBottom: 16 }}>
+              <label className="muted" style={{ gridColumn: '1 / -1' }}>
+                <input type="checkbox" checked={probeEnabled} onChange={(e) => setProbeEnabled(e.target.checked)} />{' '}
+                启用路由定时拨测（对每条启用路由发极小、答案可校验的请求，实测效果与速度）
+              </label>
+              <label className="muted">拨测间隔（秒，60–3600）
+                <input type="number" min="60" max="3600" value={probeInterval}
+                  onChange={(e) => setProbeInterval(e.target.value)} />
+              </label>
+              <button disabled={savingConfig}>{savingConfig ? '保存中…' : '保存策略与拨测设置'}</button>
+              <span className="muted" style={{ alignSelf: 'center' }}>
+                当前生效：<strong>{(autoStatus.data.strategy_info || {}).label || autoStatus.data.strategy}</strong>
+                ｜拨测 {autoStatus.data.probe_enabled ? '开启' : '关闭'} / {autoStatus.data.probe_interval_seconds}s
+              </span>
+            </form>
+
             <div className="table-wrap">
               <table>
-                <thead><tr><th>候选别名（按倍率升序）</th><th>支持输入模态</th><th>输入倍率（约）</th><th>状态</th></tr></thead>
+                <thead><tr>
+                  <th>候选别名（按当前策略优先序）</th><th>支持输入模态</th>
+                  <th>效果分</th><th>速度分</th><th>省钱分</th><th>总分</th>
+                  <th>拨测样本</th><th>输入倍率（约）</th><th>状态</th>
+                </tr></thead>
                 <tbody>
                   {(autoStatus.data.candidates || []).map((c) => (
                     <tr key={c.alias}>
                       <td><code>{c.alias}</code></td>
                       <td>{(c.modality_labels || []).join(' / ')}</td>
+                      <td>{fmtScore(c.quality)}</td>
+                      <td>{fmtScore(c.speed)}</td>
+                      <td>{fmtScore(c.thrift)}</td>
+                      <td><strong>{fmtScore(c.score)}</strong></td>
+                      <td title={c.latency_ms ? `近期平均延迟 ${c.latency_ms} ms` : '尚无拨测样本'}>
+                        {c.samples || 0}{!c.samples && <span className="muted"> · 待拨测</span>}
+                      </td>
                       <td>{c.multiplier}</td>
-                      <td>{c.ready ? <strong>已就绪</strong> : <span className="muted">已入队 · {(c.pending || []).join(' / ')} 待端点适配</span>}</td>
+                      <td>{!c.usable ? <span className="muted">效果偏低 · 仅作兜底</span>
+                        : c.ready ? <strong>已就绪</strong>
+                          : <span className="muted">已入队 · {(c.pending || []).join(' / ')} 待端点适配</span>}</td>
                     </tr>
                   ))}
                   {(!autoStatus.data.candidates || autoStatus.data.candidates.length === 0) && (
-                    <tr><td colSpan="4" className="empty">暂无可用路由，auto 请求会返回 404</td></tr>
+                    <tr><td colSpan="9" className="empty">暂无可用路由，auto 请求会返回 404</td></tr>
                   )}
                 </tbody>
               </table>
             </div>
             <p className="muted">
+              分数口径：效果分来自近期拨测成功率（含指令遵循校验），速度分与省钱分分别在候选池内按延迟、
+              点数倍率相对归一化；策略 A 用「效果 × {0.6} + 速度 × {0.4}」，策略 B 用「效果 × {0.6} + 省钱 × {0.4}」。
+              尚无拨测样本的候选拿中性分 50，既不排最后也不抢第一；当前所有候选都没样本时，
+              两种策略都退化为按点数倍率升序，与旧版 auto 行为一致。
+            </p>
+            <p className="muted">
               <strong>后台新增模型会自动算入队列</strong>：本页勾好「支持的输入模态」并在「套餐与价格」配好倍率后，
-              新模型会在路由缓存（<code>ROUTE_CACHE_TTL</code>，默认 5s）内自动进入候选池并参与覆盖匹配，
+              新模型会在路由缓存（<code>ROUTE_CACHE_TTL</code>，默认 5s）内自动进入候选池，首轮定时拨测后拿到实测评分；
               无需改代码或另建映射表；端点补齐后状态自动变为「已就绪」。
+              拨测请求不写用量日志、不扣客户点数、不进账本，只更新拨测评分表。
             </p>
             <p className="muted">
               客户端可用 <code>X-Aiporto-Kind</code> 请求头显式指定所需模态

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"aiporto/internal/auth"
+	"aiporto/internal/autostrategy"
 	"aiporto/internal/config"
 	"aiporto/internal/metering"
 	"aiporto/internal/proxy"
@@ -66,6 +67,13 @@ func main() {
 	}
 	// 不设置 Client.Timeout，否则会切断长 SSE 流；由 context 与响应头超时控制。
 	client := &http.Client{Transport: transport}
+
+	// 路由定时拨测：按后台配置间隔实测每条启用路由的效果与速度，供 auto 的 A/B 策略打分。
+	// 它显式构造极小请求、只写 route_probe_results，不经过鉴权 / 额度 / metering，
+	// 因此不写 usage_logs、不扣客户点数、不进账本；开关也在后台，可随时停用。
+	probe := routing.NewProbe(st.PG, cfg.MasterKey, client,
+		autostrategy.DefaultProbeIntervalSeconds*time.Second)
+	go probe.Run(ctx)
 
 	handler := proxy.New(authn, limiter, router, reporter, client)
 	srv := server.New(cfg.ListenAddr, handler, st, cfg)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"aiporto/internal/auth"
+	"aiporto/internal/autostrategy"
 	"aiporto/internal/branding"
 	"aiporto/internal/metering"
 	"aiporto/internal/metrics"
@@ -70,6 +71,7 @@ func (h *Handler) ServeModels(w http.ResponseWriter, r *http.Request) {
 		OwnedBy             string   `json:"owned_by"`
 		Kind                string   `json:"kind,omitempty"`
 		KindLabel           string   `json:"kind_label,omitempty"`
+		KindNote            string   `json:"kind_note,omitempty"`
 		InputModalities     []string `json:"input_modalities,omitempty"`
 		InputModalityLabels []string `json:"input_modality_labels,omitempty"`
 	}
@@ -107,6 +109,7 @@ func (h *Handler) ServeModels(w http.ResponseWriter, r *http.Request) {
 			data = append(data, modelObject{ID: routing.AutoAliasName, Object: "model",
 				Created: time.Now().Unix(), OwnedBy: branding.ProviderName,
 				Kind: "other", KindLabel: "智能路由",
+				KindNote:        autostrategy.Lookup(string(h.router.Strategy(r.Context()))).UserNote,
 				InputModalities: autoMods, InputModalityLabels: autoLabels})
 		}
 	}

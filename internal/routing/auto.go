@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"aiporto/internal/autostrategy"
 	"aiporto/internal/modality"
 )
 
@@ -193,7 +194,7 @@ func mapKeys(m map[string]bool) []string {
 	return out
 }
 
-// autoCostKey 是「这个别名大概多贵」的排序键，仅用于 auto 挑最便宜的目标，
+// autoCostKey 是「这个别名大概多贵」的排序键，仅用于 auto 打分与平手裁决，
 // 不参与扣点。分开计费（v7）优先用输入倍率，未回填时回退旧单倍率。
 func autoCostKey(rt route) float64 {
 	if rt.inputMultiplier > 0 {
@@ -202,20 +203,100 @@ func autoCostKey(rt route) float64 {
 	return rt.multiplier
 }
 
-// AutoCandidate 是 auto 候选池里的一行：别名、排序键、支持的输入模态集合。
-// Capabilities 来自运营配置的 routing_rules.input_modalities（读取侧兜底 {text}）。
+// ProbeScore 是某别名下拨测结果的「最优可达值」：同一别名挂多条通道时，
+// 取最好的效果分与最低的延迟，与成本取最小倍率的口径一致。
+// Samples 为 0 表示该别名还没有拨测样本，打分时给中性分。
+type ProbeScore struct {
+	Quality   float64
+	LatencyMS float64
+	Samples   int
+}
+
+// PoolInput 是候选池的一行原始输入。网关（routesFor 缓存）与运营后台状态卡片
+// （autoRouteStatusSQL）都构造它并交给 RankAutoPool，保证两处打分完全同口径。
+type PoolInput struct {
+	Alias        string
+	Cost         float64
+	Capabilities []string
+	Probe        ProbeScore
+}
+
+// AutoCandidate 是 auto 候选池里排好序的一行。
+// Capabilities 来自运营配置的 routing_rules.input_modalities（读取侧兜底 {text}）；
+// Quality / Speed / Thrift / Score 是按当前策略加权打出的分数，仅用于挑选，不参与扣点。
 type AutoCandidate struct {
 	Alias        string
 	Cost         float64
 	Capabilities []string
+	Quality      float64
+	Speed        float64
+	Thrift       float64
+	Score        float64
+	Samples      int
+	// Usable 是效果健康闸：低于 autostrategy.MinUsableQuality 的通道排到健康通道后，
+	// 但仍留在池里作为覆盖匹配的兜底，绝不因为打分被剔除。
+	Usable bool
 }
 
-// pickAutoCandidates 构建按「有效倍率升序、别名升序」排好的候选池。
-// 纯函数，便于单测；输入来自 routesFor 缓存与 ModelModalities（独立轻量 SQL），
+// RankAutoPool 按当前策略给候选池打分并排序：总分降序，平手时点数倍率升序、别名升序。
+// 归一化用的 min/max 在**整个候选池**上计算，所以「速度分」「省钱分」是相对分，
+// 与 internal/autostrategy 的口径一致；后台卡片与网关 AutoAlias 共用本函数。
+// 纯函数，便于单测；不给每次请求加查询。
+func RankAutoPool(inputs []PoolInput, strategy autostrategy.Code) []AutoCandidate {
+	minCost, maxCost := math.Inf(1), math.Inf(-1)
+	minLat, maxLat := math.Inf(1), math.Inf(-1)
+	for _, in := range inputs {
+		if in.Cost > 0 {
+			minCost, maxCost = math.Min(minCost, in.Cost), math.Max(maxCost, in.Cost)
+		}
+		if in.Probe.Samples > 0 && in.Probe.LatencyMS > 0 {
+			minLat, maxLat = math.Min(minLat, in.Probe.LatencyMS), math.Max(maxLat, in.Probe.LatencyMS)
+		}
+	}
+	if math.IsInf(minCost, 1) {
+		minCost, maxCost = 0, 0
+	}
+	if math.IsInf(minLat, 1) {
+		minLat, maxLat = 0, 0
+	}
+	out := make([]AutoCandidate, 0, len(inputs))
+	for _, in := range inputs {
+		q := autostrategy.Quality(in.Probe.Quality, in.Probe.Samples)
+		s := autostrategy.Speed(in.Probe.LatencyMS, in.Probe.Samples, minLat, maxLat)
+		th := autostrategy.Relative(in.Cost, minCost, maxCost)
+		out = append(out, AutoCandidate{
+			Alias:        in.Alias,
+			Cost:         in.Cost,
+			Capabilities: modality.NormalizeSet(in.Capabilities),
+			Quality:      q,
+			Speed:        s,
+			Thrift:       th,
+			Score:        autostrategy.Score(strategy, q, s, th),
+			Samples:      in.Probe.Samples,
+			Usable:       autostrategy.Usable(q),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Usable != out[j].Usable {
+			return out[i].Usable
+		}
+		if out[i].Score != out[j].Score {
+			return out[i].Score > out[j].Score
+		}
+		if out[i].Cost != out[j].Cost {
+			return out[i].Cost < out[j].Cost
+		}
+		return out[i].Alias < out[j].Alias
+	})
+	return out
+}
+
+// pickAutoCandidates 把 routesFor 缓存、ModelModalities 与拨测评分合成候选池。
+// 完全数据驱动：后台新增路由并勾好输入模态、配好价格后自动入队，无模型名/类型白名单。
 // 不改 routesSQL 计费热路径、不给每次请求加查询。
-// 同一别名挂多条通道时取其中最小的倍率作为排序键。
-func pickAutoCandidates(routes map[string][]route, modalities map[string][]string) []AutoCandidate {
-	out := make([]AutoCandidate, 0, len(routes))
+func pickAutoCandidates(routes map[string][]route, modalities map[string][]string,
+	probes map[string]ProbeScore, strategy autostrategy.Code) []AutoCandidate {
+	inputs := make([]PoolInput, 0, len(routes))
 	for alias, rts := range routes {
 		if alias == AutoAliasName || len(rts) == 0 {
 			continue
@@ -229,18 +310,53 @@ func pickAutoCandidates(routes map[string][]route, modalities map[string][]strin
 		if math.IsInf(cost, 1) {
 			continue
 		}
-		out = append(out, AutoCandidate{
+		inputs = append(inputs, PoolInput{
 			Alias:        alias,
 			Cost:         cost,
 			Capabilities: modality.NormalizeSet(modalities[alias]),
+			Probe:        probes[alias],
 		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Cost != out[j].Cost {
-			return out[i].Cost < out[j].Cost
+	return RankAutoPool(inputs, strategy)
+}
+
+// autoProbeScoresSQL 读取拨测评分：与 ModelModalities / AvailableModels 相同的过滤条件，
+// 只保留该租户可见、仍启用、厂商与密钥都活跃的路由，避免停用通道的陈旧数据影响挑选。
+// 独立轻量查询，不改 routesSQL 计费热路径；失败时调用方降级为「无样本」。
+const autoProbeScoresSQL = `
+	SELECT rr.model_alias,
+	       MAX(pr.quality_score)::float8,
+	       COALESCE(MIN(NULLIF(pr.avg_latency_ms, 0)), 0)::float8,
+	       MAX(pr.sample_count)::int
+	FROM routing_rules rr
+	JOIN upstream_providers p ON p.id = rr.provider_id AND p.status = 'active'
+	JOIN route_probe_results pr ON pr.route_id = rr.id::text AND pr.sample_count > 0
+	WHERE rr.enabled = true
+	  AND (rr.tenant_id IS NULL OR rr.tenant_id = $1)
+	  AND EXISTS (SELECT 1 FROM upstream_keys k
+	              WHERE k.provider_id = p.id AND k.status = 'active')
+	GROUP BY rr.model_alias`
+
+// AutoProbeScores 返回 alias → 拨测评分。查询失败时返回空 map（全中性分），
+// 不阻断正常路由与计费；缓存刷新时调用一次，不给每次请求加数据库查询。
+func (r *Router) AutoProbeScores(ctx context.Context, tenantID string) map[string]ProbeScore {
+	out := map[string]ProbeScore{}
+	if r.pg == nil {
+		return out
+	}
+	rows, err := r.pg.Query(ctx, autoProbeScoresSQL, tenantID)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var alias string
+		var p ProbeScore
+		if err := rows.Scan(&alias, &p.Quality, &p.LatencyMS, &p.Samples); err != nil {
+			return out
 		}
-		return out[i].Alias < out[j].Alias
-	})
+		out[alias] = p
+	}
 	return out
 }
 
@@ -279,3 +395,10 @@ func (r *Router) AutoAlias(ctx context.Context, tenantID string, required []stri
 
 // AutoEnabled 供 /v1/models 与后台状态接口判断是否把 auto 作为虚拟别名列出来。
 func (r *Router) AutoEnabled() bool { return r.autoEnabled }
+
+// Strategy 返回当前生效的智能调度策略，供 /v1/models 下发与策略同源的说明文案。
+// 与 LoadAutoConfig 共用一条 SQL，失败时回退默认策略（B）。
+func (r *Router) Strategy(ctx context.Context) autostrategy.Code {
+	s, _, _ := LoadAutoConfig(ctx, r.pg)
+	return s
+}

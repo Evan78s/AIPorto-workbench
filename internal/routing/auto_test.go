@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"aiporto/internal/autostrategy"
 	"aiporto/internal/modality"
 )
 
@@ -112,7 +113,7 @@ func TestPickAutoCandidates(t *testing.T) {
 	mods := map[string][]string{
 		"cheap-text": {"text"}, "expensive": {"text"}, "vision-model": {"text", "image"},
 	}
-	got := pickAutoCandidates(routes, mods)
+	got := pickAutoCandidates(routes, mods, nil, autostrategy.QualityCost)
 	if len(got) != 3 {
 		t.Fatalf("want 3 candidates, got %+v", got)
 	}
@@ -145,7 +146,7 @@ func TestPickAutoCandidatesFutureModalities(t *testing.T) {
 		"full-cheap":  {"text", "image", "audio", "video"},
 		"full-pricey": {"text", "image", "audio", "video"},
 	}
-	got := pickAutoCandidates(routes, mods)
+	got := pickAutoCandidates(routes, mods, nil, autostrategy.Default)
 	if len(got) != 4 {
 		t.Fatalf("new models must appear automatically, got %+v", got)
 	}
@@ -154,7 +155,7 @@ func TestPickAutoCandidatesFutureModalities(t *testing.T) {
 			t.Fatalf("full multimodal capabilities lost: %v", c.Capabilities)
 		}
 	}
-	if len(pickAutoCandidates(nil, nil)) != 0 {
+	if len(pickAutoCandidates(nil, nil, nil, autostrategy.Default)) != 0 {
 		t.Fatal("empty routes must produce an empty pool")
 	}
 }
@@ -192,5 +193,94 @@ func TestAutoAliasCoverage(t *testing.T) {
 	}
 	if _, err := r.AutoAlias(context.Background(), "tenant-1", []string{"text"}); !errors.Is(err, ErrAutoOff) {
 		t.Fatalf("explicit auto route should turn off smart routing, got %v", err)
+	}
+}
+
+// 后台选 A 时快而贵的模型应当胜出，选 B 时便宜而慢的模型应当胜出；
+// 效果分相同，只有第二维度（速度 / 省钱）改变排序。评分由定时拨测实测得来。
+func TestRankAutoPoolStrategySwitch(t *testing.T) {
+	inputs := []PoolInput{
+		{Alias: "cheap-slow", Cost: 1.8, Capabilities: []string{"text"}, Probe: ProbeScore{Quality: 95, LatencyMS: 900, Samples: 6}},
+		{Alias: "fast-pricey", Cost: 24.3, Capabilities: []string{"text"}, Probe: ProbeScore{Quality: 95, LatencyMS: 120, Samples: 6}},
+		{Alias: "no-sample", Cost: 9, Capabilities: []string{"text"}},
+	}
+	a := RankAutoPool(inputs, autostrategy.QualitySpeed)
+	if a[0].Alias != "fast-pricey" {
+		t.Fatalf("A(效果+速度) must pick the faster model, got %+v", a)
+	}
+	b := RankAutoPool(inputs, autostrategy.QualityCost)
+	if b[0].Alias != "cheap-slow" {
+		t.Fatalf("B(效果+费用) must pick the cheaper model, got %+v", b)
+	}
+	for _, pool := range [][]AutoCandidate{a, b} {
+		for _, c := range pool {
+			if c.Alias == "no-sample" && (c.Quality != autostrategy.NeutralScore || c.Speed != autostrategy.NeutralScore) {
+				t.Fatalf("unprobed model must get neutral scores, got %+v", c)
+			}
+		}
+	}
+	// 打分口径与 internal/autostrategy 完全一致，不能各写一份。
+	for _, c := range a {
+		if c.Score != autostrategy.Score(autostrategy.QualitySpeed, c.Quality, c.Speed, c.Thrift) {
+			t.Errorf("candidate %s score drifted from autostrategy.Score", c.Alias)
+		}
+	}
+}
+
+// 拨测还没跑过（或后台关掉拨测）时，所有候选都是中性分：
+// 两种策略都退化为「点数倍率升序」，与旧版 auto 行为一致，不改变上线前表现。
+func TestRankAutoPoolNoSamplesKeepsCheapestFirst(t *testing.T) {
+	inputs := []PoolInput{
+		{Alias: "expensive", Cost: 24.3, Capabilities: []string{"text"}},
+		{Alias: "cheap", Cost: 1.8, Capabilities: []string{"text"}},
+		{Alias: "middle", Cost: 9, Capabilities: []string{"text", "image"}},
+	}
+	for _, strategy := range []autostrategy.Code{autostrategy.QualitySpeed, autostrategy.QualityCost} {
+		got := RankAutoPool(inputs, strategy)
+		if got[0].Alias != "cheap" || got[1].Alias != "middle" || got[2].Alias != "expensive" {
+			t.Fatalf("strategy %s without probe samples must stay cheapest-first, got %+v", strategy, got)
+		}
+	}
+	if len(RankAutoPool(nil, autostrategy.Default)) != 0 {
+		t.Fatal("empty input must produce an empty pool")
+	}
+}
+
+// 覆盖匹配仍然优先于打分：总分最高的模型如果不支持所需模态，绝不能被选中。
+func TestAutoAliasUsesStrategyRankedPool(t *testing.T) {
+	r := New(nil, nil, time.Minute, 25.5, 10, true)
+	r.cache["t"] = cacheEntry{at: time.Now(), routes: map[string][]route{}, auto: []AutoCandidate{
+		{Alias: "cheap-text", Cost: 1.8, Score: 90, Capabilities: []string{"text"}},
+		{Alias: "vision", Cost: 9, Score: 70, Capabilities: []string{"text", "image"}},
+	}}
+	got, err := r.AutoAlias(context.Background(), "t", []string{"text", "image"})
+	if err != nil || got != "vision" {
+		t.Fatalf("coverage must win over score: got %q / %v", got, err)
+	}
+	if _, err := r.AutoAlias(context.Background(), "t", []string{"text", "image", "audio", "video"}); !errors.Is(err, ErrAutoUnsupportedModality) {
+		t.Fatalf("unsupported endpoint modality must still be rejected, got %v", err)
+	}
+}
+
+// 效果长期不达标的通道，即使极快或极便宜，也不能排在健康通道前面；
+// 但仍留在池里，覆盖匹配找不到别的模型时还能兜底，绝不被打分剔除。
+func TestRankAutoPoolHealthGate(t *testing.T) {
+	inputs := []PoolInput{
+		{Alias: "flaky-fast", Cost: 1, Capabilities: []string{"text"}, Probe: ProbeScore{Quality: 10, LatencyMS: 50, Samples: 10}},
+		{Alias: "healthy", Cost: 20, Capabilities: []string{"text"}, Probe: ProbeScore{Quality: 95, LatencyMS: 500, Samples: 10}},
+	}
+	for _, strategy := range []autostrategy.Code{autostrategy.QualitySpeed, autostrategy.QualityCost} {
+		got := RankAutoPool(inputs, strategy)
+		if got[0].Alias != "healthy" || got[1].Alias != "flaky-fast" || got[1].Usable {
+			t.Fatalf("strategy %s: unhealthy channel outranked a healthy one: %+v", strategy, got)
+		}
+	}
+	r := New(nil, nil, time.Minute, 25.5, 10, true)
+	r.cache["t"] = cacheEntry{at: time.Now(), routes: map[string][]route{},
+		auto: RankAutoPool([]PoolInput{{Alias: "flaky", Cost: 1, Capabilities: []string{"text"},
+			Probe: ProbeScore{Quality: 10, LatencyMS: 50, Samples: 10}}}, autostrategy.Default)}
+	got, err := r.AutoAlias(context.Background(), "t", []string{"text"})
+	if err != nil || got != "flaky" {
+		t.Fatalf("unhealthy channel must stay a fallback candidate: %q / %v", got, err)
 	}
 }

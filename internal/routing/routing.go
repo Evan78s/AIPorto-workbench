@@ -401,13 +401,17 @@ func (r *Router) routesFor(ctx context.Context, tenantID string) (map[string][]r
 		return nil, err
 	}
 
-	// 顺带构建 auto 候选池：按倍率排好的「别名 + 支持的输入模态」列表，与路由共用同一 TTL 缓存。
-	// ModelModalities 走独立轻量 SQL（与 AvailableModels 同过滤条件），查询失败时按全 {text}
-	// 兜底，仍不影响正常路由与计费；关闭开关时不给计费热路径多加一次查询。
+	// 顺带构建 auto 候选池：按当前策略加权打分排好的「别名 + 支持的输入模态」列表，
+	// 与路由共用同一 TTL 缓存。ModelModalities / AutoProbeScores / LoadAutoConfig 都走
+	// 独立轻量查询（与 AvailableModels 同过滤条件），任一失败都静默降级为「中性分」，
+	// 仍不影响正常路由与计费；关闭开关时不给计费热路径多加查询。
+	// 计费链路零改动：这里只决定候选顺序，扣点仍由 Resolve 命中的真实模型倍率决定。
 	var auto []AutoCandidate
 	if r.autoEnabled {
 		mods, _ := r.ModelModalities(ctx, tenantID)
-		auto = pickAutoCandidates(result, mods)
+		probes := r.AutoProbeScores(ctx, tenantID)
+		strategy, _, _ := LoadAutoConfig(ctx, r.pg)
+		auto = pickAutoCandidates(result, mods, probes, strategy)
 	}
 	r.cache[tenantID] = cacheEntry{at: time.Now(), routes: result, auto: auto}
 	return result, nil

@@ -24,7 +24,7 @@
 | `/admin/tenants` | 租户与 key | 列表、创建租户并签发 key、签发额外 key、设置额度 |
 | `/admin/channels` | 简易设置（新增） | CC Switch 风格单页：名称/别名/Base URL/API Key/真实模型；同一别名点「切换」一键生效，支持拉取模型。已有的厂商/密钥/路由会自动显示为通道 |
 | `/admin/providers` | 厂商管理 | 新增/停用厂商、加密写入厂商 key（只显示掩码）、查看该厂商 key 列表。协议见下方「厂商地址与协议」（高级设置，保留） |
-| `/admin/routes` | 模型路由 | 新增/编辑/启停/删除路由；全局路由与租户专属路由，别名→真实模型；**并可配置模型功能性质**（文本对话 / 图片理解 / 图片生成 / 视频生成 / 语音 / 向量嵌入 / 其他，选项由 `/api/admin/model-kinds` 下发）与**支持的输入模态**（文本 / 图片 / 音频 / 视频多选，选项由 `/api/admin/modalities` 下发），前者展示到用户端「可用模型」，后者决定 auto 智能路由的覆盖匹配；另有 **auto 只读状态卡片**（开关、已登记模态与按倍率排好的候选池），见 §2.3（高级设置，保留） |
+| `/admin/routes` | 模型路由 | 新增/编辑/启停/删除路由；全局路由与租户专属路由，别名→真实模型；**并可配置模型功能性质**（文本对话 / 图片理解 / 图片生成 / 视频生成 / 语音 / 向量嵌入 / 其他，选项由 `/api/admin/model-kinds` 下发）与**支持的输入模态**（文本 / 图片 / 音频 / 视频多选，选项由 `/api/admin/modalities` 下发），前者展示到用户端「可用模型」，后者决定 auto 智能路由的覆盖匹配；另有 **auto 智能路由卡片**：可选 A「效果 + 速度」/ B「效果 + 费用」智能调度策略、配置定时拨测，并展示按当前策略打分排好的候选池，见 §2.3（高级设置，保留） |
 | `/admin/usage` | 用量看板 | 按天/按租户/按模型聚合，含 token、点数与费用，按天有曲线 |
 | `/admin/ledger` | 账本流水 | 手动充值、流水列表 |
 | `/admin/alerts` | 异常告警 | 余额低、单日用量 3 倍突增、上游 429 激增 |
@@ -101,7 +101,8 @@
 | PUT / DELETE | `/api/admin/routes/{id}` | 修改路由（厂商/模型/优先级/启停/功能性质，`model_kind` 不传则保持原值）/ 删除路由 |
 | GET | `/api/admin/model-kinds` | 模型功能性质清单（code / label / note），后台下拉与用户端筛选共用，文案唯一真源在 `internal/modelkind` |
 | GET | `/api/admin/modalities` | 输入模态清单（code / label / note），后台多选与用户端能力徽标共用，唯一真源在 `internal/modality` |
-| GET | `/api/admin/auto-route/status` | auto 智能路由只读状态：开关、是否存在运营自建同名路由、已登记输入模态、按倍率排好的候选池（别名 / 能力集合 / 倍率 / 待适配模态），见 §2.3 |
+| GET | `/api/admin/auto-route/status` | auto 智能路由只读状态：开关、是否存在运营自建同名路由、当前策略与策略清单、拨测开关/间隔、已登记输入模态、按当前策略打分排好的候选池（别名 / 能力集合 / 倍率 / 效果·速度·省钱·总分 / 拨测样本 / 待适配模态），见 §2.3 |
+| PUT | `/api/admin/auto-route/config` | **后台可配置选择**智能调度策略（A `quality_speed` / B `quality_cost`）、定时拨测开关与间隔（60–3600s）；策略白名单校验，非法 400；保存后随路由缓存（默认 5s）生效，无需重启 |
 | GET / POST | `/api/admin/channels` | 通道列表（含 Key 掩码）/ 新增通道（自动建厂商、加密 Key、建路由） |
 | PUT / DELETE | `/api/admin/channels/{id}` | 修改通道（Key 留空则保留原 Key）/ 删除通道（停用路由、归档 Key 与厂商） |
 | POST | `/api/admin/channels/{id}/activate` | 一键切换：同一别名下只启用该通道 |
@@ -224,23 +225,34 @@ m_out = k × 官方按量输出单价
 
 功能性质与输入模态**只影响展示、筛选与 auto 智能路由的目标选择**，不参与鉴权与点数计费口径；它描述的是能力而非厂商，不属于白标口径，用户端厂商仍统一 `Aiporto 智港`。图片 / 视频 / 语音等非对话类模型需上游提供对应端点，**接入前必须由运营确认网关协议兼容**，避免用户端标注了能力却调不通。迁移必须先于代码部署（列不存在会让 `/api/user/models` 报 500），`update.sh` 的顺序天然满足。
 
-### 2.3 auto 智能路由（按输入模态覆盖匹配选最便宜模型）
+### 2.3 auto 智能路由（覆盖匹配 + A/B 策略加权打分）
 
 `auto` 是**网关内置的虚拟别名**，不是 `routing_rules` 里的一行：一行路由的语义是「别名 → 单个厂商 + 真实模型」，没有「按场景挑模型」的表达能力。实现放在调用 `Resolve` **之前**，见 `internal/routing/auto.go` 与 `internal/proxy/proxy.go` 的 `resolveAutoModel`。
 
-**核心判断是集合覆盖匹配，不是分类**：请求侧提取「所需输入模态」集合，模型侧由运营标注「支持的输入模态」集合，选 `required ⊆ 模型能力` 的模型，在满足者里取倍率最低的。这样才能区分「文本+图片」与「文本+图片+音频+视频」两种能力档位——单一 `model_kind` 表达不了组合，按 kind 分组也回答不了「auto 该用哪个模型」。
+**核心判断是集合覆盖匹配，不是分类**：请求侧提取「所需输入模态」集合，模型侧由运营标注「支持的输入模态」集合，选 `required ⊆ 模型能力` 的模型；在满足者里由**后台选定的策略**加权打分取最高分。这样才能区分「文本+图片」与「文本+图片+音频+视频」两种能力档位——单一 `model_kind` 表达不了组合，按 kind 分组也回答不了「auto 该用哪个模型」。
+
+**两种可后台配置的智能调度策略**（唯一真源 `internal/autostrategy`，落 `auto_route_config` 单行表）：
+
+| 策略 | 文案 | 打分 |
+| --- | --- | --- |
+| A `quality_speed` | 智能调度模型，基于「效果 + 速度」双维度智能匹配算力与模型组合 | 效果 × 0.6 + 速度 × 0.4 |
+| B `quality_cost`（默认） | 智能调度模型，基于「效果 + 费用」双维度智能匹配算力与模型组合 | 效果 × 0.6 + 省钱 × 0.4 |
+
+「效果」「速度」都不由运营手填、也不按模型名推断，而是由**路由定时拨测实测**（`internal/routing/probe.go`）：按后台配置间隔对每条启用路由发极小、答案可校验的请求，效果 = 近期拨测成功率（含指令遵循校验），速度 = 近期响应延迟在候选池内相对归一化；省钱分由 `model_pricing` 的点数倍率归一化。默认 B 与旧版「最便宜优先」行为衔接；所有候选都还没有拨测样本时拿中性分 50，两种策略都退化为按倍率升序。效果分低于 50 的不健康通道排到健康通道之后，但仍留在池里作覆盖匹配兜底。
 
 | 环节 | 行为 |
 | --- | --- |
 | 请求侧识别 | `DetectModalities` 解析 `messages[].content` 的 block 类型：`text` / `image_url`·`input_image`·`image` → image / `input_audio`·`audio` → audio / `video_url`·`input_video`·`video` → video；同一份解析覆盖 OpenAI 与 Anthropic 两个端点，识别不到兜底 `{text}`。可用 `X-Aiporto-Kind` 请求头显式指定（逗号分隔，兼容旧值 `vision`→image），该头列入 `copyRequestHeaders` 跳过名单，不透传上游 |
 | 模型侧能力 | `routing_rules.input_modalities`（012 迁移）由运营在 `/admin/routes` 多选配置，读取侧 `modality.NormalizeSet` 兜底 `{text}`；`ModelModalities` 独立轻量 SQL 随 `routesFor` 同 TTL 刷新，不改 `routesSQL` 计费热路径、不给每次请求加查询 |
-| 目标挑选 | `pickAutoCandidates` 构建按「有效倍率升序、别名升序」排好的候选池（`AutoCandidate{别名, 成本, 能力集合}`），`AutoAlias` 顺序找第一个 `modality.Covers(capabilities, required)` 的别名。排序键优先 `input_multiplier`、回退旧 `credit_multiplier`。**候选池完全数据驱动、无任何模型名或模态白名单**：后台新增模型并勾好输入模态、配好价格，`ROUTE_CACHE_TTL`（默认 5s）刷新即自动入池参与匹配，无需改代码；`TestPickAutoCandidatesFutureModalities` 锁死这个性质 |
+| 目标挑选 | `pickAutoCandidates` → `RankAutoPool` 构建按当前策略「总分降序、倍率升序、别名升序」排好的候选池（`AutoCandidate{别名, 成本, 能力集合, 效果/速度/省钱/总分, 样本数, 健康闸}`），`AutoAlias` 顺序找第一个 `modality.Covers(capabilities, required)` 的别名。成本键优先 `input_multiplier`、回退旧 `credit_multiplier`。后台状态卡片复用同一个 `RankAutoPool`，与网关挑选顺序完全同源。**候选池完全数据驱动、无任何模型名或模态白名单**：后台新增模型并勾好输入模态、配好价格，`ROUTE_CACHE_TTL`（默认 5s）刷新即自动入池参与匹配，首轮拨测后拿到实测评分；`TestPickAutoCandidatesFutureModalities` 锁死这个性质 |
 | 不覆盖时 | **明确报错** `ErrAutoNoTarget`（404），绝不静默挑一个不支持该模态的模型——那只会让上游回一个莫名的 4xx，最难排查 |
 | 计费 | **零改动**：只改「交给 `Resolve` 的名字」，不改 `model` 本身。候选自带按真实模型名 join 的倍率，预扣用 `candidates[0]`、结算用实际命中的 `used`，`SettleCredits` 已支持两者倍率不同，因此点数天然按实际切换到的模型计算 |
 | 账单与回显 | 用量日志 `model_alias` 仍是用户填的 `auto`，`model_resolved` 是真实模型名；`X-Aiporto-Auto-Model` 响应头回显选中的别名，便于复现排查 |
 | 列表注入 | `GET /v1/models` 与 `/api/user/models` 额外列出 `auto`（`kind=other`、标签「智能路由」、`input_modalities` 为已登记模态）；运营自建了同名真实路由时以运营配置为准（`ErrAutoOff`），不注入也不接管 |
 | 端点能力真源 | `routing.autoSupportedModalities` + `EnableModalities` / `SupportedModality` / `SupportedModalities`，默认只登记端点能承接的 `text` / `image`；后台状态接口的 `supported_modalities` 与每个候选的 `pending` 都取这份，不各写一份清单 |
-| 开关 | `.env` 的 `AUTO_ROUTE_ENABLED`（默认 `true`），改后重启网关；后台 `/admin/routes` 的「auto 智能路由」只读卡片与 `GET /api/admin/auto-route/status` 展示开关、已登记模态与按倍率排好的候选池，以及「已就绪 / 已入队 · 音频/视频 待端点适配」状态 |
+| 策略配置 | `PUT /api/admin/auto-route/config` 保存 A/B 策略、拨测开关与间隔；`autostrategy.SelectSQL` 是网关 / 后台 / 用户端共用的读取口径，`LoadAutoConfig` 失败回退默认 B。保存后随路由缓存（默认 5s）生效，**无需重启** |
+| 定时拨测 | `internal/routing/probe.go` 对每条启用路由发极小可校验请求，指数平滑累积 `route_probe_results`（013 迁移）；开关与间隔来自配置表，默认开启、300s、并发 4、单条 12s 超时。**不写 usage_logs、不扣客户点数、不进账本**，只更新评分表 |
+| 开关 | `.env` 的 `AUTO_ROUTE_ENABLED`（默认 `true`），改后重启网关；后台 `/admin/routes` 的「auto 智能路由」卡片与 `GET /api/admin/auto-route/status` 展示开关、当前策略与策略清单、拨测设置、按策略排好的候选池（含各维度分数与拨测样本），以及「已就绪 / 已入队 · 音频/视频 待端点适配 / 效果偏低」状态 |
 
 **端点边界与「后来加模型」的设计（重要）**：网关只有 `/v1/chat/completions` 与 `/v1/messages`，上游路径原样透传、token 从响应 `usage` 里取。音频 / 视频**输入**需要上游端点与网关协议兼容，现在接不住；请求真的需要未登记模态时返回 400 明确报错（`ErrAutoUnsupportedModality`），**绝不静默落到只支持文本的模型上**。
 
