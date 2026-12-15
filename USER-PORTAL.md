@@ -157,7 +157,7 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
 
 **视频任务轮询也在原地址上**：带 `X-Aiporto-Task-Id`（或 `?task_id=`）即查询任务，加 `X-Aiporto-Task-Action: delete` 取消，`action=list` 列任务；查询 / 列表 / 取消都不扣点。响应头 `X-Aiporto-Capability-Model` 回显实际选中的别名，用 `X-Aiporto-Model` 请求头或 `?model=` 带上它即可锁定同一条通道；`X-Aiporto-Capability` 回显切到的能力类型。
 
-**也支持原生端点**（可选，不是必须改地址）：生图 `POST /v1/images/generations`，生视频 `POST /v1/contents/generations/tasks` 创建、轮询 `GET /v1/contents/generations/tasks/{id}`、`DELETE` 取消。`size` / `duration` / `resolution` 等原生参数可直接透传。创建成功按运营配置的**固定点数**扣一次，查询 / 列表 / 取消不扣点。官方这类能力按积分抵扣系数（像素档 / 分辨率 / 时长）计费、没有 token 概念，因此与「套餐与价格」的 token 倍率互不影响；详见 `UI-README.md` §2.4。
+**也支持原生端点**（可选，不是必须改地址）：生图 `POST /v1/images/generations`，生视频 `POST /v1/contents/generations/tasks` 创建、轮询 `GET /v1/contents/generations/tasks/{id}`、`DELETE` 取消。`size` / `duration` / `resolution` 等原生参数可直接透传。创建成功按运营配置的**固定点数**扣一次，查询 / 列表 / 取消不扣点。官方套餐通道按 AFP 抵扣系数（图片按输入 / 输出图张数与像素档，视频按消耗 token × 分辨率 / 是否含视频输入的系数）计费，按量通道图片按元/张、视频按元/M token × `usage.completion_tokens`；两者都不是「按 token 倍率扣点」，因此与「套餐与价格」的 `model_pricing` 互不影响；详见 `UI-README.md` §2.4 与 `PRICING-STRATEGY.md` §10。
 
 ### Claude Code 直连网关（Anthropic 原生）
 

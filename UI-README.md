@@ -327,10 +327,46 @@ m_out = k × 官方按量输出单价
 | 能力闸 | `routesSQL`、`probeTargetsSQL`、`autoProbeScoresSQL`、`autoRouteStatusSQL` 都加 `capability = 'chat'`：生图 / 生视频路由不进 chat 计费、不被拨测器按对话探针误判、不参与 auto 候选池；`TestCapabilityGateIsChatOnly` 锁死 |
 | 按次计费 | `quota.AcquireFixedCredits` 复用同一段 Lua（日 / 月额度闸、RPM、并发占位一致），`SettleCredits` 在**上游受理成功**时按 `credits_per_call` 落账、失败全额退回；写一条 `usage_logs`（`credits` = 实际点数、`credit_multiplier_snapshot` = 0、token 列为 0）。与 token 倍率 / `model_pricing` 完全无关 |
 | 异步任务 | 视频创建成功后扣一次，查询 / 列表 / 取消不扣；响应头 `X-Aiporto-Capability-Model` 回显选中别名，后续轮询用 `X-Aiporto-Model` 请求头或 `?model=` 带上它锁定同一条通道。仍用原对话地址时见 §2.4.1 的 `X-Aiporto-Task-Id` / `X-Aiporto-Task-Action`。所有 `x-aiporto-*` 控制头列入 `copyRequestHeaders` 跳过名单，绝不透传上游 |
-| 按次点数配置 | 官方生图 / 生视频按**积分抵扣系数**（像素档、分辨率、时长、是否含视频输入）计费，没有 token 概念；建议按该模型最高抵扣系数定，避免 2K 图 / 4K 视频亏本。留 0 时网关明确拒绝调用，不免费放行 |
+| 按次点数配置 | 套餐通道按 **AFP 抵扣系数**（图片按输入 / 输出图张数与像素档，视频按消耗 token × 系数）、按量通道按元/张或元/M token × `usage.completion_tokens`；**只有图片没有 token 概念**。唯一真源 `internal/capability/credits.go` 给出换算公式与官方档位参考，留 0 时网关明确拒绝调用，不免费放行，见 §2.4.2 |
 | 用户可见 | `/api/user/models`、`GET /v1/models` 与用户端 `/models` 增加 `capability` / `capability_note` / `endpoint` / `credits_per_call` 字段，其中 `capability_note` 明确「客户端 URL 不用改，只换 model」；标签文案仍取自 `internal/capability`，白标 `Aiporto 智港` 不变 |
 
 **上线步骤**：跑完整 `bash scripts/update.sh`（含 014 迁移，迁移先行）→ 在「厂商管理」确认 Base URL 是版本根并绑对专属 / 按量 Key → 在「模型路由」给生图 / 生视频路由选能力类型、按需填端点路径覆盖、配按次点数 → 用 `X-Aiporto-Capability-Model` 与账单核对一次创建 + 轮询链路。后台「能力端点配置」卡片会列出 Base URL 推荐值、三种能力的路径模板、各自「适用通道」与按次计费说明；若把生图 / 生视频能力挂到非方舟厂商，保存会被拒绝并提示改法（见 §2.4 的「适用通道约束」）。**按次点数是最容易漏填的一格**：留 0 时网关会明确拒绝调用（`credits_per_call is not configured for this capability route`），不是上游故障；运营后台各表单的填空现在都有可见字段名与一句说明（`frontend/src/components/Field.jsx` 统一外壳，复用「新增可售套餐」的 `.field` 样式），不再只靠 placeholder 猜参数。
+
+### 2.4.2 按次点数换算（官方价格核对，2026-12-15）
+
+官方两份价格口径不要混用：
+
+| 来源 | 通道 | 图片 | 视频 | 文本 |
+| --- | --- | --- | --- | --- |
+| [火山方舟「模型价格」](https://docs.volcengine.com/docs/ark/model-pricing?lang=zh) | 按量 `/api/v3` | 元/张（如 `doubao-seedream-5-0-lite` 0.22 元/张） | 元/M token × `usage.completion_tokens`（分分辨率 / 是否含视频输入；含价格示例元/个、元/秒） | 元/M token，另有输入长度分段、高峰/空闲时段、缓存命中、常规 / 低延迟 / 低优 / 批量推理四套单价 |
+| [Agent Plan「套餐内 AFP 抵扣规则」](https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-afp-credits-billing-rules) | 订阅 `/api/plan/v3` | `∑(输入图张数 × 系数) + ∑(输出图张数 × 系数)`，按像素档分档 | `消耗 token / 10,000 × 抵扣系数`，按分辨率 / 是否含视频输入分档 | `(输入 token × 系数 + 输出 token × 系数) / 10,000` |
+
+**结论：只有图片是「没有 token 概念」**；视频在两种通道下都以 token 用量为基础。此前文档写「官方生图 / 生视频按积分抵扣系数计费、没有 token 概念」不够准确，已按上表更正。
+
+换算公式（Agent Plan 四档统一 `1 AFP = 0.002 元`，本项目 `1 元 = 100 万点`，成本上界 0.8 元/百万点）：
+
+```
+1 AFP = 2,000 点
+保本点数   = AFP 系数 × 2,000
+建议点数   = 保本点数 ÷ 0.8   （覆盖 20% 毛利）
+```
+
+图片档位参考（`internal/capability/credits.go` 为唯一真源，`GET /api/admin/capabilities` 的 `per_call_price_hints` 下发到后台「能力端点配置」卡片）：
+
+| 模型 | 条件 | 抵扣系数 | 保本点数 | 建议点数 |
+| --- | --- | --- | ---: | ---: |
+| `doubao-seedream-5.0-flash` | 每张成功生成的输出图 | 60 AFP/张 | 120,000 | **150,000** |
+| `doubao-seedream-5-0-pro` | 单图 ≤ 2.61M 像素 | 150 AFP/张 | 300,000 | 375,000 |
+| `doubao-seedream-5-0-pro` | 单图 > 2.61M 像素 | 300 AFP/张 | 600,000 | 750,000 |
+| `doubao-seedream-5-0-pro` | 图层拆分 > 2.61M 像素 | 150 AFP/张 | 300,000 | 375,000 |
+| `doubao-seedream-5.5` | 输出 ≤ 2.61M 像素 | 65 AFP/张 | 130,000 | 162,500 |
+| `doubao-seedream-5.5` | 2.61M < 像素 ≤ 4.63M | 115 AFP/张 | 230,000 | 287,500 |
+
+输入图另算：`doubao-seedream-5-0-pro` 首张免费、第 2 张起 10 AFP/张（约 2.5 万点/张）；`doubao-seedream-5.5` 25 AFP/张（约 6.25 万点/张）。网关按次只扣一个固定点数、无法复现按张累加，因此按最高输出档定，多图输入场景需自行上调。
+
+视频不能直接套上表：最高抵扣系数是 `doubao-seedance-2.5` 的 1080p 不含视频 385（480p/720p 不含视频 350，4K 不含视频 130——系数更低但 token 用量按像素面积涨）。先按官方价格示例估算目标规格的单条视频成本，再乘 `100 万点/元 ÷ 0.8` 填成固定点数。官方仅对**成功生成**的图片 / 视频计费，与网关「上游受理成功才扣一次、失败全额退回」一致。
+
+> 官方价格会变（AFP 规则页标注更新时间 2026-12-15，且部分文本模型有限时折扣系数）。改价时只更新 `internal/capability/credits.go` 的档位表与 `PRICING-CONFIG.csv` 的生产行，不要改网关计费代码。
 
 ## 3. 两条硬约束怎么保证
 

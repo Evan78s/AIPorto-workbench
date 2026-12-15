@@ -441,10 +441,30 @@ export default function Routes() {
           端点路径模板留空用内置值；只有上游路径不同时才在「端点路径覆盖」里填相对路径（以 / 开头，不能填完整 URL）。
         </p>
         <p className="muted">
-          <strong>按次点数</strong>与「套餐与价格」里的 token 倍率完全无关：官方生图 / 生视频按积分抵扣系数（像素档、分辨率、时长、是否含视频输入）计费，
-          没有 token 概念。建议按该模型<strong>最高抵扣系数</strong>定，避免高价分辨率 / 4K 视频亏本；
+          <strong>按次点数</strong>与「套餐与价格」里的 token 倍率完全无关：套餐通道按 AFP 抵扣系数计费
+          （图片按输入 / 输出图张数与像素档，视频按消耗 token × 系数），按量通道图片按元/张、视频按元/M token × <code>usage.completion_tokens</code>。
+          网关只能按次扣一个固定点数，因此要按官方<strong>最高档</strong>换算，避免高价分辨率 / 长视频亏本；
           留 0 表示未配置，网关会明确拒绝调用而不是免费放行。上游受理成功即扣一次，受理失败全额退回。
         </p>
+        <p className="muted">{capabilities.data?.per_call_price_formula}</p>
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>模型（官方 AFP 规则）</th><th>条件</th><th>抵扣系数</th><th>保本点数</th><th>建议点数（含 20% 毛利）</th><th>说明</th></tr></thead>
+            <tbody>
+              {(capabilities.data?.per_call_price_hints || []).map((h, i) => (
+                <tr key={`${h.model}-${i}`}>
+                  <td><code>{h.model}</code></td>
+                  <td>{h.condition}</td>
+                  <td>{h.afp_coefficient}</td>
+                  <td>{Number(h.break_even_credits).toLocaleString()}</td>
+                  <td><strong>{Number(h.suggested_credits).toLocaleString()}</strong></td>
+                  <td className="muted">{h.note}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="muted">{capabilities.data?.per_call_video_note}</p>
         <p className="muted">
           只有 <strong>chat 能力</strong>会走 chat 的 token 计费链路、auto 候选池与定时拨测；
           生图 / 生视频请求即使从 <code>/v1/chat/completions</code> 进来，也会在 token 预扣之前被分派到自己的端点与按次计费，
@@ -488,7 +508,7 @@ export default function Routes() {
                     value={editing.endpoint_path || ''}
                     onChange={(e) => setEditing({ ...editing, endpoint_path: e.target.value })} />
                 </Field>
-                <Field label="按次点数" hint="每次调用固定扣的点数，与 token 倍率无关；留 0 表示未配置，网关会明确拒绝调用" example="1 元 = 100 万点，建议按该模型最高积分抵扣系数定">
+                <Field label="按次点数" hint="每次调用固定扣的点数，与 token 倍率无关；留 0 表示未配置，网关会明确拒绝调用" example="1 元 = 100 万点、1 AFP = 2,000 点；doubao-seedream-5.0-flash 为 60 AFP/张，保本 120000 点，建议填 150000（含 20% 毛利）；其它模型见下方「按次点数参考」表">
                   <input type="number" min="0" placeholder="必填，0 = 调用会被拒绝"
                     value={editing.credits_per_call || 0}
                     onChange={(e) => setEditing({ ...editing, credits_per_call: e.target.value })} />
@@ -552,7 +572,7 @@ export default function Routes() {
                 <input placeholder="留空用内置模板，如 /images/generations"
                   value={form.endpoint_path} onChange={(e) => setForm({ ...form, endpoint_path: e.target.value })} />
               </Field>
-              <Field label="按次点数" hint="每次调用固定扣的点数，与 token 倍率无关；留 0 表示未配置，网关会明确拒绝调用" example="1 元 = 100 万点，建议按该模型最高积分抵扣系数定">
+              <Field label="按次点数" hint="每次调用固定扣的点数，与 token 倍率无关；留 0 表示未配置，网关会明确拒绝调用" example="1 元 = 100 万点、1 AFP = 2,000 点；doubao-seedream-5.0-flash 为 60 AFP/张，保本 120000 点，建议填 150000（含 20% 毛利）；其它模型见下方「按次点数参考」表">
                 <input type="number" min="0" placeholder="必填，0 = 调用会被拒绝"
                   value={form.credits_per_call} onChange={(e) => setForm({ ...form, credits_per_call: e.target.value })} />
               </Field>

@@ -128,3 +128,31 @@ func TestListCapabilitiesPayload(t *testing.T) {
 		}
 	}
 }
+
+// 「按次点数参考」表由 internal/capability/credits.go 唯一真源下发，
+// 运营后台据此直接填 credits_per_call，不必自己查 AFP 规则再换算。
+func TestListCapabilitiesPerCallPriceHints(t *testing.T) {
+	a := &API{}
+	w := httptest.NewRecorder()
+	a.listCapabilities(w, httptest.NewRequest("GET", "/api/admin/capabilities", nil))
+	var out struct {
+		Hints   []capability.PerCallPriceHint `json:"per_call_price_hints"`
+		Formula string                        `json:"per_call_price_formula"`
+		Video   string                        `json:"per_call_video_note"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Hints) == 0 || out.Formula == "" || out.Video == "" {
+		t.Fatalf("per-call price hints payload incomplete: %+v", out)
+	}
+	found := false
+	for _, h := range out.Hints {
+		if h.Model == "doubao-seedream-5.0-flash" && h.Suggested == 150_000 && h.BreakEven == 120_000 {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("flash hint must give 120000 break-even / 150000 suggested credits")
+	}
+}

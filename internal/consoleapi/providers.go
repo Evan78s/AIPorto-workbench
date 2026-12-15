@@ -517,8 +517,11 @@ func (a *API) listModalities(w http.ResponseWriter, r *http.Request) {
 // 端点路径模板、中文标签、按次计费说明都由后端给，前端不另写一份映射。
 func (a *API) listCapabilities(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
-		"capabilities":   capability.All(),
-		"base_url_hints": capability.BaseURLHints(),
+		"capabilities":           capability.All(),
+		"base_url_hints":         capability.BaseURLHints(),
+		"per_call_price_hints":   capability.PerCallPriceHints(),
+		"per_call_price_formula": capability.PerCallPriceFormula,
+		"per_call_video_note":    capability.PerCallVideoPriceNote,
 	})
 }
 
