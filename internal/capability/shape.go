@@ -73,3 +73,38 @@ func InspectChannelShape(cap Code, baseURL, endpointPath string) (ChannelShape, 
 			"② 或在本页填「端点路径覆盖」并确认该厂商请求体格式与现有适配兼容。" +
 			"其它服务商的对话能力不受影响，保持「对话与文本生成」即可。"
 }
+
+// InspectKindCapability 是「功能性质 × 能力类型」一致性的唯一真源。
+//
+// 两者正交：modelkind 只是用户端「可用模型」的展示 / 筛选标签，capability 才是
+// 网关对外端点、上游路径与计费方式的分流闸。改「功能性质」不会改变任何 URL，
+// 运营却常误以为改了它就能启用生图 / 生视频，于是出现「标签是图片生成、端点仍是
+// /v1/chat/completions、调用真走 chat 链路」的半配置状态。这里只回 warning 不阻断，
+// 既不改存量数据，也不影响只改启停 / 优先级的操作。
+//
+// 为避免 capability 包反向依赖 modelkind，这里只比较 modelkind 的稳定代码
+// （image / video），文案里的功能性质标签由调用方语境给出。
+func InspectKindCapability(kind string, cap Code) string {
+	code := Normalize(string(cap))
+	switch strings.TrimSpace(kind) {
+	case "image":
+		if code != ImageGeneration {
+			return "「功能性质」标成了图片生成，但「能力类型」仍是「" + Lookup(string(code)).Label +
+				"」：功能性质只改用户端标签与筛选，不改变调用地址；网关对外端点与实际上游路径都由「能力类型」决定。" +
+				"要真正启用生图，请把「能力类型」改成「图片生成」并填「按次点数」。"
+		}
+	case "video":
+		if code != VideoGeneration {
+			return "「功能性质」标成了视频生成，但「能力类型」仍是「" + Lookup(string(code)).Label +
+				"」：功能性质只改用户端标签与筛选，不改变调用地址；网关对外端点与实际上游路径都由「能力类型」决定。" +
+				"要真正启用生视频，请把「能力类型」改成「视频生成」并填「按次点数」。"
+		}
+	default:
+		if !IsChat(code) {
+			return "「能力类型」已是「" + Lookup(string(code)).Label +
+				"」，但「功能性质」没同步改成图片生成 / 视频生成，用户端「可用模型」的标签会与网关端点不一致。" +
+				"建议同步修改功能性质（该字段只影响展示与筛选，不影响调用地址与计费）。"
+		}
+	}
+	return ""
+}

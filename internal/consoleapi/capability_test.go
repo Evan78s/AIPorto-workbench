@@ -84,6 +84,23 @@ func TestListCapabilitiesProviderHint(t *testing.T) {
 	}
 }
 
+// 多条配置提醒合并成一段、空段跳过；前端用 pre-line 分段展示。
+func TestJoinWarning(t *testing.T) {
+	if got := joinWarning("", "  ", "通道提示", "标签提示"); got != "通道提示\n\n标签提示" {
+		t.Errorf("joinWarning should join non-empty parts: %q", got)
+	}
+	if got := joinWarning("", " "); got != "" {
+		t.Errorf("empty warnings should stay empty: %q", got)
+	}
+	// 「功能性质 = 图片生成」但能力仍是 chat：必须提醒运营改的是哪一列。
+	if msg := capability.InspectKindCapability("image", capability.Chat); !strings.Contains(msg, "能力类型") {
+		t.Errorf("kind/capability mismatch must point at capability: %q", msg)
+	}
+	if msg := capability.InspectKindCapability("image", capability.ImageGeneration); msg != "" {
+		t.Errorf("matching pair must not warn: %q", msg)
+	}
+}
+
 func TestListCapabilitiesPayload(t *testing.T) {
 	a := &API{}
 	w := httptest.NewRecorder()

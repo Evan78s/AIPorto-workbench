@@ -302,6 +302,8 @@ m_out = k × 官方按量输出单价
 
 `PUT` 用「编辑后最终生效」的值判断：`capability` / `endpoint_path` 不传时读 DB 现值，**启停路由不会因为是别的厂商就突然把已有生图路由拦下来**；查询失败一律跳过检查、交给后续 UPDATE 报错，保持原有行为。`GET /api/admin/capabilities` 每条能力新增 `provider_hint`（适用通道），后台「能力端点配置」卡片多一列「适用通道」并给出上述约束说明；保存返回的 `warning` 在页面顶部显示成「配置提醒」，前端不另写判断。请求体适配文件是 `internal/capability/adapt.go`，将来接其它厂商的生图 / 生视频需要先在那里补适配，不能只改路径。`provider_hint` **只在运营后台** `/api/admin/capabilities` 下发；用户端 `/api/user/models` 与网关 `/v1/models` 仍用各自精简结构体，不带该字段、也不下发任何真实厂商名，白标 `Aiporto 智港` 不变。
 
+**「功能性质 × 能力类型」一致性提醒（2026-12-15）**：`model_kind`（功能性质）只是用户端「可用模型」的展示 / 筛选标签，`capability`（能力类型）才是网关对外端点、上游路径与计费方式的分流闸，两者正交。**只改功能性质不会让任何 URL 变化**——客户端调用地址固定 `/v1/chat/completions`（§2.4.1），后台路由列表「能力 / 端点」列的网关对外端点、以及网关内部用 `capability.UpstreamURL` 拼出的上游地址，都只由能力类型（与端点路径覆盖、厂商 Base URL）决定。运营把功能性质标成「图片生成 / 视频生成」却没把能力类型切过去时，用户端会出现「图片生成」标签配 `/v1/chat/completions` 端点的自相矛盾展示，且调用真的走 chat 链路。现在 `POST/PUT /api/admin/routes` 用 `internal/capability/shape.go` 的 `InspectKindCapability` 做**只提醒不阻断**的一致性检查（唯一真源）：标签与能力错配时响应带 `warning`，点明「要改的是能力类型」；能力切了标签没跟上时提醒同步标签。`PUT` 同样用「编辑后最终生效」的值，纯启停 / 改优先级不触发。多条提醒在后台用 `pre-line` 分段显示。
+
 ### 2.4.1 模型名即路由：客户端 URL 不变
 
 上表是**网关内部**的分流，不是让客户改配置。用户在自己 agent 里把 `model` 单独切到生图 / 生视频模型时，网关会按模型名自动把它改投到对应能力的上游 URL；**Base URL 与 `/v1/chat/completions` 都不用改**，也没有 302 重定向。这样「切模型」和「切地址」解耦，agent 里只维护一个 aiporto 地址。

@@ -216,21 +216,22 @@ export default function Routes() {
         <strong>支持的输入模态</strong>决定 auto 智能路由能否选中该模型，能力分档（如「文本+图片」与「文本+图片+音频+视频」）逐模型勾选。
         存量路由默认为「文本对话 + 仅文本输入」，接入多模态模型时记得改。
         <strong>能力类型</strong>决定这条路由走哪个网关端点与哪套计费（对话按 token 倍率、生图 / 生视频按次点数），
-        详见下方「能力端点配置」。
+        详见下方「能力端点配置」。<strong>只改「功能性质」不会让任何 URL 变化</strong>：客户端调用地址固定，
+        列表「能力 / 端点」列显示的网关对外端点与网关内部拼出的上游地址，都由「能力类型」决定。
       </p>
       {msg && <div className="error">{msg}</div>}
       {okMsg && <div className="badge active">{okMsg}</div>}
       {warnMsg && (
         <div className="card" style={{ borderLeft: '4px solid #d97706', marginBottom: 12 }}>
           <strong>配置提醒</strong>
-          <p className="muted" style={{ marginTop: 6, marginBottom: 0 }}>{warnMsg}</p>
+          <p className="muted" style={{ marginTop: 6, marginBottom: 0, whiteSpace: 'pre-line' }}>{warnMsg}</p>
         </div>
       )}
 
       <div className="card table-wrap">
         <h2>路由列表</h2>
         <table>
-          <thead><tr><th>模型别名</th><th>厂商</th><th>真实模型</th><th>能力 / 端点</th><th>功能性质</th><th>支持输入</th><th>端点路径覆盖</th><th>按次点数</th><th>作用域</th><th>优先级</th><th>状态</th><th>操作</th></tr></thead>
+          <thead><tr><th>模型别名</th><th>厂商</th><th>真实模型</th><th title="网关对外端点：由「能力类型」决定，与「功能性质」无关；不是厂商上游地址">能力 / 端点</th><th>功能性质</th><th>支持输入</th><th>端点路径覆盖</th><th>按次点数</th><th>作用域</th><th>优先级</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>
             {(routes.data || []).map((r) => (
               <tr key={r.id}>
@@ -477,7 +478,7 @@ export default function Routes() {
             <Field label="能力类型" hint="决定走哪个网关端点与哪套计费；改成生图 / 生视频会展开路径覆盖与按次点数">
               <CapabilitySelect value={editing.capability} onChange={(v) => setEditing({ ...editing, capability: v })} capabilities={capabilities.data?.capabilities} />
             </Field>
-            <Field label="功能性质" hint="只用于用户端「可用模型」的标签与筛选，不改变路由、鉴权或计费">
+            <Field label="功能性质" hint="只用于用户端「可用模型」的标签与筛选，不改变调用地址、鉴权或计费；端点由下面的「能力类型」决定">
               <KindSelect value={editing.model_kind} onChange={(v) => setEditing({ ...editing, model_kind: v })} kinds={kinds.data?.kinds} />
             </Field>
             {(editing.capability || 'chat') !== 'chat' && (
@@ -542,7 +543,7 @@ export default function Routes() {
           <Field label="能力类型" hint="决定走哪个网关端点与哪套计费；选生图 / 生视频会展开路径覆盖与按次点数">
             <CapabilitySelect value={form.capability} onChange={(v) => setForm({ ...form, capability: v })} capabilities={capabilities.data?.capabilities} />
           </Field>
-          <Field label="功能性质" hint="只用于用户端「可用模型」的标签与筛选，不改变路由、鉴权或计费">
+          <Field label="功能性质" hint="只用于用户端「可用模型」的标签与筛选，不改变调用地址、鉴权或计费；端点由下面的「能力类型」决定">
             <KindSelect value={form.model_kind} onChange={(v) => setForm({ ...form, model_kind: v })} kinds={kinds.data?.kinds} />
           </Field>
           {form.capability !== 'chat' && (

@@ -632,6 +632,11 @@ func (a *API) validateRouteReq(r *http.Request, req *routeReq) (any, string) {
 	if shape == capability.ShapeWarning {
 		req.channelWarning = shapeMsg
 	}
+	// 「功能性质」只改展示标签，「能力类型」才决定端点。运营改错列时立刻提醒，
+	// 不要等用户端出现「图片生成」标签配 /v1/chat/completions 端点才被发现。
+	if kindMsg := capability.InspectKindCapability(req.ModelKind, capability.Code(capCode)); kindMsg != "" {
+		req.channelWarning = joinWarning(req.channelWarning, kindMsg)
+	}
 	if req.Priority == 0 {
 		req.Priority = 100
 	}
@@ -679,21 +684,32 @@ func (a *API) createRoute(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, resp)
 }
 
-// capabilityChannelShape 给出「编辑后最终生效的能力 × 厂商」是否配套。
-// 返回 (warning, errorMsg)。capArg / endpointArg 为 nil 表示本次请求没传该字段
-// （启停按钮只带 enabled），此时用 DB 现值；三者都没变时直接跳过检查——
+// joinWarning 合并多条配置提醒；前端用 pre-line 展示，空段自动跳过。
+func joinWarning(parts ...string) string {
+	out := []string{}
+	for _, p := range parts {
+		if strings.TrimSpace(p) != "" {
+			out = append(out, strings.TrimSpace(p))
+		}
+	}
+	return strings.Join(out, "\n\n")
+}
+
+// capabilityChannelShape 给出「编辑后最终生效的能力 × 厂商 × 功能性质」是否配套。
+// 返回 (warning, errorMsg)。各 Arg 为 nil 表示本次请求没传该字段
+// （启停按钮只带 enabled），此时用 DB 现值；都没变时直接跳过检查——
 // 既不因为一次启停把生图路由悄悄改到不兼容的通道上，也不因为库里已有的
 // 历史误配而把「停用」按钮堵死（停用只是让它不生效，不是写入新配置）。
 // 查询失败一律跳过检查，交给后续 UPDATE 报 404 / FK 错误，保持原有行为。
-func (a *API) capabilityChannelShape(r *http.Request, routeID, providerID string, capArg, endpointArg any) (string, string) {
-	var dbCap, dbEndpoint, dbProviderID, baseURL string
+func (a *API) capabilityChannelShape(r *http.Request, routeID, providerID string, kindArg, capArg, endpointArg any) (string, string) {
+	var dbCap, dbEndpoint, dbKind, dbProviderID, baseURL string
 	if err := a.pg.QueryRow(r.Context(),
-		`SELECT COALESCE(capability,'chat'), COALESCE(endpoint_path,''), provider_id FROM routing_rules WHERE id=$1`,
-		routeID).Scan(&dbCap, &dbEndpoint, &dbProviderID); err != nil {
+		`SELECT COALESCE(capability,'chat'), COALESCE(endpoint_path,''), COALESCE(model_kind,'text'), provider_id FROM routing_rules WHERE id=$1`,
+		routeID).Scan(&dbCap, &dbEndpoint, &dbKind, &dbProviderID); err != nil {
 		return "", ""
 	}
-	if capArg == nil && endpointArg == nil && dbProviderID == providerID {
-		return "", "" // 纯启停 / 改 model、priority：能力、路径、厂商都没动
+	if kindArg == nil && capArg == nil && endpointArg == nil && dbProviderID == providerID {
+		return "", "" // 纯启停 / 改 model、priority：能力、路径、标签、厂商都没动
 	}
 	if err := a.pg.QueryRow(r.Context(),
 		`SELECT base_url FROM upstream_providers WHERE id=$1`, providerID).Scan(&baseURL); err != nil {
@@ -708,13 +724,18 @@ func (a *API) capabilityChannelShape(r *http.Request, routeID, providerID string
 		endpoint = s
 	}
 	shape, msg := capability.InspectChannelShape(capability.Code(capCode), baseURL, endpoint)
+	var warning string
 	switch shape {
 	case capability.ShapeBlocked:
 		return "", msg
 	case capability.ShapeWarning:
-		return msg, ""
+		warning = msg
 	}
-	return "", ""
+	kindCode := dbKind
+	if s, ok := kindArg.(string); ok {
+		kindCode = s
+	}
+	return joinWarning(warning, capability.InspectKindCapability(kindCode, capability.Code(capCode))), ""
 }
 
 // updateRoute 修改路由的目标模型/厂商/优先级/启停。
@@ -794,7 +815,7 @@ func (a *API) updateRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	// 能力 × 厂商形状校验：capability / endpoint_path / provider_id 任一变化都要重查，
 	// 用「编辑后最终生效」的值判断，避免把方舟专属能力挂到不兼容的通道上。
-	channelWarning, shapeErr := a.capabilityChannelShape(r, id, req.ProviderID, capArg, endpointArg)
+	channelWarning, shapeErr := a.capabilityChannelShape(r, id, req.ProviderID, kindArg, capArg, endpointArg)
 	if shapeErr != "" {
 		writeJSON(w, 400, map[string]string{"error": shapeErr})
 		return

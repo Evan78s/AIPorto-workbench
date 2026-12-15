@@ -73,6 +73,49 @@ func TestInspectChannelShape(t *testing.T) {
 	}
 }
 
+// 功能性质是展示标签，能力类型才是端点分流闸；两者错配时只提醒不阻断。
+func TestInspectKindCapability(t *testing.T) {
+	// 标签改成图片 / 视频生成，但能力类型还是 chat：必须点明「端点不会变、要改哪一列」。
+	for _, tc := range []struct {
+		kind string
+		cap  Code
+		want string
+	}{
+		{"image", Chat, "能力类型"},
+		{"image", VideoGeneration, "能力类型"},
+		{"video", Chat, "能力类型"},
+		{"video", ImageGeneration, "能力类型"},
+	} {
+		msg := InspectKindCapability(tc.kind, tc.cap)
+		if !contains(msg, tc.want) || !contains(msg, "功能性质") {
+			t.Errorf("kind=%s cap=%s must warn: %q", tc.kind, tc.cap, msg)
+		}
+	}
+	// 配套一致时静默。
+	for _, tc := range []struct {
+		kind string
+		cap  Code
+	}{
+		{"image", ImageGeneration}, {"video", VideoGeneration},
+		{"text", Chat}, {"vision", Chat}, {"other", Chat},
+	} {
+		if msg := InspectKindCapability(tc.kind, tc.cap); msg != "" {
+			t.Errorf("kind=%s cap=%s should not warn: %q", tc.kind, tc.cap, msg)
+		}
+	}
+	// 能力切了、标签没跟上：提醒同步展示标签，不能提到「调用地址会变」。
+	for _, cap := range []Code{ImageGeneration, VideoGeneration} {
+		msg := InspectKindCapability("text", cap)
+		if !contains(msg, "功能性质") || contains(msg, "请把「能力类型」改成") {
+			t.Errorf("cap=%s with stale kind should only ask for a label sync: %q", cap, msg)
+		}
+	}
+	// 未知 / 空功能性质按默认文本处理，非 chat 能力同样提醒标签同步。
+	if msg := InspectKindCapability("", ImageGeneration); !contains(msg, "功能性质") {
+		t.Errorf("empty kind with image capability should warn: %q", msg)
+	}
+}
+
 func contains(s, sub string) bool {
 	for i := 0; i+len(sub) <= len(s); i++ {
 		if s[i:i+len(sub)] == sub {
