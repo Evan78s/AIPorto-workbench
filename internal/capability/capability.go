@@ -38,6 +38,10 @@ const (
 	PaygBaseURL    = "https://ark.cn-beijing.volces.com/api/v3"
 )
 
+// AutoCapabilityNote 是 /v1/models 里 auto 虚拟别名的能力说明唯一真源。
+// auto 在 chat 入口只做对话智能调度，在原生能力端点上则按该能力的优先级挑一个具体别名。
+const AutoCapabilityNote = "auto 是智能路由虚拟别名：在 /v1/chat/completions 上只从对话 / 文本模型里按所需输入模态挑选，不参与生图 / 生视频，实际选中别名见 X-Aiporto-Auto-Model。要生成图片或视频，请把 model 换成具体生图 / 生视频别名；也可把 model=auto 打到 /v1/images/generations 或 /v1/contents/generations/tasks 原生端点，网关会按该能力的优先级自动挑一个别名，选中结果见 X-Aiporto-Capability-Model 与 X-Aiporto-Auto-Model。"
+
 // MaxCreditsPerCall 是一次生图 / 创建视频任务允许配置的最大点数（1 亿点 = 100 元）。
 // 只做防御，避免运营手滑多打一个 0 把客户额度一次打穿。
 const MaxCreditsPerCall int64 = 100_000_000

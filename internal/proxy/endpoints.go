@@ -157,6 +157,17 @@ func taskOperation(r *http.Request) (capability.Operation, string) {
 	return capability.OpCreate, ""
 }
 
+// capabilityLookupAlias 把 auto 虚拟别名折算成能力路由的查询条件。
+// 返回空字符串时 capabilityRoutesSQL 的 ($3::text = ” OR ...) 分支生效，
+// 给出该能力下按「租户专属优先 → priority → alias → key.priority」排好的全部候选，
+// 由 serveCapability 只取第一条；能力本身由端点确定，不需要猜测 prompt 意图。
+func capabilityLookupAlias(alias string) (string, bool) {
+	if alias == routing.AutoAliasName {
+		return "", true
+	}
+	return alias, false
+}
+
 // serveCapability 是生图 / 生视频端点的统一转发与按次计费链路。
 // 与 ServeHTTP（chat）刻意分开：不解析 messages 做 token 估算、不做 SSE 聚合、
 // 不做协议转换、不做故障转移（异步任务 ID 绑定通道），也不碰 model_pricing。
@@ -165,27 +176,39 @@ func (h *Handler) serveCapability(w http.ResponseWriter, r *http.Request, cr *ca
 	started := time.Now()
 	metrics.Requests.Add(1)
 
-	// auto 是 chat 智能路由的虚拟别名：候选池有 capability='chat' 闸（auto.go），
-	// 能力索引里也没有这一行，统一分派器会按 chat 兜底。客户端若把 auto 打到
-	// 生图 / 生视频端点，或用它发生图 prompt，得到的会是某个对话模型的文字回复
-	// （例如「我不能直接给你 png/jpg 文件」）。这里给可解释的 400，而不是让
-	// ResolveCapability 报一个看不懂的 404，也不在 chat 入口做不可靠的意图猜测。
-	if cr.alias == routing.AutoAliasName {
+	// auto 在原生能力端点上可用：能力由端点（defaultCap）确定，不需要猜测 prompt 意图。
+	// chat 入口完全不变：dispatchCapability 对 auto 按 chat 兜底，走原链路 +
+	// resolveAutoModel（候选池有 capability='chat' 闸），这里绝不做意图猜测。
+	// 因此「选 auto 在 /v1/chat/completions 发生图 prompt」仍只会得到对话模型的文字回答，
+	// 而生图 / 生视频端点上的 auto 会按该能力的优先级自动挑一个具体别名。
+	if h.router == nil {
 		writeError(w, http.StatusBadRequest,
-			"auto is a chat-only smart-routing alias and cannot be used for "+string(cap)+
-				"; set model to a specific generation alias (see the capability field in GET /v1/models)")
+			"no "+string(cap)+" route configured; set model to a specific generation alias (see the capability field in GET /v1/models)")
 		return
 	}
-
-	candidates, err := h.router.ResolveCapability(r.Context(), cr.identity.TenantID, cap, cr.alias)
+	lookupAlias, autoCapability := capabilityLookupAlias(cr.alias)
+	// 运营若自建了名为 auto 的真实能力路由，精确匹配优先（与 chat 链路 ErrAutoOff 一致），
+	// 不折算成「该能力下按优先级挑第一条」；CapabilityOf 走 TTL 缓存内 O(1) 判断。
+	if autoCapability && !capability.IsChat(h.router.CapabilityOf(r.Context(), cr.identity.TenantID, cr.alias)) {
+		lookupAlias, autoCapability = cr.alias, false
+	}
+	candidates, err := h.router.ResolveCapability(r.Context(), cr.identity.TenantID, cap, lookupAlias)
 	if err != nil || len(candidates) == 0 {
 		writeError(w, http.StatusNotFound, "no route for capability "+string(cap)+" and model "+cr.alias)
 		return
 	}
 	c := candidates[0]
-	defer clear(c.PlainKey)
+	// 空别名会解出多条候选，明文 Key 用完要全部清掉，不只清命中的那条。
+	defer func() {
+		for i := range candidates {
+			clear(candidates[i].PlainKey)
+		}
+	}()
 	w.Header().Set(capabilitySelectedHeader, c.Alias)
 	w.Header().Set(capabilityCodeHeader, string(cap))
+	if autoCapability {
+		w.Header().Set(routing.AutoSelectedHeader, c.Alias)
+	}
 
 	if (op == capability.OpGet || op == capability.OpDelete) && cr.taskID == "" {
 		writeError(w, http.StatusBadRequest, "missing task id")

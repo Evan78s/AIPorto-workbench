@@ -116,7 +116,13 @@ func (h *Handler) ServeModels(w http.ResponseWriter, r *http.Request) {
 				Created: time.Now().Unix(), OwnedBy: branding.ProviderName,
 				Kind: "other", KindLabel: "智能路由",
 				KindNote:        autostrategy.Lookup(string(h.router.Strategy(r.Context()))).UserNote,
-				InputModalities: autoMods, InputModalityLabels: autoLabels})
+				InputModalities: autoMods, InputModalityLabels: autoLabels,
+				// 明确标成 chat：auto 不在 CapabilityModels 里，客户端按 /v1/models 的
+				// capability 字段判断生图能力时，不能把它误当成「无标注的通用模型」。
+				// 说明文案给出原生端点上可用 auto 的正确用法，唯一真源在 internal/capability。
+				Capability:      string(capability.Chat),
+				CapabilityLabel: capability.Lookup(string(capability.Chat)).Label,
+				CapabilityNote:  capability.AutoCapabilityNote})
 		}
 	}
 	// 非对话能力不在 routesFor 缓存里（能力闸只放行 chat），用独立轻量查询补进列表，

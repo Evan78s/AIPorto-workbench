@@ -172,8 +172,8 @@ curl -N ${endpoint} \\
             <p>说明 <code>model</code> 填的模型名未配置。到 <Link to="/models">可用模型</Link> 查看可调用的模型名，或联系运营方添加路由。</p>
             <h3>返回 404，提示 UnsupportedModel / agent plan feature？</h3>
             <p>这<strong>不是</strong>你的 API Key、额度或模型名填错，也不是网络问题；是运营方把这个模型的上游通道配成了火山方舟订阅套餐端点，但通道里的「真实模型」填了套餐不支持的名称。你这边无需改任何设置，把报错原文（含 <code>UnsupportedModel</code>）和请求时间反馈给运营方核查通道配置即可。</p>
-            <h3>用 auto 生图，为什么只返回一段文字（比如让我保存 SVG 源码）？</h3>
-            <p>这<strong>不是</strong>网关故障。<code>auto</code> 是<strong>智能路由</strong>虚拟别名，只从<strong>对话 / 文本模型</strong>里按请求所需模态挑一个最合适的，不参与生图、生视频的能力分派。所以「帮我生成一张图」这类请求会被交给某个文本模型，它只能如实回一段文字说明（甚至给你一份可保存的矢量图源码），不会返回 png/jpg。<strong>要生成图片或视频，把 <code>model</code> 直接换成对应的生图 / 生视频别名</strong>（到 <Link to="/models">可用模型</Link> 看「网关端点」列），地址仍不用改；若把 <code>auto</code> 填到原生生图端点上，网关会明确返回 400 提示。</p>
+            <h3>选了 auto，提示「模型没有生图功能」或用 auto 生图只返回文字？</h3>
+            <p>这<strong>不是</strong>网关故障。<code>auto</code> 在 <code>/v1/chat/completions</code> 上是<strong>对话智能路由</strong>虚拟别名：只从对话 / 文本模型里按请求所需模态挑一个，在 <code>GET /v1/models</code> 里标的能力是「对话与文本生成」，所以客户端按 <code>capability</code> 判断时会提示它没有生图功能；硬发生图 prompt 也只会得到某个文本模型的文字回答（甚至让你保存一份 SVG 源码），不会返回 png/jpg。两种正确用法：① <strong>把 <code>model</code> 换成具体生图 / 生视频别名</strong>（到 <Link to="/models">可用模型</Link> 看「网关端点」列），地址仍不用改；② 客户端支持原生端点时，把 <code>model=auto</code> 打到 <code>/v1/images/generations</code> 或 <code>/v1/contents/generations/tasks</code>，网关会按该能力的优先级自动挑一个具体别名，选中结果见响应头 <code>X-Aiporto-Capability-Model</code> 与 <code>X-Aiporto-Auto-Model</code>，视频后续轮询请带上该别名。</p>
             <h3>提示 credits_per_call is not configured for this capability route？</h3>
             <p>这<strong>不是</strong>上游故障、也不是系统不稳定：该生图 / 生视频路由的「按次点数」还没由运营方配置，网关在把请求发给上游之前就明确拒绝，不会免费放行、也不会扣点数。你这边无需改任何设置，把报错原文与请求时间反馈给运营方，让其在后台「模型路由」给这条路由填上按次点数即可（最多 5 秒生效）。</p>
             <h3>提示额度不足 / 429？</h3>
