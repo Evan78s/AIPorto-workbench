@@ -114,6 +114,9 @@ export default function Models() {
         选点数倍率最低的，<strong>点数按实际切换到的模型计费</strong>，不用一直开着高价模型。
         目前端点支持文本与图片输入；音频 / 视频输入需要专门端点，暂未开放。
         实际选中的别名会在 <code>X-Aiporto-Auto-Model</code> 响应头里回显。
+        <strong>注意：<code>auto</code> 只在对话 / 文本模型里做智能调度，不参与生图、生视频。</strong>
+        要生成图片或视频，请把 <code>model</code> 直接换成对应的生图 / 生视频别名（见上面「网关端点」列）；
+        用 <code>auto</code> 发生图请求只会得到某个对话模型的<strong>文字回答</strong>（例如「我不能直接给你 png/jpg 文件」），不是图片。
       </p>
 
       {loading && <div className="card"><p className="muted">加载中…</p></div>}
@@ -194,7 +197,7 @@ export default function Models() {
               字段说明网关内部会切到哪个上游端点。
             </p>
             <p className="muted">
-              <strong>切换到图片生成 / 视频生成模型时，地址不用改</strong>：Base URL 和
+              <strong>切换到图片生成 / 视频生成模型时，地址不用改，但不能用 <code>auto</code></strong>：Base URL 和
               <code>POST /v1/chat/completions</code> 都保持原样，只把 <code>model</code> 换成对应别名，
               网关会按该模型的能力自动切到正确的上游 URL 并按次扣点，返回结果也会包装成对话格式供 agent 直接读取。
               Claude Code 等走 <code>/v1/messages</code> 的客户端同理。

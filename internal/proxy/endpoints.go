@@ -14,6 +14,7 @@ import (
 	"aiporto/internal/capability"
 	"aiporto/internal/metering"
 	"aiporto/internal/metrics"
+	"aiporto/internal/routing"
 	"aiporto/internal/util"
 	"github.com/go-chi/chi/v5"
 )
@@ -163,6 +164,18 @@ func (h *Handler) serveCapability(w http.ResponseWriter, r *http.Request, cr *ca
 	cap capability.Code, op capability.Operation) {
 	started := time.Now()
 	metrics.Requests.Add(1)
+
+	// auto 是 chat 智能路由的虚拟别名：候选池有 capability='chat' 闸（auto.go），
+	// 能力索引里也没有这一行，统一分派器会按 chat 兜底。客户端若把 auto 打到
+	// 生图 / 生视频端点，或用它发生图 prompt，得到的会是某个对话模型的文字回复
+	// （例如「我不能直接给你 png/jpg 文件」）。这里给可解释的 400，而不是让
+	// ResolveCapability 报一个看不懂的 404，也不在 chat 入口做不可靠的意图猜测。
+	if cr.alias == routing.AutoAliasName {
+		writeError(w, http.StatusBadRequest,
+			"auto is a chat-only smart-routing alias and cannot be used for "+string(cap)+
+				"; set model to a specific generation alias (see the capability field in GET /v1/models)")
+		return
+	}
 
 	candidates, err := h.router.ResolveCapability(r.Context(), cr.identity.TenantID, cap, cr.alias)
 	if err != nil || len(candidates) == 0 {
