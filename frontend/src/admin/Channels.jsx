@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { adminAPI } from '../api'
 import { useFetch } from '../components/useFetch'
+import { Field, FieldAction } from '../components/Field'
 
 const empty = {
   name: '', alias: '', base_url: '', protocol: '',
@@ -181,18 +182,30 @@ export default function Channels() {
       {editing && (
         <div className="card">
           <h2>编辑通道 · <code>{editing.alias}</code></h2>
-          <form onSubmit={saveEdit} className="grid cols-3">
-            <input placeholder="名称，如 火山方舟主账号" value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} required />
-            <input placeholder="模型别名，如 ark-code-latest" value={editing.alias} onChange={(e) => setEditing({ ...editing, alias: e.target.value })} required />
-            <input placeholder="https://ark.cn-beijing.volces.com/api/v3" value={editing.base_url} onChange={(e) => setEditing({ ...editing, base_url: e.target.value })} required />
-            <select value={editing.protocol} onChange={(e) => setEditing({ ...editing, protocol: e.target.value })}>
-              {Object.entries(PROTOCOL_LABELS).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
-            </select>
-            <input type="password" placeholder="新 API Key（留空则保留原 Key）" value={editing.api_key} onChange={(e) => setEditing({ ...editing, api_key: e.target.value })} autoComplete="off" />
-            <input list="edit-model-list" placeholder="真实模型名" value={editing.model} onChange={(e) => setEditing({ ...editing, model: e.target.value })} required />
-            <datalist id="edit-model-list">{models.map((m) => <option key={m} value={m} />)}</datalist>
-            <button type="button" className="secondary" onClick={() => fetchModels(editing.id)} disabled={busy}>拉取模型</button>
-            <button type="button" className="secondary" onClick={() => setEditing((cur) => ({ ...cur, alias: cur.model }))} disabled={!editing.model}>别名同真实模型</button>
+          <form onSubmit={saveEdit} className="plan-form">
+            <Field label="通道名称" required hint="只用于运营后台辨认这个通道，不暴露给用户" example="如 火山方舟主账号">
+              <input placeholder="如 火山方舟主账号" value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} required />
+            </Field>
+            <Field label="模型别名" required hint="客户在 model 里填的名字，会显示在用户端「可用模型」" example="如 ark-code-latest">
+              <input placeholder="如 ark-code-latest" value={editing.alias} onChange={(e) => setEditing({ ...editing, alias: e.target.value })} required />
+            </Field>
+            <Field label="API 地址（Base URL）" required hint="只填版本根，网关会自己拼后面的路径；填完整端点 URL 会拼坏" example="如 https://ark.cn-beijing.volces.com/api/v3">
+              <input placeholder="https://ark.cn-beijing.volces.com/api/v3" value={editing.base_url} onChange={(e) => setEditing({ ...editing, base_url: e.target.value })} required />
+            </Field>
+            <Field label="协议" hint="决定 Claude Code 走纯透传还是双向转换；留空自动识别">
+              <select value={editing.protocol} onChange={(e) => setEditing({ ...editing, protocol: e.target.value })}>
+                {Object.entries(PROTOCOL_LABELS).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+              </select>
+            </Field>
+            <Field label="新 API Key" hint="只写不回显；留空则保留原 Key，填了新的会把旧 Key 归档">
+              <input type="password" placeholder="留空则保留原 Key" value={editing.api_key} onChange={(e) => setEditing({ ...editing, api_key: e.target.value })} autoComplete="off" />
+            </Field>
+            <Field label="真实模型名" required hint="发给上游的模型名；订阅套餐必填且必须是套餐清单内的名称">
+              <input list="edit-model-list" placeholder="真实模型名" value={editing.model} onChange={(e) => setEditing({ ...editing, model: e.target.value })} required />
+              <datalist id="edit-model-list">{models.map((m) => <option key={m} value={m} />)}</datalist>
+            </Field>
+            <FieldAction><button type="button" className="secondary" onClick={() => fetchModels(editing.id)} disabled={busy}>拉取模型</button></FieldAction>
+            <FieldAction><button type="button" className="secondary" onClick={() => setEditing((cur) => ({ ...cur, alias: cur.model }))} disabled={!editing.model}>别名同真实模型</button></FieldAction>
             {models.length > 0 && (
               <div className="model-chip-list" style={{ gridColumn: '1 / -1' }}>
                 {models.map((m) => (
@@ -200,9 +213,11 @@ export default function Channels() {
                 ))}
               </div>
             )}
-            <input type="number" placeholder="优先级" value={editing.priority} onChange={(e) => setEditing({ ...editing, priority: e.target.value })} />
-            <button disabled={busy}>保存</button>
-            <button type="button" className="secondary" onClick={() => { setEditing(null); setModels([]) }}>取消</button>
+            <Field label="优先级" hint="数字越小越优先，同别名多通道时按此排序">
+              <input type="number" value={editing.priority} onChange={(e) => setEditing({ ...editing, priority: e.target.value })} />
+            </Field>
+            <FieldAction><button disabled={busy}>保存</button></FieldAction>
+            <FieldAction><button type="button" className="secondary" onClick={() => { setEditing(null); setModels([]) }}>取消</button></FieldAction>
           </form>
           <p className="muted">保存时如果填了新的 API Key，旧 Key 会被归档，不会继续参与调用。</p>
         </div>
@@ -210,19 +225,33 @@ export default function Channels() {
 
       <div className="card">
         <h2>新增通道</h2>
-        <form onSubmit={save} className="grid cols-3">
-          <input placeholder="名称，如 DeepSeek 主力" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
-          <input placeholder="模型别名，如 deepseek-chat" value={form.alias} onChange={(e) => setForm({ ...form, alias: e.target.value })} required />
-          <input placeholder="https://api.deepseek.com" value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} required />
-          <select value={form.protocol} onChange={(e) => setForm({ ...form, protocol: e.target.value })}>
-            <option value="">自动识别协议</option>
-            {Object.entries(PROTOCOL_LABELS).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
-          </select>
-          <input type="password" placeholder="API Key（只写，不回显）" value={form.api_key} onChange={(e) => setForm({ ...form, api_key: e.target.value })} required autoComplete="off" />
-          <input placeholder="真实模型名（按量端点留空同别名；订阅套餐必填）" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} />
-          <button type="button" className="secondary" onClick={() => setForm((cur) => ({ ...cur, alias: cur.model }))} disabled={!form.model}>别名同真实模型</button>
-          <input type="number" placeholder="优先级" value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })} />
-          <button disabled={busy}>{busy ? '保存中…' : '添加通道'}</button>
+        <form onSubmit={save} className="plan-form">
+          <Field label="通道名称" required hint="只用于运营后台辨认这个通道，不暴露给用户" example="如 DeepSeek 主力">
+            <input placeholder="如 DeepSeek 主力" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
+          </Field>
+          <Field label="模型别名" required hint="客户在 model 里填的名字，会显示在用户端「可用模型」" example="如 deepseek-chat">
+            <input placeholder="如 deepseek-chat" value={form.alias} onChange={(e) => setForm({ ...form, alias: e.target.value })} required />
+          </Field>
+          <Field label="API 地址（Base URL）" required hint="只填版本根；订阅套餐填 /api/plan/v3 或 /api/coding/v3，按量填 /api/v3" example="如 https://api.deepseek.com">
+            <input placeholder="https://api.deepseek.com" value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} required />
+          </Field>
+          <Field label="协议" hint="留空自动识别；Claude Code 直连选「Anthropic Messages 原生」">
+            <select value={form.protocol} onChange={(e) => setForm({ ...form, protocol: e.target.value })}>
+              <option value="">自动识别协议</option>
+              {Object.entries(PROTOCOL_LABELS).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+            </select>
+          </Field>
+          <Field label="API Key" required hint="只写、提交后不可再查看；用该厂商已保存的密钥">
+            <input type="password" placeholder="只写，不回显" value={form.api_key} onChange={(e) => setForm({ ...form, api_key: e.target.value })} required autoComplete="off" />
+          </Field>
+          <Field label="真实模型名" hint="发给上游的模型名；按量端点留空同别名，订阅套餐必填且必须是套餐清单内的名称">
+            <input placeholder="按量端点留空同别名；订阅套餐必填" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} />
+          </Field>
+          <FieldAction><button type="button" className="secondary" onClick={() => setForm((cur) => ({ ...cur, alias: cur.model }))} disabled={!form.model}>别名同真实模型</button></FieldAction>
+          <Field label="优先级" hint="数字越小越优先，同别名多通道时按此排序">
+            <input type="number" value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })} />
+          </Field>
+          <FieldAction><button disabled={busy}>{busy ? '保存中…' : '添加通道'}</button></FieldAction>
         </form>
         <p className="muted">
           <strong>别名可以与厂商真实模型名完全相同</strong>（如 <code>deepseek-chat</code>、<code>ark-code-latest</code>），建议直接用官方名，用户端看到的就是可辨识的模型名。填好真实模型名后点「别名同真实模型」即可一键同步。

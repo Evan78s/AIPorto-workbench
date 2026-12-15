@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { adminAPI, formatNumber } from '../api'
 import { useFetch } from '../components/useFetch'
+import { Field, FieldAction } from '../components/Field'
 
 export default function Ledger() {
   const [tid, setTid] = useState('')
@@ -28,11 +29,17 @@ export default function Ledger() {
       {msg && <div className="error">{msg}</div>}
       <div className="card">
         <h2>手动充值</h2>
-        <form onSubmit={submit} className="grid cols-4">
-          <input placeholder="租户 id" value={tid} onChange={(e) => setTid(e.target.value)} required />
-          <input type="number" step="0.01" placeholder="金额" value={amount} onChange={(e) => setAmount(e.target.value)} required />
-          <input placeholder="备注（如：对公收款流水号）" value={note} onChange={(e) => setNote(e.target.value)} />
-          <button>充值</button>
+        <form onSubmit={submit} className="plan-form">
+          <Field label="租户 id" required hint="要充值的租户编号，可在「租户管理」列表核对">
+            <input placeholder="租户 id" value={tid} onChange={(e) => setTid(e.target.value)} required />
+          </Field>
+          <Field label="金额（元）" required hint="本次对公收款金额，单位元，可带两位小数">
+            <input type="number" step="0.01" placeholder="金额" value={amount} onChange={(e) => setAmount(e.target.value)} required />
+          </Field>
+          <Field label="备注" hint="建议填对公收款流水号，便于对账；同一笔收款复用相同 reference_id 避免重复入账">
+            <input placeholder="如：对公收款流水号" value={note} onChange={(e) => setNote(e.target.value)} />
+          </Field>
+          <FieldAction><button>充值</button></FieldAction>
         </form>
         <p className="muted">同一笔收款请复用相同 reference_id（本页留空会自动生成），避免重复入账。</p>
       </div>

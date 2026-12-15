@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { adminAPI, formatNumber } from '../api'
 import { useFetch } from '../components/useFetch'
+import { Field, FieldAction } from '../components/Field'
 
 const emptyForm = { name: '', plan_code: '', rpm_limit: 60, concurrency_limit: 4, daily_token_limit: 100000, monthly_token_limit: 1000000 }
 
@@ -62,28 +63,50 @@ export default function Tenants() {
 
       <div className="card">
         <h2>创建租户并签发 key</h2>
-        <form onSubmit={createTenant} className="grid cols-4">
-          <input placeholder="租户名称" value={form.name} onChange={field('name')} required />
-          <input placeholder="套餐 code（留空自动创建）" value={form.plan_code} onChange={field('plan_code')} />
-          <input type="number" placeholder="每分钟请求数" value={form.rpm_limit} onChange={field('rpm_limit')} />
-          <input type="number" placeholder="并发数" value={form.concurrency_limit} onChange={field('concurrency_limit')} />
-          <input type="number" placeholder="单日 token 上限" value={form.daily_token_limit} onChange={field('daily_token_limit')} />
-          <input type="number" placeholder="每月 token 上限" value={form.monthly_token_limit} onChange={field('monthly_token_limit')} />
-          <button disabled={busy}>创建</button>
+        <form onSubmit={createTenant} className="plan-form">
+          <Field label="租户名称" required hint="运营后台辨认租户用，创建后只显示一次 API Key">
+            <input placeholder="租户名称" value={form.name} onChange={field('name')} required />
+          </Field>
+          <Field label="套餐 code" hint="留空会自动创建一个套餐；填已有 code 则复用该套餐额度">
+            <input placeholder="留空自动创建" value={form.plan_code} onChange={field('plan_code')} />
+          </Field>
+          <Field label="RPM（每分钟请求数）" hint="同一租户每分钟最多发多少次请求，超了返回 429">
+            <input type="number" value={form.rpm_limit} onChange={field('rpm_limit')} />
+          </Field>
+          <Field label="并发数" hint="同一租户同时进行的请求上限，流式对话会占用">
+            <input type="number" value={form.concurrency_limit} onChange={field('concurrency_limit')} />
+          </Field>
+          <Field label="单日点数上限" hint="单日最大点数，防止一天把月额度耗光，每天零点重置">
+            <input type="number" value={form.daily_token_limit} onChange={field('daily_token_limit')} />
+          </Field>
+          <Field label="每月点数上限" hint="一个计费周期内累计可消耗的点数，用完后网关返回 429">
+            <input type="number" value={form.monthly_token_limit} onChange={field('monthly_token_limit')} />
+          </Field>
+          <FieldAction><button disabled={busy}>创建</button></FieldAction>
         </form>
       </div>
 
       {quotaFor && (
         <div className="card">
           <h2>设置额度 · {quotaFor}</h2>
-          <form onSubmit={saveQuota} className="grid cols-4">
-            <input placeholder="套餐 id（可留空）" value={quota.plan_id} onChange={(e) => setQuota({ ...quota, plan_id: e.target.value })} />
-            <input type="number" placeholder="每月 token" value={quota.monthly_token_limit} onChange={(e) => setQuota({ ...quota, monthly_token_limit: Number(e.target.value) })} />
-            <input type="number" placeholder="每分钟请求数" value={quota.rpm_limit} onChange={(e) => setQuota({ ...quota, rpm_limit: Number(e.target.value) })} />
-            <input type="number" placeholder="并发数" value={quota.concurrency_limit} onChange={(e) => setQuota({ ...quota, concurrency_limit: Number(e.target.value) })} />
-            <input type="number" placeholder="单日 token" value={quota.daily_token_limit} onChange={(e) => setQuota({ ...quota, daily_token_limit: Number(e.target.value) })} />
-            <button disabled={busy}>保存额度</button>
-            <button type="button" className="secondary" onClick={() => setQuotaFor('')}>取消</button>
+          <form onSubmit={saveQuota} className="plan-form">
+            <Field label="套餐 id" hint="可留空；填了则把该租户切到指定套餐">
+              <input placeholder="可留空" value={quota.plan_id} onChange={(e) => setQuota({ ...quota, plan_id: e.target.value })} />
+            </Field>
+            <Field label="每月点数上限" hint="一个计费周期内累计可消耗的点数">
+              <input type="number" value={quota.monthly_token_limit} onChange={(e) => setQuota({ ...quota, monthly_token_limit: Number(e.target.value) })} />
+            </Field>
+            <Field label="RPM（每分钟请求数）" hint="同一租户每分钟最多发多少次请求">
+              <input type="number" value={quota.rpm_limit} onChange={(e) => setQuota({ ...quota, rpm_limit: Number(e.target.value) })} />
+            </Field>
+            <Field label="并发数" hint="同一租户同时进行的请求上限">
+              <input type="number" value={quota.concurrency_limit} onChange={(e) => setQuota({ ...quota, concurrency_limit: Number(e.target.value) })} />
+            </Field>
+            <Field label="单日点数上限" hint="单日最大点数，每天零点重置">
+              <input type="number" value={quota.daily_token_limit} onChange={(e) => setQuota({ ...quota, daily_token_limit: Number(e.target.value) })} />
+            </Field>
+            <FieldAction><button disabled={busy}>保存额度</button></FieldAction>
+            <FieldAction><button type="button" className="secondary" onClick={() => setQuotaFor('')}>取消</button></FieldAction>
           </form>
         </div>
       )}

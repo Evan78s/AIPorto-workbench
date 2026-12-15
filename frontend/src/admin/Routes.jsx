@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { adminAPI } from '../api'
 import { useFetch } from '../components/useFetch'
+import { Field, FieldAction } from '../components/Field'
 
 const emptyRoute = {
   model_alias: '', provider_id: '', model: '', tenant_id: '', priority: 100,
@@ -453,77 +454,111 @@ export default function Routes() {
       {editing && (
         <div className="card">
           <h2>编辑路由 · <code>{editing.model_alias}</code></h2>
-          <form onSubmit={saveEdit} className="grid cols-4">
-            <select value={editing.provider_id} onChange={(e) => {
-              setEditing({ ...editing, provider_id: e.target.value, model: '' })
-              setEditingModels([]); setEditFetched(false)
-            }} required>
-              {(providers.data || []).map((p) => <option key={p.id} value={p.id}>{p.code}</option>)}
-            </select>
-            <button type="button" className="secondary" onClick={() => fetchModels(editing.provider_id, 'edit')}>拉取模型</button>
-            <input list="edit-model-list" placeholder="真实模型名（可从拉取结果选）" value={editing.model} onChange={(e) => setEditing({ ...editing, model: e.target.value })} required />
-            <datalist id="edit-model-list">
-              {editingModels.map((m) => <option key={m} value={m} />)}
-            </datalist>
+          <form onSubmit={saveEdit} className="plan-form">
+            <Field label="厂商" required hint="这条路由指向哪个上游通道，改厂商会清空已拉取的模型列表">
+              <select value={editing.provider_id} onChange={(e) => {
+                setEditing({ ...editing, provider_id: e.target.value, model: '' })
+                setEditingModels([]); setEditFetched(false)
+              }} required>
+                {(providers.data || []).map((p) => <option key={p.id} value={p.id}>{p.code}</option>)}
+              </select>
+            </Field>
+            <FieldAction><button type="button" className="secondary" onClick={() => fetchModels(editing.provider_id, 'edit')}>拉取模型</button></FieldAction>
+            <Field label="真实模型名" required hint="发给上游的模型名，不是客户用的别名；可从下方拉取结果点选">
+              <input list="edit-model-list" placeholder="可从拉取结果选" value={editing.model} onChange={(e) => setEditing({ ...editing, model: e.target.value })} required />
+              <datalist id="edit-model-list">
+                {editingModels.map((m) => <option key={m} value={m} />)}
+              </datalist>
+            </Field>
             <ModelPicker models={editingModels} value={editing.model} onPick={(m) => setEditing({ ...editing, model: m })} fetched={editFetched} />
-            <input type="number" placeholder="优先级" value={editing.priority} onChange={(e) => setEditing({ ...editing, priority: e.target.value })} />
-            <CapabilitySelect value={editing.capability} onChange={(v) => setEditing({ ...editing, capability: v })} capabilities={capabilities.data?.capabilities} />
-            <KindSelect value={editing.model_kind} onChange={(v) => setEditing({ ...editing, model_kind: v })} kinds={kinds.data?.kinds} />
+            <Field label="优先级" hint="数字越小越优先；同一别名有多条路由时按此排序，租户专属路由优先于全局">
+              <input type="number" value={editing.priority} onChange={(e) => setEditing({ ...editing, priority: e.target.value })} />
+            </Field>
+            <Field label="能力类型" hint="决定走哪个网关端点与哪套计费；改成生图 / 生视频会展开路径覆盖与按次点数">
+              <CapabilitySelect value={editing.capability} onChange={(v) => setEditing({ ...editing, capability: v })} capabilities={capabilities.data?.capabilities} />
+            </Field>
+            <Field label="功能性质" hint="只用于用户端「可用模型」的标签与筛选，不改变路由、鉴权或计费">
+              <KindSelect value={editing.model_kind} onChange={(v) => setEditing({ ...editing, model_kind: v })} kinds={kinds.data?.kinds} />
+            </Field>
             {(editing.capability || 'chat') !== 'chat' && (
               <>
-                <input placeholder="端点路径覆盖，留空用内置模板，如 /images/generations"
-                  value={editing.endpoint_path || ''}
-                  onChange={(e) => setEditing({ ...editing, endpoint_path: e.target.value })} />
-                <input type="number" min="0" placeholder="按次点数（0 = 未配置，调用会被拒绝）"
-                  value={editing.credits_per_call || 0}
-                  onChange={(e) => setEditing({ ...editing, credits_per_call: e.target.value })} />
+                <Field label="端点路径覆盖" hint="相对厂商 Base URL 的路径，留空用内置模板；不能填完整 URL">
+                  <input placeholder="留空用内置模板，如 /images/generations"
+                    value={editing.endpoint_path || ''}
+                    onChange={(e) => setEditing({ ...editing, endpoint_path: e.target.value })} />
+                </Field>
+                <Field label="按次点数" hint="每次调用固定扣的点数，与 token 倍率无关；留 0 表示未配置，网关会明确拒绝调用" example="1 元 = 100 万点，建议按该模型最高积分抵扣系数定">
+                  <input type="number" min="0" placeholder="必填，0 = 调用会被拒绝"
+                    value={editing.credits_per_call || 0}
+                    onChange={(e) => setEditing({ ...editing, credits_per_call: e.target.value })} />
+                </Field>
               </>
             )}
+            <Field label="状态" hint="停用后这条路由不再参与解析，客户调用该别名会找不到可用路由">
+              <select value={editing.enabled ? '1' : '0'} onChange={(e) => setEditing({ ...editing, enabled: e.target.value === '1' })}>
+                <option value="1">启用</option><option value="0">停用</option>
+              </select>
+            </Field>
             <ModalityCheckboxes value={editing.input_modalities} onChange={(v) => setEditing({ ...editing, input_modalities: v })} modalities={modalities.data?.modalities} />
-            <select value={editing.enabled ? '1' : '0'} onChange={(e) => setEditing({ ...editing, enabled: e.target.value === '1' })}>
-              <option value="1">启用</option><option value="0">停用</option>
-            </select>
-            <button>保存</button>
-            <button type="button" className="secondary" onClick={() => setEditing(null)}>取消</button>
+            <FieldAction><button>保存</button></FieldAction>
+            <FieldAction><button type="button" className="secondary" onClick={() => setEditing(null)}>取消</button></FieldAction>
           </form>
         </div>
       )}
 
       <div className="card">
         <h2>新增路由</h2>
-        <form onSubmit={addRoute} className="grid cols-3">
-          <input placeholder="客户用的别名，如 deepseek-chat" value={form.model_alias} onChange={(e) => setForm({ ...form, model_alias: e.target.value })} required />
-          <select value={form.provider_id} onChange={(e) => {
-            setForm({ ...form, provider_id: e.target.value, model: '' })
-            setModelOptions([]); setModelsFor('')
-          }} required>
-            <option value="">选择厂商</option>
-            {(providers.data || []).filter((p) => p.status === 'active').map((p) => <option key={p.id} value={p.id}>{p.code}</option>)}
-          </select>
-          <button type="button" className="secondary" onClick={() => fetchModels(form.provider_id, 'new')}>拉取模型</button>
-          <input list="new-model-list" placeholder="真实模型名（先拉模型再选）" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} required />
-          <button type="button" className="secondary" onClick={() => setForm((cur) => ({ ...cur, model_alias: cur.model }))} disabled={!form.model}>别名同真实模型</button>
-          <datalist id="new-model-list">
-            {modelsFor === form.provider_id && modelOptions.map((m) => <option key={m} value={m} />)}
-          </datalist>
+        <form onSubmit={addRoute} className="plan-form">
+          <Field label="客户用的别名" required hint="客户在 model 里填的名字，会显示在用户端「可用模型」" example="如 deepseek-chat；可与真实模型名完全相同">
+            <input placeholder="如 deepseek-chat" value={form.model_alias} onChange={(e) => setForm({ ...form, model_alias: e.target.value })} required />
+          </Field>
+          <Field label="厂商" required hint="这条路由指向哪个上游通道，只列出 active 厂商">
+            <select value={form.provider_id} onChange={(e) => {
+              setForm({ ...form, provider_id: e.target.value, model: '' })
+              setModelOptions([]); setModelsFor('')
+            }} required>
+              <option value="">选择厂商</option>
+              {(providers.data || []).filter((p) => p.status === 'active').map((p) => <option key={p.id} value={p.id}>{p.code}</option>)}
+            </select>
+          </Field>
+          <FieldAction><button type="button" className="secondary" onClick={() => fetchModels(form.provider_id, 'new')}>拉取模型</button></FieldAction>
+          <Field label="真实模型名" required hint="发给上游的模型名，不是客户用的别名；先拉模型再点下方芯片，也可手工填">
+            <input list="new-model-list" placeholder="先拉模型再选" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} required />
+            <datalist id="new-model-list">
+              {modelsFor === form.provider_id && modelOptions.map((m) => <option key={m} value={m} />)}
+            </datalist>
+          </Field>
+          <FieldAction><button type="button" className="secondary" onClick={() => setForm((cur) => ({ ...cur, model_alias: cur.model }))} disabled={!form.model}>别名同真实模型</button></FieldAction>
           <ModelPicker models={modelsFor === form.provider_id ? modelOptions : []} value={form.model} onPick={(m) => setForm({ ...form, model: m })} fetched={modelsFor === form.provider_id} />
-          <select value={form.tenant_id} onChange={(e) => setForm({ ...form, tenant_id: e.target.value })}>
-            <option value="">全局（所有租户）</option>
-            {(tenants.data || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-          </select>
-          <input type="number" placeholder="优先级" value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })} />
-          <CapabilitySelect value={form.capability} onChange={(v) => setForm({ ...form, capability: v })} capabilities={capabilities.data?.capabilities} />
-          <KindSelect value={form.model_kind} onChange={(v) => setForm({ ...form, model_kind: v })} kinds={kinds.data?.kinds} />
+          <Field label="作用域" hint="全局 = 所有租户可用；专属 = 只有该租户能用，且专属路由优先于全局">
+            <select value={form.tenant_id} onChange={(e) => setForm({ ...form, tenant_id: e.target.value })}>
+              <option value="">全局（所有租户）</option>
+              {(tenants.data || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+          </Field>
+          <Field label="优先级" hint="数字越小越优先；同一别名有多条路由时按此排序做负载均衡与失败转移">
+            <input type="number" value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })} />
+          </Field>
+          <Field label="能力类型" hint="决定走哪个网关端点与哪套计费；选生图 / 生视频会展开路径覆盖与按次点数">
+            <CapabilitySelect value={form.capability} onChange={(v) => setForm({ ...form, capability: v })} capabilities={capabilities.data?.capabilities} />
+          </Field>
+          <Field label="功能性质" hint="只用于用户端「可用模型」的标签与筛选，不改变路由、鉴权或计费">
+            <KindSelect value={form.model_kind} onChange={(v) => setForm({ ...form, model_kind: v })} kinds={kinds.data?.kinds} />
+          </Field>
           {form.capability !== 'chat' && (
             <>
-              <input placeholder="端点路径覆盖，留空用内置模板，如 /images/generations"
-                value={form.endpoint_path} onChange={(e) => setForm({ ...form, endpoint_path: e.target.value })} />
-              <input type="number" min="0" placeholder="按次点数（0 = 未配置，调用会被拒绝）"
-                value={form.credits_per_call} onChange={(e) => setForm({ ...form, credits_per_call: e.target.value })} />
+              <Field label="端点路径覆盖" hint="相对厂商 Base URL 的路径，留空用内置模板；不能填完整 URL">
+                <input placeholder="留空用内置模板，如 /images/generations"
+                  value={form.endpoint_path} onChange={(e) => setForm({ ...form, endpoint_path: e.target.value })} />
+              </Field>
+              <Field label="按次点数" hint="每次调用固定扣的点数，与 token 倍率无关；留 0 表示未配置，网关会明确拒绝调用" example="1 元 = 100 万点，建议按该模型最高积分抵扣系数定">
+                <input type="number" min="0" placeholder="必填，0 = 调用会被拒绝"
+                  value={form.credits_per_call} onChange={(e) => setForm({ ...form, credits_per_call: e.target.value })} />
+              </Field>
             </>
           )}
           <ModalityCheckboxes value={form.input_modalities} onChange={(v) => setForm({ ...form, input_modalities: v })} modalities={modalities.data?.modalities} />
-          <button>添加路由</button>
+          <FieldAction><button>添加路由</button></FieldAction>
         </form>
         <p className="muted">先选厂商再点「拉取模型」，网关会用该厂商已保存的密钥调用上游 <code>/models</code> 接口，把模型列表填进输入框的候选项，选中后即为真实模型名。部分厂商不提供该接口，可手工填写。<strong>别名可以与真实模型名完全相同</strong>（如 <code>deepseek-chat</code>），填好后点「别名同真实模型」一键同步，用户端会直接显示厂商官方名，便于识别。同一别名可配多条路由指向不同厂商，网关按优先级做负载均衡与失败转移；租户专属路由优先于全局路由。<br />
         <strong>功能性质</strong>只用于用户端展示与筛选，不改变路由选择、鉴权或点数计费；

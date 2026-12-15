@@ -70,7 +70,7 @@ a { color: var(--accent); text-decoration: none; }
 .field-label { font-weight: 600; font-size: 13px; }
 .field-label em { font-style: normal; color: var(--danger); font-size: 11px; margin-left: 4px; }
 .field-hint { color: var(--muted); font-size: 11px; line-height: 1.45; min-height: 30px; }
-.field input { width: 100%; }
+.field input, .field select { width: 100%; }
 .field-example { color: var(--muted); font-size: 11px; }
 .field-action { justify-content: flex-end; }
 .field-action button { width: 100%; padding: 10px; }

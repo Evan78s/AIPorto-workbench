@@ -328,7 +328,7 @@ m_out = k × 官方按量输出单价
 | 按次点数配置 | 官方生图 / 生视频按**积分抵扣系数**（像素档、分辨率、时长、是否含视频输入）计费，没有 token 概念；建议按该模型最高抵扣系数定，避免 2K 图 / 4K 视频亏本。留 0 时网关明确拒绝调用，不免费放行 |
 | 用户可见 | `/api/user/models`、`GET /v1/models` 与用户端 `/models` 增加 `capability` / `capability_note` / `endpoint` / `credits_per_call` 字段，其中 `capability_note` 明确「客户端 URL 不用改，只换 model」；标签文案仍取自 `internal/capability`，白标 `Aiporto 智港` 不变 |
 
-**上线步骤**：跑完整 `bash scripts/update.sh`（含 014 迁移，迁移先行）→ 在「厂商管理」确认 Base URL 是版本根并绑对专属 / 按量 Key → 在「模型路由」给生图 / 生视频路由选能力类型、按需填端点路径覆盖、配按次点数 → 用 `X-Aiporto-Capability-Model` 与账单核对一次创建 + 轮询链路。后台「能力端点配置」卡片会列出 Base URL 推荐值、三种能力的路径模板、各自「适用通道」与按次计费说明；若把生图 / 生视频能力挂到非方舟厂商，保存会被拒绝并提示改法（见 §2.4 的「适用通道约束」）。
+**上线步骤**：跑完整 `bash scripts/update.sh`（含 014 迁移，迁移先行）→ 在「厂商管理」确认 Base URL 是版本根并绑对专属 / 按量 Key → 在「模型路由」给生图 / 生视频路由选能力类型、按需填端点路径覆盖、配按次点数 → 用 `X-Aiporto-Capability-Model` 与账单核对一次创建 + 轮询链路。后台「能力端点配置」卡片会列出 Base URL 推荐值、三种能力的路径模板、各自「适用通道」与按次计费说明；若把生图 / 生视频能力挂到非方舟厂商，保存会被拒绝并提示改法（见 §2.4 的「适用通道约束」）。**按次点数是最容易漏填的一格**：留 0 时网关会明确拒绝调用（`credits_per_call is not configured for this capability route`），不是上游故障；运营后台各表单的填空现在都有可见字段名与一句说明（`frontend/src/components/Field.jsx` 统一外壳，复用「新增可售套餐」的 `.field` 样式），不再只靠 placeholder 猜参数。
 
 ## 3. 两条硬约束怎么保证
 

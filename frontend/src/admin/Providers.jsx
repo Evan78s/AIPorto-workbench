@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { adminAPI } from '../api'
 import { useFetch } from '../components/useFetch'
+import { Field, FieldAction } from '../components/Field'
 
 const emptyProvider = { code: '', base_url: '', protocol: 'openai_compatible' }
 const emptyKey = { provider_id: '', plain_key: '', name: '', tenant_id: '', priority: 100, weight: 1 }
@@ -145,14 +146,18 @@ export default function Providers() {
       {editing && (
         <div className="card">
           <h2>编辑厂商 · {(providers.data || []).find((p) => p.id === editing)?.code || ''}</h2>
-          <form onSubmit={saveEdit} className="grid cols-3">
-            <input placeholder="API 根地址" value={editForm.base_url} onChange={(e) => setEditForm({ ...editForm, base_url: e.target.value })} required />
-            <select value={editForm.protocol} onChange={(e) => setEditForm({ ...editForm, protocol: e.target.value })}>
-              <option value="openai_compatible">openai_compatible（标准，自动识别 /v1 /v3 /v4）</option>
-              <option value="openai_compatible_no_v1">openai_compatible_no_v1（强制无 /v1）</option>
-            </select>
-            <button>保存</button>
-            <button type="button" className="secondary" onClick={() => setEditing('')}>取消</button>
+          <form onSubmit={saveEdit} className="plan-form">
+            <Field label="API 根地址" required hint="厂商的 Base URL，只填版本根，网关会自己拼后续路径">
+              <input placeholder="API 根地址" value={editForm.base_url} onChange={(e) => setEditForm({ ...editForm, base_url: e.target.value })} required />
+            </Field>
+            <Field label="协议" hint="标准协议会自动识别地址末尾的 /v1 /v3 /v4，不再多拼 /v1">
+              <select value={editForm.protocol} onChange={(e) => setEditForm({ ...editForm, protocol: e.target.value })}>
+                <option value="openai_compatible">openai_compatible（标准，自动识别 /v1 /v3 /v4）</option>
+                <option value="openai_compatible_no_v1">openai_compatible_no_v1（强制无 /v1）</option>
+              </select>
+            </Field>
+            <FieldAction><button>保存</button></FieldAction>
+            <FieldAction><button type="button" className="secondary" onClick={() => setEditing('')}>取消</button></FieldAction>
           </form>
         </div>
       )}
@@ -180,15 +185,21 @@ export default function Providers() {
 
       <div className="card">
         <h2>新增厂商</h2>
-        <form onSubmit={addProvider} className="grid cols-3">
-          <input placeholder="厂商代号，如 deepseek" value={provider.code} onChange={(e) => setProvider({ ...provider, code: e.target.value })} required />
-          <input placeholder="API 根地址，如 https://api.deepseek.com" value={provider.base_url} onChange={(e) => setProvider({ ...provider, base_url: e.target.value })} required />
-          <select value={provider.protocol} onChange={(e) => setProvider({ ...provider, protocol: e.target.value })}>
-            <option value="openai_compatible">openai_compatible（标准，自动识别 /v1 /v3 /v4）</option>
-            <option value="openai_compatible_no_v1">openai_compatible_no_v1（强制无 /v1）</option>
-            <option value="anthropic_messages">anthropic_messages（Anthropic 原生，Claude Code 直连）</option>
-          </select>
-          <button>添加厂商</button>
+        <form onSubmit={addProvider} className="plan-form">
+          <Field label="厂商代号" required hint="运营后台识别厂商用的唯一编号，英文小写，不暴露给用户" example="如 deepseek">
+            <input placeholder="如 deepseek" value={provider.code} onChange={(e) => setProvider({ ...provider, code: e.target.value })} required />
+          </Field>
+          <Field label="API 根地址" required hint="只填版本根；方舟按量 /api/v3，Agent Plan /api/plan/v3，不能填完整端点" example="如 https://api.deepseek.com">
+            <input placeholder="如 https://api.deepseek.com" value={provider.base_url} onChange={(e) => setProvider({ ...provider, base_url: e.target.value })} required />
+          </Field>
+          <Field label="协议" hint="Claude Code 直连订阅套餐时选 anthropic_messages，其余用标准协议">
+            <select value={provider.protocol} onChange={(e) => setProvider({ ...provider, protocol: e.target.value })}>
+              <option value="openai_compatible">openai_compatible（标准，自动识别 /v1 /v3 /v4）</option>
+              <option value="openai_compatible_no_v1">openai_compatible_no_v1（强制无 /v1）</option>
+              <option value="anthropic_messages">anthropic_messages（Anthropic 原生，Claude Code 直连）</option>
+            </select>
+          </Field>
+          <FieldAction><button>添加厂商</button></FieldAction>
         </form>
         <p className="muted">
           常见填法：DeepSeek 地址填 <code>https://api.deepseek.com</code>；方舟按量版填 <code>https://ark.cn-beijing.volces.com/api/v3</code>；
@@ -201,22 +212,34 @@ export default function Providers() {
 
       <div className="card">
         <h2>添加厂商密钥</h2>
-        <form onSubmit={addKey} className="grid cols-3">
-          <select value={keyForm.provider_id} onChange={(e) => setKeyForm({ ...keyForm, provider_id: e.target.value })} required>
-            <option value="">选择厂商</option>
-            {(providers.data || []).filter((p) => p.status === 'active').map((p) => (
-              <option key={p.id} value={p.id}>{p.code}</option>
-            ))}
-          </select>
-          <input type="password" placeholder="厂商 API key 明文（提交后不可再查看）" value={keyForm.plain_key} onChange={(e) => setKeyForm({ ...keyForm, plain_key: e.target.value })} required />
-          <input placeholder="密钥名称（可选）" value={keyForm.name} onChange={(e) => setKeyForm({ ...keyForm, name: e.target.value })} />
-          <select value={keyForm.tenant_id} onChange={(e) => setKeyForm({ ...keyForm, tenant_id: e.target.value })}>
-            <option value="">全局共享（所有租户可用）</option>
-            {(tenants.data || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-          </select>
-          <input type="number" placeholder="优先级" value={keyForm.priority} onChange={(e) => setKeyForm({ ...keyForm, priority: e.target.value })} />
-          <input type="number" placeholder="权重" value={keyForm.weight} onChange={(e) => setKeyForm({ ...keyForm, weight: e.target.value })} />
-          <button>加密保存密钥</button>
+        <form onSubmit={addKey} className="plan-form">
+          <Field label="厂商" required hint="这把密钥属于哪个厂商，只列出 active 厂商">
+            <select value={keyForm.provider_id} onChange={(e) => setKeyForm({ ...keyForm, provider_id: e.target.value })} required>
+              <option value="">选择厂商</option>
+              {(providers.data || []).filter((p) => p.status === 'active').map((p) => (
+                <option key={p.id} value={p.id}>{p.code}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="API Key 明文" required hint="只在提交这一刻传入，之后页面只显示掩码，数据库存加密密文">
+            <input type="password" placeholder="提交后不可再查看" value={keyForm.plain_key} onChange={(e) => setKeyForm({ ...keyForm, plain_key: e.target.value })} required />
+          </Field>
+          <Field label="密钥名称" hint="可选，方便在密钥列表里辨认，不参与调用">
+            <input placeholder="可选" value={keyForm.name} onChange={(e) => setKeyForm({ ...keyForm, name: e.target.value })} />
+          </Field>
+          <Field label="归属租户" hint="留空 = 全局共享（所有租户可用）；选了租户则只有该租户的路由能用">
+            <select value={keyForm.tenant_id} onChange={(e) => setKeyForm({ ...keyForm, tenant_id: e.target.value })}>
+              <option value="">全局共享（所有租户可用）</option>
+              {(tenants.data || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+          </Field>
+          <Field label="优先级" hint="数字越小越优先，同厂商多把密钥时按此顺序取用">
+            <input type="number" value={keyForm.priority} onChange={(e) => setKeyForm({ ...keyForm, priority: e.target.value })} />
+          </Field>
+          <Field label="权重" hint="同优先级密钥之间的负载均衡权重，必须大于 0">
+            <input type="number" value={keyForm.weight} onChange={(e) => setKeyForm({ ...keyForm, weight: e.target.value })} />
+          </Field>
+          <FieldAction><button>加密保存密钥</button></FieldAction>
         </form>
         <p className="muted">留空"归属租户"即全局共享。密钥只在提交这一刻传入，之后页面只显示掩码，数据库存加密后的密文。</p>
       </div>
