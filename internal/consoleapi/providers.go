@@ -533,6 +533,8 @@ type routeReq struct {
 	Capability      string   `json:"capability"`
 	EndpointPath    string   `json:"endpoint_path"`
 	CreditsPerCall  int64    `json:"credits_per_call"`
+	// channelWarning 由 validateRouteReq 填充，仅用于响应里回显，不接收客户端输入。
+	channelWarning string
 }
 
 // normalizeRouteKind 校验运营提交的功能性质：留空按默认 text，
@@ -617,9 +619,18 @@ func (a *API) validateRouteReq(r *http.Request, req *routeReq) (any, string) {
 	if req.ModelAlias == "" || req.Model == "" || req.ProviderID == "" {
 		return nil, "model_alias, provider_id and model required"
 	}
-	var pstatus string
-	if err := a.pg.QueryRow(r.Context(), `SELECT status FROM upstream_providers WHERE id=$1`, req.ProviderID).Scan(&pstatus); err != nil || pstatus != "active" {
+	var pstatus, pbaseURL string
+	if err := a.pg.QueryRow(r.Context(), `SELECT status, base_url FROM upstream_providers WHERE id=$1`, req.ProviderID).Scan(&pstatus, &pbaseURL); err != nil || pstatus != "active" {
 		return nil, "provider not found or archived"
+	}
+	// 内置能力路径模板与请求体适配是火山方舟专属：写入侧显式拦住「能力 × 厂商」误配，
+	// 不要等客户调用时拿到一个拼坏的上游地址。唯一真源在 internal/capability/shape.go。
+	shape, shapeMsg := capability.InspectChannelShape(capability.Code(capCode), pbaseURL, req.EndpointPath)
+	if shape == capability.ShapeBlocked {
+		return nil, shapeMsg
+	}
+	if shape == capability.ShapeWarning {
+		req.channelWarning = shapeMsg
 	}
 	if req.Priority == 0 {
 		req.Priority = 100
@@ -661,7 +672,49 @@ func (a *API) createRoute(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, 201, map[string]string{"id": id, "status": "created"})
+	resp := map[string]string{"id": id, "status": "created"}
+	if req.channelWarning != "" {
+		resp["warning"] = req.channelWarning
+	}
+	writeJSON(w, 201, resp)
+}
+
+// capabilityChannelShape 给出「编辑后最终生效的能力 × 厂商」是否配套。
+// 返回 (warning, errorMsg)。capArg / endpointArg 为 nil 表示本次请求没传该字段
+// （启停按钮只带 enabled），此时用 DB 现值；三者都没变时直接跳过检查——
+// 既不因为一次启停把生图路由悄悄改到不兼容的通道上，也不因为库里已有的
+// 历史误配而把「停用」按钮堵死（停用只是让它不生效，不是写入新配置）。
+// 查询失败一律跳过检查，交给后续 UPDATE 报 404 / FK 错误，保持原有行为。
+func (a *API) capabilityChannelShape(r *http.Request, routeID, providerID string, capArg, endpointArg any) (string, string) {
+	var dbCap, dbEndpoint, dbProviderID, baseURL string
+	if err := a.pg.QueryRow(r.Context(),
+		`SELECT COALESCE(capability,'chat'), COALESCE(endpoint_path,''), provider_id FROM routing_rules WHERE id=$1`,
+		routeID).Scan(&dbCap, &dbEndpoint, &dbProviderID); err != nil {
+		return "", ""
+	}
+	if capArg == nil && endpointArg == nil && dbProviderID == providerID {
+		return "", "" // 纯启停 / 改 model、priority：能力、路径、厂商都没动
+	}
+	if err := a.pg.QueryRow(r.Context(),
+		`SELECT base_url FROM upstream_providers WHERE id=$1`, providerID).Scan(&baseURL); err != nil {
+		return "", ""
+	}
+	capCode := dbCap
+	if s, ok := capArg.(string); ok {
+		capCode = s
+	}
+	endpoint := dbEndpoint
+	if s, ok := endpointArg.(string); ok {
+		endpoint = s
+	}
+	shape, msg := capability.InspectChannelShape(capability.Code(capCode), baseURL, endpoint)
+	switch shape {
+	case capability.ShapeBlocked:
+		return "", msg
+	case capability.ShapeWarning:
+		return msg, ""
+	}
+	return "", ""
 }
 
 // updateRoute 修改路由的目标模型/厂商/优先级/启停。
@@ -739,6 +792,13 @@ func (a *API) updateRoute(w http.ResponseWriter, r *http.Request) {
 		}
 		creditsArg = *req.CreditsPerCall
 	}
+	// 能力 × 厂商形状校验：capability / endpoint_path / provider_id 任一变化都要重查，
+	// 用「编辑后最终生效」的值判断，避免把方舟专属能力挂到不兼容的通道上。
+	channelWarning, shapeErr := a.capabilityChannelShape(r, id, req.ProviderID, capArg, endpointArg)
+	if shapeErr != "" {
+		writeJSON(w, 400, map[string]string{"error": shapeErr})
+		return
+	}
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
@@ -765,7 +825,11 @@ func (a *API) updateRoute(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]string{"error": "route not found"})
 		return
 	}
-	writeJSON(w, 200, map[string]string{"status": "updated"})
+	resp := map[string]string{"status": "updated"}
+	if channelWarning != "" {
+		resp["warning"] = channelWarning
+	}
+	writeJSON(w, 200, resp)
 }
 
 // deleteRoute 硬删除路由（路由本身无敏感数据，且需即时从路由表消失）。

@@ -99,11 +99,11 @@
 | PUT / DELETE | `/api/admin/providers/{id}` | 修改厂商（地址/协议/启停）/ 归档厂商并停用其 key 与路由 |
 | GET / POST | `/api/admin/providers/{id}/keys` | 厂商 key 列表（仅掩码）/ 加密写入新 key（明文只收一次） |
 | DELETE | `/api/admin/provider-keys/{id}` | 停用厂商 key |
-| GET / POST | `/api/admin/routes` | 路由列表（含 `model_kind` / `capability` / `endpoint_path` / `credits_per_call`）/ 新增路由（可带功能性质、输入模态、能力类型、端点路径覆盖、按次点数） |
-| PUT / DELETE | `/api/admin/routes/{id}` | 修改路由（厂商/模型/优先级/启停/功能性质/输入模态/能力类型/端点路径覆盖/按次点数；指针字段不传则保持原值）/ 删除路由 |
+| GET / POST | `/api/admin/routes` | 路由列表（含 `model_kind` / `capability` / `endpoint_path` / `credits_per_call`）/ 新增路由（可带功能性质、输入模态、能力类型、端点路径覆盖、按次点数；**写入侧做「能力 × 厂商 Base URL」形状校验**，不配套返回 400，填了覆盖路径则 201 带 `warning`，见 §2.4 的「适用通道约束」） |
+| PUT / DELETE | `/api/admin/routes/{id}` | 修改路由（厂商/模型/优先级/启停/功能性质/输入模态/能力类型/端点路径覆盖/按次点数；指针字段不传则保持原值，形状校验用「编辑后最终生效」的值）/ 删除路由 |
 | GET | `/api/admin/model-kinds` | 模型功能性质清单（code / label / note），后台下拉与用户端筛选共用，文案唯一真源在 `internal/modelkind` |
 | GET | `/api/admin/modalities` | 输入模态清单（code / label / note），后台多选与用户端能力徽标共用，唯一真源在 `internal/modality` |
-| GET | `/api/admin/capabilities` | 能力类型清单（code / label / note / endpoint / path_template / async / billing / credit_note / client_note）与 Base URL 推荐值（Agent Plan 优先、方舟按量次之），唯一真源在 `internal/capability`，见 §2.4 |
+| GET | `/api/admin/capabilities` | 能力类型清单（code / label / note / endpoint / path_template / async / billing / credit_note / client_note / **provider_hint「适用通道」**）与 Base URL 推荐值（Agent Plan 优先、方舟按量次之），唯一真源在 `internal/capability`，见 §2.4 的「适用通道约束」 |
 | GET | `/api/admin/auto-route/status` | auto 智能路由只读状态：开关、是否存在运营自建同名路由、当前策略与策略清单、拨测开关/间隔、已登记输入模态、按当前策略打分排好的候选池（别名 / 能力集合 / 倍率 / 效果·速度·省钱·总分 / 拨测样本 / 待适配模态），见 §2.3 |
 | PUT | `/api/admin/auto-route/config` | **后台可配置选择**智能调度策略（A `quality_speed` / B `quality_cost`）、定时拨测开关与间隔（60–3600s）；策略白名单校验，非法 400；保存后随路由缓存（默认 5s）生效，无需重启 |
 | GET / POST | `/api/admin/channels` | 通道列表（含 Key 掩码）/ 新增通道（自动建厂商、加密 Key、建路由） |
@@ -291,6 +291,17 @@ m_out = k × 官方按量输出单价
 | `image_generation` | `/v1/images/generations` | `/images/generations` | 按次固定点数（`credits_per_call`） |
 | `video_generation` | `/v1/contents/generations/tasks` + `/{id}` 查询/取消 | `/contents/generations/tasks` + `/{taskID}` | 按次固定点数，**仅创建时扣** |
 
+**适用通道约束（写入侧形状校验，2026-12-15）**：上面两种非 chat 能力的**内置路径模板与请求体 / 响应适配都是火山方舟专属**（方舟 `/api/plan/v3`、`/api/coding/v3`、`/api/v3` 版本根），其它服务商没有这个限制，也没有对应的路径形状——保持 `chat`（对话与文本生成）即可，行为完全不变。为避免运营误把能力挂到不兼容的通道上、等客户调用时才拿到拼坏的上游地址，`POST/PUT /api/admin/routes` 现在做一次「能力 × 厂商 Base URL」校验，唯一真源是 `internal/capability/shape.go` 的 `InspectChannelShape`（`IsArkVersionRoot` 只认官方 `ark.*.volces.com` 域名 + 已知版本根路径）：
+
+| 情况 | 结果 |
+| --- | --- |
+| `chat` 能力，任何厂商 | 直接放行，不检查（其它服务商没有这个限制） |
+| 非 chat + 方舟版本根 | 放行，无提示（内置模板或覆盖路径都可以） |
+| 非 chat + 非方舟 + 用内置模板 | **400 拒绝保存**，错误信息给出两种修法：换方舟版本化端点并绑专属 / 按量 Key，或填「端点路径覆盖」 |
+| 非 chat + 非方舟 + 填了「端点路径覆盖」 | 允许保存，响应带 `warning`「配置提醒」：路径能改，但请求体形状仍是方舟格式，真正可用需先做端点适配 |
+
+`PUT` 用「编辑后最终生效」的值判断：`capability` / `endpoint_path` 不传时读 DB 现值，**启停路由不会因为是别的厂商就突然把已有生图路由拦下来**；查询失败一律跳过检查、交给后续 UPDATE 报错，保持原有行为。`GET /api/admin/capabilities` 每条能力新增 `provider_hint`（适用通道），后台「能力端点配置」卡片多一列「适用通道」并给出上述约束说明；保存返回的 `warning` 在页面顶部显示成「配置提醒」，前端不另写判断。请求体适配文件是 `internal/capability/adapt.go`，将来接其它厂商的生图 / 生视频需要先在那里补适配，不能只改路径。`provider_hint` **只在运营后台** `/api/admin/capabilities` 下发；用户端 `/api/user/models` 与网关 `/v1/models` 仍用各自精简结构体，不带该字段、也不下发任何真实厂商名，白标 `Aiporto 智港` 不变。
+
 ### 2.4.1 模型名即路由：客户端 URL 不变
 
 上表是**网关内部**的分流，不是让客户改配置。用户在自己 agent 里把 `model` 单独切到生图 / 生视频模型时，网关会按模型名自动把它改投到对应能力的上游 URL；**Base URL 与 `/v1/chat/completions` 都不用改**，也没有 302 重定向。这样「切模型」和「切地址」解耦，agent 里只维护一个 aiporto 地址。
@@ -303,7 +314,7 @@ m_out = k × 官方按量输出单价
 | 响应适配 | 从 chat 入口分派来的**成功**响应由 `capability.AdaptResponse` 包成 `chat.completion`（`StyleOpenAI`）或 Anthropic `message`（`StyleAnthropic`）：图片给可渲染的 markdown，视频任务给状态 + 原始 JSON + 轮询提示；原始对象完整放在 `aiporto_capability` 附加字段，标准客户端忽略、需要解析 `id` / `data` 的程序不丢数据。上游报错原样透传 OpenAI 风格 `error` |
 | 任务轮询 | 仍在原 URL 上：带 `X-Aiporto-Task-Id`（或 `?task_id=`）即转 `GET` 查询，加 `X-Aiporto-Task-Action: delete` 转取消，`action=list` 转列表，均不扣点。控制头与 `X-Aiporto-Model` 一样列入 `copyRequestHeaders` 跳过名单；`X-Aiporto-Capability-Model` / `X-Aiporto-Capability` 回显选中别名与能力 |
 
-`migrations/014_capability_endpoints.sql` 幂等给 `routing_rules` 加 `capability`（默认 `chat`，存量行为不变，不回填）、`endpoint_path`（NULL = 内置模板）、`credits_per_call`（0 = 未配置），**迁移必须先于代码部署**。`internal/capability` 是能力代码、路径模板、中文文案（含 `client_note`「要不要改 URL」）、Base URL 推荐与校验的唯一真源，`GET /api/admin/capabilities` 下发，前端不写映射。
+`migrations/014_capability_endpoints.sql` 幂等给 `routing_rules` 加 `capability`（默认 `chat`，存量行为不变，不回填）、`endpoint_path`（NULL = 内置模板）、`credits_per_call`（0 = 未配置），**迁移必须先于代码部署**。`internal/capability` 是能力代码、路径模板、中文文案（含 `client_note`「要不要改 URL」与 `provider_hint`「适用通道」）、Base URL 推荐、校验与「能力 × 厂商」形状判断（`shape.go`）的唯一真源，`GET /api/admin/capabilities` 下发，前端不写映射。
 
 实现要点：
 
@@ -317,7 +328,7 @@ m_out = k × 官方按量输出单价
 | 按次点数配置 | 官方生图 / 生视频按**积分抵扣系数**（像素档、分辨率、时长、是否含视频输入）计费，没有 token 概念；建议按该模型最高抵扣系数定，避免 2K 图 / 4K 视频亏本。留 0 时网关明确拒绝调用，不免费放行 |
 | 用户可见 | `/api/user/models`、`GET /v1/models` 与用户端 `/models` 增加 `capability` / `capability_note` / `endpoint` / `credits_per_call` 字段，其中 `capability_note` 明确「客户端 URL 不用改，只换 model」；标签文案仍取自 `internal/capability`，白标 `Aiporto 智港` 不变 |
 
-**上线步骤**：跑完整 `bash scripts/update.sh`（含 014 迁移，迁移先行）→ 在「厂商管理」确认 Base URL 是版本根并绑对专属 / 按量 Key → 在「模型路由」给生图 / 生视频路由选能力类型、按需填端点路径覆盖、配按次点数 → 用 `X-Aiporto-Capability-Model` 与账单核对一次创建 + 轮询链路。后台「能力端点配置」卡片会列出 Base URL 推荐值、三种能力的路径模板与按次计费说明。
+**上线步骤**：跑完整 `bash scripts/update.sh`（含 014 迁移，迁移先行）→ 在「厂商管理」确认 Base URL 是版本根并绑对专属 / 按量 Key → 在「模型路由」给生图 / 生视频路由选能力类型、按需填端点路径覆盖、配按次点数 → 用 `X-Aiporto-Capability-Model` 与账单核对一次创建 + 轮询链路。后台「能力端点配置」卡片会列出 Base URL 推荐值、三种能力的路径模板、各自「适用通道」与按次计费说明；若把生图 / 生视频能力挂到非方舟厂商，保存会被拒绝并提示改法（见 §2.4 的「适用通道约束」）。
 
 ## 3. 两条硬约束怎么保证
 

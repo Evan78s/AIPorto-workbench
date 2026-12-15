@@ -52,6 +52,38 @@ func TestNormalizeRouteEndpointRejectsFullURL(t *testing.T) {
 	}
 }
 
+// 后台「适用通道」列与写入侧形状校验都依赖 provider_hint / shape.go，
+// 这里锁死 payload 不丢字段、且 chat 明确标注「全部厂商通用」。
+func TestListCapabilitiesProviderHint(t *testing.T) {
+	a := &API{}
+	w := httptest.NewRecorder()
+	a.listCapabilities(w, httptest.NewRequest("GET", "/api/admin/capabilities", nil))
+	var out struct {
+		Capabilities []capability.Info `json:"capabilities"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Capabilities) != 3 {
+		t.Fatalf("capabilities count = %d", len(out.Capabilities))
+	}
+	if !strings.Contains(out.Capabilities[0].ProviderHint, "全部厂商通用") {
+		t.Errorf("chat must stay unrestricted: %q", out.Capabilities[0].ProviderHint)
+	}
+	for _, info := range out.Capabilities[1:] {
+		if !strings.Contains(info.ProviderHint, "火山方舟") {
+			t.Errorf("%s provider_hint must name the ark-only scope: %q", info.Code, info.ProviderHint)
+		}
+	}
+	// 形状判断是「能力 × 厂商」约束的唯一真源：chat 永不拦、方舟放行、其它厂商内置模板拒绝。
+	if shape, _ := capability.InspectChannelShape(capability.Chat, "https://api.deepseek.com", ""); shape != capability.ShapeOK {
+		t.Error("chat must never be blocked on non-ark providers")
+	}
+	if shape, _ := capability.InspectChannelShape(capability.ImageGeneration, "https://api.deepseek.com", ""); shape != capability.ShapeBlocked {
+		t.Error("ark-only built-in template must be blocked on other providers")
+	}
+}
+
 func TestListCapabilitiesPayload(t *testing.T) {
 	a := &API{}
 	w := httptest.NewRecorder()

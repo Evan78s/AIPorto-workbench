@@ -14,7 +14,8 @@ func TestCatalogIsConsistent(t *testing.T) {
 		t.Fatal("chat must be first: it is the default for all existing routes")
 	}
 	for _, info := range all {
-		if !IsValid(info.Code) || info.Label == "" || info.Endpoint == "" || info.PathTemplate == "" {
+		if !IsValid(info.Code) || info.Label == "" || info.Endpoint == "" || info.PathTemplate == "" ||
+			info.ClientNote == "" || info.ProviderHint == "" {
 			t.Errorf("incomplete capability info: %+v", info)
 		}
 		if info.Billing != "tokens" && info.Billing != "per_call" {

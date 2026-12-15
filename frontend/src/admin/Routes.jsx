@@ -101,6 +101,7 @@ export default function Routes() {
   const [editing, setEditing] = useState(null)
   const [msg, setMsg] = useState('')
   const [okMsg, setOkMsg] = useState('')
+  const [warnMsg, setWarnMsg] = useState('')
   const [modelsFor, setModelsFor] = useState('')   // 新增表单当前拉取模型的厂商 id
   const [modelOptions, setModelOptions] = useState([])
   const [editFetched, setEditFetched] = useState(false)
@@ -129,7 +130,7 @@ export default function Routes() {
     } catch (err) { notify(err) }
   }
 
-  function notify(err) { setOkMsg(''); setMsg(err.message || String(err)) }
+  function notify(err) { setOkMsg(''); setWarnMsg(''); setMsg(err.message || String(err)) }
   function success(text) {
     setMsg(''); setOkMsg(text)
     setTimeout(() => setOkMsg(''), 4000)
@@ -138,7 +139,8 @@ export default function Routes() {
   async function addRoute(e) {
     e.preventDefault()
     try {
-      await adminAPI.post('/admin/routes', form)
+      const res = await adminAPI.post('/admin/routes', form)
+      setWarnMsg(res?.warning || '')
       setForm(emptyRoute)
       routes.reload()
       success('路由已添加')
@@ -170,7 +172,7 @@ export default function Routes() {
   async function saveEdit(e) {
     e.preventDefault()
     try {
-      await adminAPI.put(`/admin/routes/${editing.id}`, {
+      const res = await adminAPI.put(`/admin/routes/${editing.id}`, {
         provider_id: editing.provider_id,
         model: editing.model,
         priority: Number(editing.priority),
@@ -181,6 +183,7 @@ export default function Routes() {
         endpoint_path: editing.endpoint_path || '',
         credits_per_call: Number(editing.credits_per_call || 0),
       })
+      setWarnMsg(res?.warning || '')
       setEditing(null)
       routes.reload()
       success('路由已更新')
@@ -216,6 +219,12 @@ export default function Routes() {
       </p>
       {msg && <div className="error">{msg}</div>}
       {okMsg && <div className="badge active">{okMsg}</div>}
+      {warnMsg && (
+        <div className="card" style={{ borderLeft: '4px solid #d97706', marginBottom: 12 }}>
+          <strong>配置提醒</strong>
+          <p className="muted" style={{ marginTop: 6, marginBottom: 0 }}>{warnMsg}</p>
+        </div>
+      )}
 
       <div className="card table-wrap">
         <h2>路由列表</h2>
@@ -374,6 +383,12 @@ export default function Routes() {
           <strong>不要把完整端点 URL 填进厂商的 Base URL</strong>：Base URL 只放版本根，网关会在后面拼能力路径，
           填了完整 URL 会再拼一次客户端路径必然出错。因此拆成两层，运营各配各的。
         </p>
+        <p className="muted">
+          <strong>这套能力目前是火山方舟专属</strong>：内置路径模板与请求体 / 响应适配都按方舟生图、生视频格式实现，
+          其它服务商没有这个限制，保持「对话与文本生成」即可，行为完全不变。保存路由时网关会校验「能力 × 厂商 Base URL」：
+          给非方舟厂商选了生图 / 生视频又不填「端点路径覆盖」会被<strong>拒绝保存</strong>（避免拼出必然失败的上游地址）；
+          填了覆盖路径则允许保存但返回<strong>配置提醒</strong>，因为请求体格式仍需端点适配才能真正可用。
+        </p>
         <h3 style={{ marginBottom: 8 }}>① 厂商层 · 版本化 Base URL（在「厂商管理」配）</h3>
         <div className="table-wrap">
           <table>
@@ -397,11 +412,12 @@ export default function Routes() {
         <h3 style={{ marginBottom: 8 }}>② 路由层 · 能力类型与路径模板（在上方「新增 / 编辑路由」配）</h3>
         <div className="table-wrap">
           <table>
-            <thead><tr><th>能力</th><th>网关对外端点</th><th>上游路径模板（相对 Base URL）</th><th>计费</th><th>说明</th><th>客户端要不要改 URL</th></tr></thead>
+            <thead><tr><th>能力</th><th>适用通道</th><th>网关对外端点</th><th>上游路径模板（相对 Base URL）</th><th>计费</th><th>说明</th><th>客户端要不要改 URL</th></tr></thead>
             <tbody>
               {(capabilities.data?.capabilities || []).map((c) => (
                 <tr key={c.code}>
                   <td>{c.label}</td>
+                  <td className="muted">{c.provider_hint}</td>
                   <td><code>{c.endpoint}</code></td>
                   <td><code>{c.path_template}</code></td>
                   <td>{c.billing === 'per_call' ? '按次固定点数' : 'token 倍率'}</td>
