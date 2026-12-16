@@ -176,6 +176,8 @@ curl -N ${endpoint} \\
             <p>这<strong>不是</strong>网关故障。<code>auto</code> 在 <code>/v1/chat/completions</code> 上是<strong>对话智能路由</strong>虚拟别名：只从对话 / 文本模型里按请求所需模态挑一个，在 <code>GET /v1/models</code> 里标的能力是「对话与文本生成」，所以客户端按 <code>capability</code> 判断时会提示它没有生图功能；硬发生图 prompt 也只会得到某个文本模型的文字回答（甚至让你保存一份 SVG 源码），不会返回 png/jpg。两种正确用法：① <strong>把 <code>model</code> 换成具体生图 / 生视频别名</strong>（到 <Link to="/models">可用模型</Link> 看「网关端点」列），地址仍不用改；② 客户端支持原生端点时，把 <code>model=auto</code> 打到 <code>/v1/images/generations</code> 或 <code>/v1/contents/generations/tasks</code>，网关会按该能力的优先级自动挑一个具体别名，选中结果见响应头 <code>X-Aiporto-Capability-Model</code> 与 <code>X-Aiporto-Auto-Model</code>，视频后续轮询请带上该别名。</p>
             <h3>提示 credits_per_call is not configured for this capability route？</h3>
             <p>这<strong>不是</strong>上游故障、也不是系统不稳定：该生图 / 生视频路由的「按次点数」还没由运营方配置，网关在把请求发给上游之前就明确拒绝，不会免费放行、也不会扣点数。你这边无需改任何设置，把报错原文与请求时间反馈给运营方，让其在后台「模型路由」给这条路由填上按次点数即可（最多 5 秒生效）。</p>
+            <h3>提示 InvalidSubscription / does not have a valid AgentPlan subscription？</h3>
+            <p>这是<strong>运营方上游订阅套餐</strong>的状态问题，不是你的 Key、额度、地址或模型名填错：火山方舟官方错误码 <code>InvalidSubscription</code> 表示 Agent Plan / Coding Plan 套餐未订阅或已过期，请求已经被上游在校验订阅时拒绝，网关只是原样透传。你这边无需改任何设置，也不会扣点数；把报错原文（含账号 ID）与请求时间反馈给运营方，由其到厂商控制台核对套餐到期时间并续费即可，恢复后再调用。</p>
             <h3>提示额度不足 / 429？</h3>
             <p>本月点数、当日点数或 RPM/并发已达上限。四个维度额度都是<strong>账户级</strong>的，所有 Key 共用一份，换 Key 不会增加额度。到 <Link to="/quota">额度用量</Link> 查看实时用量与 429 原因，或到 <Link to="/plans">套餐</Link> 升级。</p>
             <h3>支持流式输出吗？</h3>

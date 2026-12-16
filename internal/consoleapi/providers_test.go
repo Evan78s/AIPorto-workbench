@@ -127,6 +127,8 @@ func TestDiagnoseUpstreamStatus(t *testing.T) {
 		{404, `{"error":"model not found"}`, "地址或模型名不对"},
 		{404, `{"error":{"code":"UnsupportedModel","message":"The requested model does not support the agent plan feature. Please refer to the documentation at https://www.volcengine.com/docs/82379/2366394 to select"}}`, "订阅套餐端点拒绝了模型"},
 		{404, `{"error":{"code":"UnsupportedModel","message":"model not support coding plan"}}`, "订阅套餐端点拒绝了模型"},
+		{400, `{"error":{"code":"InvalidSubscription","message":"Your account (2101074598) does not have a valid AgentPlan subscription, or your subscription has expired. Please visit https://console.volcengine.com/ to review"}}`, "套餐未订阅或已过期"},
+		{400, `{"error":{"code":"InvalidSubscription","message":"Your account does not have a valid coding plan subscription, or your subscription has expired."}}`, "套餐未订阅或已过期"},
 		{429, `{"error":"rate limit"}`, "限流"},
 		{503, `{"error":"busy"}`, "上游服务暂时不可用"},
 	}

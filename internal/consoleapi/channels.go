@@ -40,7 +40,7 @@ func subscriptionChannelWarning(baseURL string) string {
 	if !isSubscriptionPlanBaseURL(baseURL) {
 		return ""
 	}
-	return "该通道指向火山方舟 Agent/Coding Plan 订阅套餐端点：官方明确文本生成模型不可用于 API 调用，在非 AI 工具中使用套餐专属 Base URL 与 Key 可能被判定为滥用，导致套餐停用或账号封禁；套餐按 AFP 积分计费、模型清单固定且不支持自动拉取模型。若这是对外售卖的用户通道，请改用按量计费端点（方舟 https://ark.cn-beijing.volces.com/api/v3 或厂商官方地址）并换用按量 Key；若确需保留，请确认「真实模型」在套餐支持清单内，并在「套餐与价格」里按该真实模型名配好倍率——漏配会走兜底倍率、用户点数暴涨。"
+	return "该通道指向火山方舟 Agent/Coding Plan 订阅套餐端点：官方明确文本生成模型不可用于 API 调用，在非 AI 工具中使用套餐专属 Base URL 与 Key 可能被判定为滥用，导致套餐停用或账号封禁；套餐按 AFP 积分计费、模型清单固定且不支持自动拉取模型。若这是对外售卖的用户通道，请改用按量计费端点（方舟 https://ark.cn-beijing.volces.com/api/v3 或厂商官方地址）并换用按量 Key；若确需保留，请确认「真实模型」在套餐支持清单内，并在「套餐与价格」里按该真实模型名配好倍率——漏配会走兜底倍率、用户点数暴涨。另需保持套餐在有效期内：到期或未订阅时上游会返回 400 InvalidSubscription（用「测试连接」可看到精确诊断），此时运营侧改任何配置都无效，只能去厂商控制台续费。"
 }
 
 type channelView struct {
@@ -458,6 +458,14 @@ func (a *API) testChannel(w http.ResponseWriter, r *http.Request) {
 func diagnoseUpstreamStatus(status int, body string) string {
 	lower := strings.ToLower(body)
 	switch {
+	// 官方错误码（volcengine.com/docs/6359/1282849）：HTTP 400 / Forbidden /
+	// InvalidSubscription = Agent Plan 或 Coding Plan 套餐未订阅或已过期。
+	// 必须放在泛化分支之前，否则会被「请检查 Base URL 与真实模型名」误导，
+	// 运营会去改地址或模型名，而真正要做的是给账号续费。
+	case strings.Contains(lower, "invalidsubscription") ||
+		strings.Contains(lower, "does not have a valid") ||
+		strings.Contains(lower, "subscription has expired"):
+		return "这是火山方舟订阅套餐本身的状态问题，不是 aiporto 网关、Base URL、协议、模型名或 Key 格式错误：官方错误码 InvalidSubscription 明确表示套餐未订阅或已过期（账号没有有效的 Agent Plan / Coding Plan 订阅），请求已被上游在校验订阅时拒绝（网关原样透传）。处理：① 打开报错里的 console.volcengine.com 链接，用报错中给出的账号 ID 核对套餐到期时间与权益状态，过期就续费，控制台状态同步最长约 5 分钟；② 确认续费的是当前实际调用的账号 / 空间（多账号或续错空间很常见），并且使用的是该订阅的专属 Key——Agent Plan 与常规方舟按量密钥体系隔离，混用会报 401 AuthenticationError 而不是本错误；③ 若套餐有效仍报错，核对当前套餐是否包含图片生成 / 视频生成能力（能力未包含一般报 403 无权限）。订阅恢复前，运营侧改任何 aiporto 配置都不会让这条通道可用。"
 	case status == 401 || status == 403:
 		return "鉴权失败：这把 API Key 对该厂商无效、过期或不属于它。请到该厂商官网重新生成一把 Key，粘贴时不要带 Bearer 前缀或空格。注意：不同厂商的 Key 不能通用——火山方舟的 Key 在 DeepSeek 一定报 401，订阅制套餐还要用专属 Key，不能混用普通方舟 Key。"
 	case status == 404 && (strings.Contains(lower, "unsupportedmodel") ||

@@ -124,6 +124,12 @@
 | GET | `/v1/contents/generations/tasks` | 查询视频任务列表（不扣点） |
 | GET / DELETE | `/v1/contents/generations/tasks/{id}` | 查询 / 取消指定视频任务（不扣点）；用 `X-Aiporto-Model` 请求头或 `?model=` 锁定与创建时相同的通道 |
 
+#### 排障：400 `InvalidSubscription`
+
+官方错误码（`volcengine.com/docs/6359/1282849`，HTTP 400 / Forbidden / `InvalidSubscription`）：`Your account (<账号 ID>) does not have a valid AgentPlan subscription, or your subscription has expired`，中文即「套餐未订阅或已过期」。生图 / 生视频与订阅套餐端点的文本调用都会遇到，**由上游在校验订阅时拒绝，网关原样透传**（`internal/proxy/endpoints.go` 的 `serveCapability` 只在 2xx 才包装响应，非 2xx 直接 `io.Copy`）。因此它和 `credits_per_call is not configured`（网关本地硬闸）是链路的两个不同阶段：出现本错误说明按次点数、额度、路由都已通过，请求真的发到了方舟。
+
+排查顺序：① 打开报错里的 `console.volcengine.com` 链接，用报错中的账号 ID 核对套餐到期时间与权益状态，过期就续费，控制台状态同步最长约 5 分钟；② 确认续费的是当前调用的账号 / 空间，且用的是该订阅的专属 Key（Agent Plan 与常规方舟按量密钥体系隔离，混用报 401 `AuthenticationError` 而不是本错误）；③ 套餐有效仍报错时，核对套餐是否包含图片生成 / 视频生成能力（能力未包含一般报 403）。**订阅恢复前，改 aiporto 的任何配置都不会让通道可用。** 后台「简易设置 → 测试连接」的 `diagnoseUpstreamStatus` 对本错误给出精确诊断，不会误导运营去改 Base URL 或模型名。
+
 #### 排障：502 `upstream unavailable`
 
 这个错误只表示**网关没能拿到上游的有效响应**（连接失败、响应头超时、客户端提前断开），不是上游返回的 502，也不是客户 Key 无效。

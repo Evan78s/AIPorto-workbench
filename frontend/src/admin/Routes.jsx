@@ -391,6 +391,12 @@ export default function Routes() {
           给非方舟厂商选了生图 / 生视频又不填「端点路径覆盖」会被<strong>拒绝保存</strong>（避免拼出必然失败的上游地址）；
           填了覆盖路径则允许保存但返回<strong>配置提醒</strong>，因为请求体格式仍需端点适配才能真正可用。
         </p>
+        <p className="muted">
+          <strong>订阅套餐必须处于有效期内</strong>：方舟生图 / 生视频能力走 Agent Plan 套餐端点，套餐到期或未订阅时上游会返回
+          <code> 400 InvalidSubscription</code>（网关原样透传，客户端看到的是「does not have a valid AgentPlan subscription」）。
+          这与 aiporto 的路由、按次点数、倍率配置都无关，运营侧改任何配置都不会让它恢复，只能到厂商控制台按报错里的账号 ID 核对套餐状态并续费。
+          用「简易设置 → 测试连接」可以看到对应的精确诊断。
+        </p>
         <h3 style={{ marginBottom: 8 }}>① 厂商层 · 版本化 Base URL（在「厂商管理」配）</h3>
         <div className="table-wrap">
           <table>
