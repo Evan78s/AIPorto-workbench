@@ -117,6 +117,9 @@ curl -N ${endpoint} \\
         <div className="config-callout warn">
           <strong>别填用户中心域名</strong>：<code>https://www.aiporto.net</code> 是官网 / 用户中心，只反代 <code>/api/</code>，<code>/v1/*</code> 会返回网页 HTML 而不是 JSON，看起来像「地址不通」。API 一律用上面的网关地址 <code>{base}</code>。
         </div>
+        <div className="config-callout warn">
+          <strong>CC Switch 走「模型映射 / 本地路由」时，上游格式别选 OpenAI Responses API</strong>：网关只提供 <code>{messagesPath}</code>（Anthropic Messages）与 <code>{endpoint}</code>（OpenAI Chat Completions），<strong>没有 <code>/v1/responses</code></strong>。选 Responses 会把请求打到不存在的端点，或被 <code>/v1/*</code> 通配接住按 chat 格式误解析，现象很怪且不好排查。上游格式请选 <code>Anthropic Messages</code>（最贴合网关，路由只做模型映射、不做协议转换）或 <code>OpenAI Chat Completions</code>；请求地址仍是 <code>{anthropicBase}</code>，模型映射里「实际请求模型」至少要填一个<Link to="/models">可用模型</Link>别名，留空会把 <code>claude-*</code> 原名透传导致 <code>no route for model</code>。模型映射模式需保持 CC Switch 运行、接入条显示「路由服务 运行中」，且切换供应商后要<strong>完全退出并重启 Claude Desktop</strong>（它不热重载配置）。Claude Desktop 与 Claude Code 是两个独立入口，配置不互通。
+        </div>
         <div className="config-callout">
           <strong>还是连不上？三步定位</strong>
           <div style={{ marginTop: 6 }}>① 在 Claude Code 里执行 <code>/status</code>，看它<strong>实际</strong>用的 Base URL 和认证来源。若显示的还是旧地址或 <code>api.anthropic.com</code>，说明 CC Switch 的配置根本没生效：检查是否点了对供应商「启用」、CLI 是否重开、有没有 shell 里 <code>export</code> 的旧变量覆盖。<code>settings.json</code> 的 <code>env</code> 优先于 shell 变量，但两者都要核对。</div>

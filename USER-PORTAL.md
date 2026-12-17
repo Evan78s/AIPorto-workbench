@@ -157,6 +157,8 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
 
 **CC Switch / Claude Code 的填法**：CC Switch 里选 Claude Code（Anthropic 协议）供应商时，Base URL 填 **`https://gw.aiporto.net`（不带 `/v1`）**——Claude Code 会自己拼 `/v1/messages`。Key 填 `sk-wb-...`，模型名填「可用模型」页显示的别名，不要填 `claude-*` 官方名。等价的手写配置见下方「Claude Code 直连网关」。
 
+**CC Switch 的「上游格式」红线**：当接入方式为「模型映射」（Claude Desktop 用第三方模型必须选它，因 Claude Desktop 只认 `claude-sonnet-*` / `claude-opus-*` / `claude-haiku-*` 三档角色）时，CC Switch 会启动本地路由（`127.0.0.1:15721`）并按「上游格式」把请求转换后打到供应商。**绝不能选 `OpenAI Responses API`**——Aiporto 网关只有 `/v1/messages` 与 `/v1/chat/completions`，没有 `/v1/responses`，该路径会被 `/v1/*` 通配接住按 chat 格式误解析。应改选 `Anthropic Messages`（最贴合网关，路由只做模型映射）或 `OpenAI Chat Completions`；请求地址保持根地址 `https://gw.aiporto.net`，由路由自动拼路径。模型映射表至少填一行「实际请求模型」= 可用模型页的别名，留空会把 `claude-*` 原名透传导致 `404 no route for model`；`1M` 复选框不要勾。模型映射模式必须保持 CC Switch 运行、接入条显示「路由服务 运行中」，且切换后要完全退出重启 Claude Desktop。注意 Claude Desktop 与 Claude Code 在 CC Switch 里是两个独立入口，改其中一张卡不影响另一个。
+
 **「改了地址还是连不上」的三步定位**：① 在 Claude Code 里跑 `/status`，看实际生效的 Base URL 与认证来源，若仍是旧地址或 `api.anthropic.com`，说明 CC Switch 的供应商没启用 / CLI 没重开 / 被 shell `export` 的旧变量覆盖；② 绕过 CC Switch 直接 `curl -sS -i -X POST https://gw.aiporto.net/v1/messages -H "Authorization: Bearer sk-wb-..." -H "anthropic-version: 2023-06-01" -H "content-type: application/json" -d '{"model":"别名","max_tokens":1,"messages":[{"role":"user","content":"."}]}'`（客户端 `/docs` 顶部速查卡片有可复制版本）；③ 按返回判断：401 = Key 没带对，404 `no route for model` = 模型名还是 `claude-*`，400 `InvalidSubscription` = 地址与 Key 都已正确、是运营方上游套餐到期需续费（续费前改任何客户端配置都不会好），返回 `{"id":"msg_..."}` 则说明网关正常、问题只在 CC Switch 填写。
 
 **不是所有 agent 都不带 `/v1`**，取决于客户端说哪种协议、会自己拼哪一段路径（判断口诀：`你填的地址 + 客户端拼的路径` 必须正好等于网关的 `/v1/xxx`，不多不少）：
