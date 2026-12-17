@@ -69,7 +69,8 @@
 - 原生协议的 Base URL **不要带 `/v3`**（那是 OpenAI 端点），例如 `https://ark.cn-beijing.volces.com/api/plan`；网关会拼成 `/api/plan/v1/messages`。
 - 原生协议没有 `/models` 端点，后台「拉取模型」会给出明确提示，请手动填模型名并用「测试连接」验证。
 - Claude Code 配置：`ANTHROPIC_BASE_URL=https://gw.aiporto.net`（**不带 `/v1`**，Claude Code 自己拼 `/v1/messages`）、`ANTHROPIC_AUTH_TOKEN=sk-wb-...`、`ANTHROPIC_MODEL` 填网关里的模型名。也可用 `ANTHROPIC_API_KEY` 发 `x-api-key` 头，网关同样接受。CC Switch 里选 Claude Code 供应商按同一地址填。
-- **网关域名是 `gw.aiporto.net`，不是 `www.aiporto.net`**：后者是用户中心站点（`user-ui`，nginx 只反代 `/api/`），`/v1/*` 返回 SPA 首页 HTML（200 `text/html`）而非 JSON，客户端会报「地址不通 / 解析失败」。不要给它补 `/v1` 反代；`https://gw.aiporto.net/healthz` 回 `ok` 即说明网关侧正常。OpenAI 兼容客户端用 `https://gw.aiporto.net/v1`，Anthropic 原生客户端用不带 `/v1` 的根地址。
+- **网关域名是 `gw.aiporto.net`，不是 `www.aiporto.net`**：后者是用户中心站点（`user-ui`，nginx 只反代 `/api/`），`/v1/*` 返回 SPA 首页 HTML（200 `text/html`）而非 JSON，客户端会报「地址不通 / 解析失败」。不要给它补 `/v1` 反代；`https://gw.aiporto.net/healthz` 回 `ok` 即说明网关侧正常。
+- **带不带 `/v1` 看客户端协议，不是「所有 agent 统一不带」**：OpenAI 兼容客户端（Cursor、Cline、OpenClaw、Continue、Cherry Studio、OpenAI SDK 等）自己拼 `/chat/completions`、`/models`，因此 Base URL 要 `https://gw.aiporto.net/v1`；Anthropic Messages 客户端（Claude Code / CC Switch 的 Claude Code 供应商）自己拼 `/v1/messages`，因此用不带 `/v1` 的根地址。口诀：`填的地址 + 客户端拼的路径` 正好等于 `/v1/xxx`。网关只有 `/v1/*` 通配，OpenAI 兼容侧漏 `/v1` 会 404；Anthropic 侧多带 `/v1` 会变成 `/v1/v1/messages` 被通配接住走 chat 链路（按 OpenAI 格式解析 Anthropic 请求体），不是干净 404。两份客户端的完整对照见 `USER-PORTAL.md` 接入段。
 - 客户端鉴权同时兼容 `Authorization: Bearer` 与 `x-api-key`；转发到上游时会替换成该厂商的 Key，不会泄露客户 Key。
 
 > 关于延迟：纯透传省掉了「客户端↔本地代理」一跳和双重协议转换；转换模式只是把转换从 CC Switch 挪到网关，主要收益是链路简化与统一计费，不会改变上游模型的推理耗时。

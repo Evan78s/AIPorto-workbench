@@ -155,7 +155,16 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
 
 > **别把用户中心域名当网关域名**：`www.aiporto.net` 是用户站点（`user-ui`，只反代 `/api/` 到网关），`/v1/*` 会命中前端 SPA 的 `try_files` 兜底、返回 `index.html`（HTTP 200 `text/html`），客户端拿到 HTML 而不是 JSON，表现为「地址不通 / 解析失败」。网关域名是 **`gw.aiporto.net`**，不要给 `www` 站点补 `/v1` 反代来「修」这个现象。自检：`curl https://gw.aiporto.net/healthz` 应回 `ok`；`curl -H "Authorization: Bearer sk-wb-..." https://gw.aiporto.net/v1/models` 应回模型列表 JSON（无 Key 时 401 `unauthorized` 也说明域名正确）。
 
-**CC Switch / Claude Code 的填法**：CC Switch 里选 Claude Code（Anthropic 协议）供应商时，Base URL 填 **`https://gw.aiporto.net`（不带 `/v1`）**——Claude Code 会自己拼 `/v1/messages`；填成 `.../v1` 会变成 `/v1/v1/messages` 直接 404。Key 填 `sk-wb-...`，模型名填「可用模型」页显示的别名，不要填 `claude-*` 官方名。等价的手写配置见下方「Claude Code 直连网关」。只有给 OpenAI 兼容客户端（Cursor、Cherry Studio、OpenAI SDK）配时才用带 `/v1` 的 `https://gw.aiporto.net/v1`。
+**CC Switch / Claude Code 的填法**：CC Switch 里选 Claude Code（Anthropic 协议）供应商时，Base URL 填 **`https://gw.aiporto.net`（不带 `/v1`）**——Claude Code 会自己拼 `/v1/messages`。Key 填 `sk-wb-...`，模型名填「可用模型」页显示的别名，不要填 `claude-*` 官方名。等价的手写配置见下方「Claude Code 直连网关」。
+
+**不是所有 agent 都不带 `/v1`**，取决于客户端说哪种协议、会自己拼哪一段路径（判断口诀：`你填的地址 + 客户端拼的路径` 必须正好等于网关的 `/v1/xxx`，不多不少）：
+
+| 客户端类型 | 客户端会拼 | Base URL 填 | 最终请求 |
+| --- | --- | --- | --- |
+| Anthropic Messages 协议：Claude Code、CC Switch 的 Claude Code 供应商、Anthropic SDK 类 agent | `/v1/messages` | `https://gw.aiporto.net`（**不带**） | `POST /v1/messages` |
+| OpenAI 兼容：Cursor、Cline、OpenClaw、Continue、Cherry Studio、OpenAI SDK / LangChain 等 | `/chat/completions`、`/models` | `https://gw.aiporto.net/v1`（**带**） | `POST /v1/chat/completions`、`GET /v1/models` |
+
+网关只注册了 `/v1/*` 与少数精确路由，没有裸 `/chat/completions`：**OpenAI 兼容客户端漏掉 `/v1` 会真的 404**。反过来 Anthropic 客户端多带一个 `/v1` 会变成 `/v1/v1/messages`，被 `/v1/*` 通配接住走 chat 链路、按 OpenAI 格式解析 Anthropic 请求体（响应形状与上游路径都会错），不是干净的 404，排查时更绕。
 
 **切到生图 / 生视频模型不用改地址**：Base URL 和 `POST /v1/chat/completions` 都保持上表那三项配置不变，只把 `model` 换成 `/models` 里标注「图片生成 / 视频生成」的别名。网关按模型名查出能力类型，在 token 预扣之前自动切到对应上游 URL（生图 `/images/generations`、生视频 `/contents/generations/tasks`），请求体里的 `messages` 会被补成 `prompt` / `content[]`（含图生图、图生视频的图片块），成功响应再包成对话格式：图片给 markdown 可直接渲染，视频任务给状态与任务 ID，原始响应完整放在 `aiporto_capability` 字段里。Claude Code 走 `/v1/messages` 时同理，响应包成 Anthropic `message` 形状。见 `UI-README.md` §2.4.1。
 
