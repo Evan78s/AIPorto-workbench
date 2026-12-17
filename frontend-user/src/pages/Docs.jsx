@@ -178,6 +178,8 @@ curl -N ${endpoint} \\
             <p>这<strong>不是</strong>上游故障、也不是系统不稳定：该生图 / 生视频路由的「按次点数」还没由运营方配置，网关在把请求发给上游之前就明确拒绝，不会免费放行、也不会扣点数。你这边无需改任何设置，把报错原文与请求时间反馈给运营方，让其在后台「模型路由」给这条路由填上按次点数即可（最多 5 秒生效）。</p>
             <h3>提示 InvalidSubscription / does not have a valid AgentPlan subscription？</h3>
             <p>这是<strong>运营方上游订阅套餐</strong>的状态问题，不是你的 Key、额度、地址或模型名填错：火山方舟官方错误码 <code>InvalidSubscription</code> 表示 Agent Plan / Coding Plan 套餐未订阅或已过期，请求已经被上游在校验订阅时拒绝，网关只是原样透传。你这边无需改任何设置，也不会扣点数；把报错原文（含账号 ID）与请求时间反馈给运营方，由其到厂商控制台核对套餐到期时间并续费即可，恢复后再调用。</p>
+            <h3>之前用 <code>https://www.aiporto.net/v1</code> 能通，现在不通了？</h3>
+            <p>那是<strong>用户中心站点</strong>的域名，不是 API 网关：它只反代 <code>/api/</code>，<code>/v1/*</code> 会返回本站首页 HTML（HTTP 200）而不是 JSON，客户端因此解析失败、看起来像「不通」。<strong>网关地址请用本页顶部显示的 Base URL（<code>https://gw.aiporto.net/v1</code>）</strong>。用 CC Switch 配 Claude Code 时，供应商 Base URL 填 <code>https://gw.aiporto.net</code>（<strong>不带 <code>/v1</code></strong>，Claude Code 会自己拼 <code>/v1/messages</code>），Key 填 <code>sk-wb-...</code>，模型名填<Link to="/models">可用模型</Link>里的别名。</p>
             <h3>提示额度不足 / 429？</h3>
             <p>本月点数、当日点数或 RPM/并发已达上限。四个维度额度都是<strong>账户级</strong>的，所有 Key 共用一份，换 Key 不会增加额度。到 <Link to="/quota">额度用量</Link> 查看实时用量与 429 原因，或到 <Link to="/plans">套餐</Link> 升级。</p>
             <h3>支持流式输出吗？</h3>
