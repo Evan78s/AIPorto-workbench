@@ -157,6 +157,8 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
 
 **CC Switch / Claude Code 的填法**：CC Switch 里选 Claude Code（Anthropic 协议）供应商时，Base URL 填 **`https://gw.aiporto.net`（不带 `/v1`）**——Claude Code 会自己拼 `/v1/messages`。Key 填 `sk-wb-...`，模型名填「可用模型」页显示的别名，不要填 `claude-*` 官方名。等价的手写配置见下方「Claude Code 直连网关」。
 
+**「改了地址还是连不上」的三步定位**：① 在 Claude Code 里跑 `/status`，看实际生效的 Base URL 与认证来源，若仍是旧地址或 `api.anthropic.com`，说明 CC Switch 的供应商没启用 / CLI 没重开 / 被 shell `export` 的旧变量覆盖；② 绕过 CC Switch 直接 `curl -sS -i -X POST https://gw.aiporto.net/v1/messages -H "Authorization: Bearer sk-wb-..." -H "anthropic-version: 2023-06-01" -H "content-type: application/json" -d '{"model":"别名","max_tokens":1,"messages":[{"role":"user","content":"."}]}'`（客户端 `/docs` 顶部速查卡片有可复制版本）；③ 按返回判断：401 = Key 没带对，404 `no route for model` = 模型名还是 `claude-*`，400 `InvalidSubscription` = 地址与 Key 都已正确、是运营方上游套餐到期需续费（续费前改任何客户端配置都不会好），返回 `{"id":"msg_..."}` 则说明网关正常、问题只在 CC Switch 填写。
+
 **不是所有 agent 都不带 `/v1`**，取决于客户端说哪种协议、会自己拼哪一段路径（判断口诀：`你填的地址 + 客户端拼的路径` 必须正好等于网关的 `/v1/xxx`，不多不少）：
 
 | 客户端类型 | 客户端会拼 | Base URL 填 | 最终请求 |

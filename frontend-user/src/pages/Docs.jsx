@@ -35,6 +35,12 @@ export default function Docs() {
   const messagesPath = config?.messages_path || '/v1/messages'
   const endpoint = base + (config?.chat_path || '/v1/chat/completions')
   const modelsEndpoint = base + '/v1/models'
+  // 绕过 CC Switch 直接打网关，用来区分「客户端没配好」和「网关/上游有问题」。
+  const probeCode = `curl -sS -i -X POST '${anthropicBase}${messagesPath}' \\
+  -H 'Authorization: Bearer sk-wb-你的APIKey' \\
+  -H 'anthropic-version: 2023-06-01' \\
+  -H 'content-type: application/json' \\
+  -d '{"model":"你的模型名","max_tokens":1,"messages":[{"role":"user","content":"."}]}'`
 
   const curlCode = `curl ${endpoint} \\
   -H "Authorization: Bearer sk-wb-你的APIKey" \\
@@ -110,6 +116,15 @@ curl -N ${endpoint} \\
         </div>
         <div className="config-callout warn">
           <strong>别填用户中心域名</strong>：<code>https://www.aiporto.net</code> 是官网 / 用户中心，只反代 <code>/api/</code>，<code>/v1/*</code> 会返回网页 HTML 而不是 JSON，看起来像「地址不通」。API 一律用上面的网关地址 <code>{base}</code>。
+        </div>
+        <div className="config-callout">
+          <strong>还是连不上？三步定位</strong>
+          <div style={{ marginTop: 6 }}>① 在 Claude Code 里执行 <code>/status</code>，看它<strong>实际</strong>用的 Base URL 和认证来源。若显示的还是旧地址或 <code>api.anthropic.com</code>，说明 CC Switch 的配置根本没生效：检查是否点了对供应商「启用」、CLI 是否重开、有没有 shell 里 <code>export</code> 的旧变量覆盖。<code>settings.json</code> 的 <code>env</code> 优先于 shell 变量，但两者都要核对。</div>
+          <div style={{ marginTop: 6 }}>② 绕过 CC Switch，直接用下面的命令打一发最小请求（把 Key 与模型名换成自己的），验证地址、Key、模型名三件事：</div>
+        </div>
+        <CodeBlock title="自检：直接请求网关 /v1/messages" code={probeCode} />
+        <div className="config-callout warn">
+          <strong>③ 按返回判断</strong>：<code>401 unauthorized / authentication_error</code> = Key 没带对（CC Switch 里 <code>ANTHROPIC_AUTH_TOKEN</code> 与 <code>ANTHROPIC_API_KEY</code> 二选一，网关两种头都收）；<code>404 no route for model</code> = 模型名还是 <code>claude-*</code> 官方名，换成<Link to="/models">可用模型</Link>里的别名；<code>400 InvalidSubscription</code> = 地址和 Key 都已正确、请求已经到上游，是运营方套餐到期需续费，续费前改任何客户端配置都不会好；返回 <code>{'{"id":"msg_..."}'}</code> 与 <code>content</code> 说明网关完全正常，问题只在 CC Switch 的填写。
         </div>
       </div>
 
