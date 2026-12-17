@@ -79,6 +79,9 @@ export default function Workbench() {
 
   const base = config?.api_base_url || 'https://gw.example.com'
   const chatPath = config?.chat_path || '/v1/chat/completions'
+  const openaiBase = config?.openai_base_url || base + '/v1'
+  const anthropicBase = config?.anthropic_base_url || base
+  const messagesPath = config?.messages_path || '/v1/messages'
   const endpoint = base + chatPath
   const modelAlias = selected || '你的模型别名'
 
@@ -91,9 +94,13 @@ export default function Workbench() {
     "stream": false
   }'`
 
-  const agentConfig = `API Base URL: ${base}/v1
+  const agentConfig = `API Base URL: ${openaiBase}
 API Key:       sk-wb-你的APIKey
 Model:         ${modelAlias}`
+
+  const claudeConfig = `ANTHROPIC_BASE_URL: ${anthropicBase}
+ANTHROPIC_AUTH_TOKEN: sk-wb-你的APIKey
+ANTHROPIC_MODEL: ${modelAlias}`
 
   async function copyText(text, tip) {
     try {
@@ -133,15 +140,20 @@ Model:         ${modelAlias}`
         <div className="kv-table-wrap">
           <table className="kv-table">
             <tbody>
-              <tr><th>API Base URL</th><td><code>{base}/v1</code> <button className="copy-btn" onClick={() => copyText(base + '/v1', '✓ Base URL 已复制')}>复制</button></td></tr>
+              <tr><th>API Base URL<br /><span className="muted">OpenAI 兼容客户端</span></th><td><code>{openaiBase}</code> <button className="copy-btn" onClick={() => copyText(openaiBase, '✓ Base URL 已复制')}>复制</button><div className="muted">带 <code>/v1</code>；客户端自己拼 <code>/chat/completions</code>、<code>/models</code></div></td></tr>
+              <tr><th>ANTHROPIC_BASE_URL<br /><span className="muted">Claude Code / CC Switch</span></th><td><code>{anthropicBase}</code> <button className="copy-btn" onClick={() => copyText(anthropicBase, '✓ Claude Code 地址已复制')}>复制</button><div className="muted"><strong>不带 <code>/v1</code></strong>；Claude Code 自己拼 <code>{messagesPath}</code></div></td></tr>
               <tr><th>对话地址</th><td><code>{endpoint}</code></td></tr>
               <tr><th>API Key</th><td><Link to="/keys">到「API Key」页领取或轮换 →</Link> <span className="muted">（明文只在领取 / 创建 / 轮换时显示一次；一个账户只有一把，升级、降级都沿用）</span></td></tr>
               <tr><th>模型名（Model）</th><td><code>{modelAlias}</code></td></tr>
             </tbody>
           </table>
         </div>
-        <CodeBox title="Agent 通用配置（同 DeepSeek 官方：Base URL + Key + Model）" code={agentConfig} />
-        <p className="muted" style={{ marginTop: 8 }}>与 DeepSeek 官方一样是 OpenAI 兼容三项配置，支持自定义 OpenAI 端点的 Agent 都能用。Claude Code 这类只认 Anthropic 协议的客户端也能直连网关：把 <code>ANTHROPIC_BASE_URL</code> 指向 <code>{base}</code>、Token 填同一个 Key，详见 <Link to="/docs">接入指南</Link>。</p>
+        <div className="config-callout">
+          <strong>两类地址别混用</strong>：带 <code>/v1</code> 的 <code>{openaiBase}</code> 给 OpenAI 兼容 Agent（Cursor、Cline、Cherry Studio、OpenAI SDK 等）；<strong>不带 <code>/v1</code></strong> 的 <code>{anthropicBase}</code> 给 Claude Code / CC Switch 的 Claude Code 供应商。口诀 <code>填的地址 + 客户端自己拼的路径 = /v1/xxx</code>；别填用户中心域名 <code>https://www.aiporto.net</code>（返回网页 HTML 而非 JSON）。完整对照见 <Link to="/docs">接入指南 · 配置速查</Link>。
+        </div>
+        <CodeBox title="OpenAI 兼容 Agent 配置（同 DeepSeek 官方：Base URL + Key + Model）" code={agentConfig} />
+        <CodeBox title="Claude Code / CC Switch 配置（ANTHROPIC_* 环境变量）" code={claudeConfig} />
+        <p className="muted" style={{ marginTop: 8 }}>上面两段分别复制到对应客户端；两段用的是同一把 <code>sk-wb-</code> Key 与同一个模型别名。Claude Code 直连时无需本地协议转换代理，详见 <Link to="/docs">接入指南</Link>。</p>
         <CodeBox title="curl 快速验证" code={curlCode} />
         <p className="muted">完整示例见 <Link to="/docs">接入指南</Link>。程序也可调用 <code>GET /v1/models</code> 自动拉取可用模型名。</p>
       </div>

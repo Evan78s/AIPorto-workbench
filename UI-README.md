@@ -153,6 +153,7 @@
 | POST | `/api/user/verify` | 核对验证码，创建用户+租户+会话，返回一次性会话令牌 |
 | POST | `/api/user/login` | 邮箱密码登录 |
 | GET | `/api/user/plans` | 可售套餐列表（含 `monthly_credit_limit`） |
+| GET | `/api/user/config` | 公开配置，客户端地址的唯一真源：`api_base_url`（网关根）、`chat_path`、`openai_base_url`（根 + `/v1`，OpenAI 兼容客户端）、`anthropic_base_url`（根，不带 `/v1`，Claude Code / CC Switch 的 Claude Code 供应商）、`messages_path`（`/v1/messages`）。优先取 `PUBLIC_BASE_URL`，未配回退请求 Host；前端不再自行拼 `/v1`。用户端 `/docs` 顶部「配置速查」与 `/workbench` ① 接入配置直接渲染这两类地址，并提示别填用户中心域名 `www.aiporto.net` |
 | GET | `/api/user/pay/channels` | 当前启用的支付渠道 |
 | POST | `/api/user/pay/alipay/notify` | 支付宝异步回调（RSA2 验签 + 金额比对 + 幂等） |
 | POST | `/api/user/pay/wechat/notify` | 微信 v3 回调（平台公钥验签 + AES-GCM 解密） |

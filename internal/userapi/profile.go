@@ -286,9 +286,15 @@ func (a *API) publicConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		baseURL = scheme + "://" + r.Host
 	}
+	// 两类客户端的地址由后端一次算好下发，前端不再各自拼 /v1，避免「带不带 /v1」
+	// 的歧义。api_base_url / chat_path 保留原语义，兼容存量前端与调用方。
+	root := strings.TrimRight(baseURL, "/")
 	writeJSON(w, 200, map[string]any{
-		"api_base_url": strings.TrimRight(baseURL, "/"),
-		"chat_path":    "/v1/chat/completions",
+		"api_base_url":       root,
+		"chat_path":          "/v1/chat/completions",
+		"openai_base_url":    root + "/v1",
+		"anthropic_base_url": root,
+		"messages_path":      "/v1/messages",
 	})
 }
 

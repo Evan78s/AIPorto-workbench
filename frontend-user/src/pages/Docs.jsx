@@ -30,6 +30,9 @@ export default function Docs() {
   }, [])
 
   const base = config?.api_base_url || 'https://gw.example.com'
+  const openaiBase = config?.openai_base_url || base + '/v1'
+  const anthropicBase = config?.anthropic_base_url || base
+  const messagesPath = config?.messages_path || '/v1/messages'
   const endpoint = base + (config?.chat_path || '/v1/chat/completions')
   const modelsEndpoint = base + '/v1/models'
 
@@ -46,7 +49,7 @@ export default function Docs() {
 
 client = OpenAI(
     api_key="sk-wb-你的APIKey",
-    base_url="${base}/v1",
+    base_url="${openaiBase}",
 )
 
 resp = client.chat.completions.create(
@@ -59,7 +62,7 @@ print(resp.choices[0].message.content)`
 
 const client = new OpenAI({
   apiKey: "sk-wb-你的APIKey",
-  baseURL: "${base}/v1",
+  baseURL: "${openaiBase}",
 });
 
 const resp = await client.chat.completions.create({
@@ -80,6 +83,36 @@ curl -N ${endpoint} \\
       <h1>API 接入指南</h1>
       <p className="muted">Aiporto 智港兼容 OpenAI 协议，一次接入即可调用多家大模型。按下面步骤配置即可开始使用。</p>
 
+      {/* 配置速查：始终可见，不藏在 tab 里。两类地址由 /api/user/config 下发，前端不自己拼 /v1。 */}
+      <div className="card">
+        <h2>先看这里：两类客户端的 Base URL 不一样</h2>
+        <p>网关地址是 <code>{base}</code>。<strong>带不带 <code>/v1</code> 取决于你的客户端用哪种协议，不是所有 Agent 统一填一个地址</strong>。口诀：<code>你填的地址 + 客户端自己拼的路径 = /v1/xxx</code>，不多不少。</p>
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>你的客户端</th><th>Base URL 填</th><th>客户端自己会拼</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>OpenAI 兼容：Cursor、Cline、OpenClaw、Continue、Cherry Studio、OpenAI SDK / LangChain、CC Switch 里的 OpenAI 供应商</td>
+                <td><code>{openaiBase}</code> <strong>（带 /v1）</strong></td>
+                <td><code>/chat/completions</code>、<code>/models</code></td>
+              </tr>
+              <tr>
+                <td>Anthropic 协议：Claude Code、CC Switch 的 Claude Code 供应商、Anthropic SDK 类 Agent</td>
+                <td><code>{anthropicBase}</code> <strong>（不带 /v1）</strong></td>
+                <td><code>{messagesPath}</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p className="muted" style={{ marginTop: 12 }}>两项通用：<code>API Key = sk-wb-...</code>、<code>Model = 可用模型页里的别名</code>（不要填 <code>claude-*</code> 官方名）。完整对话地址 <code>{endpoint}</code>，模型列表 <code>{modelsEndpoint}</code>。</p>
+        <div className="config-callout">
+          <strong>CC Switch 怎么填</strong>：供应商选 Claude Code 时，Base URL / <code>ANTHROPIC_BASE_URL</code> 填 <code>{anthropicBase}</code>（<strong>不带 <code>/v1</code></strong>），Key 填 <code>sk-wb-...</code>，模型名填网关别名；只有选 OpenAI 兼容供应商时才填 <code>{openaiBase}</code>。多带一个 <code>/v1</code> 会变成 <code>/v1/v1/messages</code>，被网关当成 chat 请求解析 Anthropic 格式，行为错乱且不好排查。
+        </div>
+        <div className="config-callout warn">
+          <strong>别填用户中心域名</strong>：<code>https://www.aiporto.net</code> 是官网 / 用户中心，只反代 <code>/api/</code>，<code>/v1/*</code> 会返回网页 HTML 而不是 JSON，看起来像「地址不通」。API 一律用上面的网关地址 <code>{base}</code>。
+        </div>
+      </div>
+
       <div className="doc-tabs">
         <button className={tab === 'quickstart' ? 'active' : ''} onClick={() => setTab('quickstart')}>快速开始</button>
         <button className={tab === 'clients' ? 'active' : ''} onClick={() => setTab('clients')}>客户端配置</button>
@@ -99,7 +132,7 @@ curl -N ${endpoint} \\
             <p>和 DeepSeek 官方一样，只需 Base URL、Key、模型名三项，其余代码不用改：</p>
             <table className="kv-table">
               <tbody>
-                <tr><th>API Base URL</th><td><code>{base}/v1</code></td></tr>
+                <tr><th>API Base URL</th><td><code>{openaiBase}</code></td></tr>
                 <tr><th>API Key</th><td><code>sk-wb-你的APIKey</code></td></tr>
                 <tr><th>模型名（Model）</th><td>到 <Link to="/workbench">模型配置</Link> 一键复制；通常就是 <code>deepseek-chat</code> 这类官方名</td></tr>
               </tbody>
@@ -122,7 +155,7 @@ curl -N ${endpoint} \\
             <p>本网关对外就是 OpenAI 兼容 API。任何支持自定义 OpenAI 端点的 Agent 软件（Cursor、Cline、OpenClaw、Continue、Cherry Studio 等）和官方 SDK 都按这三项填：把 DeepSeek 官方地址换成网关地址、Key 换成 <code>sk-wb-...</code> 即可。</p>
             <table className="kv-table">
               <tbody>
-                <tr><th>API Base URL</th><td><code>{base}/v1</code></td></tr>
+                <tr><th>API Base URL</th><td><code>{openaiBase}</code></td></tr>
                 <tr><th>API Key</th><td><code>sk-wb-你的APIKey</code></td></tr>
                 <tr><th>模型名（Model）</th><td>到 <Link to="/models">可用模型</Link> 复制；运营方一般直接用 <code>deepseek-chat</code> 这类官方名，填法与 DeepSeek 官方完全一致</td></tr>
               </tbody>
@@ -138,7 +171,7 @@ curl -N ${endpoint} \\
             <p>在 <code>~/.claude/settings.json</code> 的 <code>env</code> 块里填：</p>
             <CodeBlock title="~/.claude/settings.json" code={`{
   "env": {
-    "ANTHROPIC_BASE_URL": "${base}",
+    "ANTHROPIC_BASE_URL": "${anthropicBase}",
     "ANTHROPIC_AUTH_TOKEN": "sk-wb-你的APIKey",
     "ANTHROPIC_MODEL": "你的模型名",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL": "你的模型名",
@@ -149,7 +182,7 @@ curl -N ${endpoint} \\
   }
 }`} />
             <p className="muted" style={{ marginTop: 10 }}>
-              模型名填 <Link to="/models">可用模型</Link> 里显示的名字（如 <code>deepseek-flash</code>、<code>ark-code-latest</code>），<strong>不要填 <code>claude-sonnet-5</code></strong>——那不是你账号里的模型，会报「模型不存在或没权限」。CC Switch 里也把供应商地址填 <code>{base}</code>、模型填同一个名字即可。
+              模型名填 <Link to="/models">可用模型</Link> 里显示的名字（如 <code>deepseek-flash</code>、<code>ark-code-latest</code>），<strong>不要填 <code>claude-sonnet-5</code></strong>——那不是你账号里的模型，会报「模型不存在或没权限」。CC Switch 里也把供应商地址填 <code>{anthropicBase}</code>、模型填同一个名字即可。
               运营方若把某条通道配成「Anthropic 原生」上游（如方舟订阅套餐），网关纯透传、零协议转换；上游是 OpenAI 兼容（如 DeepSeek）时，网关自动完成请求/响应/SSE 流式与工具调用的双向转换。另提供 <code>POST /v1/messages/count_tokens</code>。
             </p>
           </div>
@@ -179,7 +212,7 @@ curl -N ${endpoint} \\
             <h3>提示 InvalidSubscription / does not have a valid AgentPlan subscription？</h3>
             <p>这是<strong>运营方上游订阅套餐</strong>的状态问题，不是你的 Key、额度、地址或模型名填错：火山方舟官方错误码 <code>InvalidSubscription</code> 表示 Agent Plan / Coding Plan 套餐未订阅或已过期，请求已经被上游在校验订阅时拒绝，网关只是原样透传。你这边无需改任何设置，也不会扣点数；把报错原文（含账号 ID）与请求时间反馈给运营方，由其到厂商控制台核对套餐到期时间并续费即可，恢复后再调用。</p>
             <h3>之前用 <code>https://www.aiporto.net/v1</code> 能通，现在不通了？</h3>
-            <p>那是<strong>用户中心站点</strong>的域名，不是 API 网关：它只反代 <code>/api/</code>，<code>/v1/*</code> 会返回本站首页 HTML（HTTP 200）而不是 JSON，客户端因此解析失败、看起来像「不通」。<strong>网关地址请用本页顶部显示的 Base URL（<code>https://gw.aiporto.net/v1</code>）</strong>。用 CC Switch 配 Claude Code 时，供应商 Base URL 填 <code>https://gw.aiporto.net</code>（<strong>不带 <code>/v1</code></strong>，Claude Code 会自己拼 <code>/v1/messages</code>），Key 填 <code>sk-wb-...</code>，模型名填<Link to="/models">可用模型</Link>里的别名。</p>
+            <p>那是<strong>用户中心站点</strong>的域名，不是 API 网关：它只反代 <code>/api/</code>，<code>/v1/*</code> 会返回本站首页 HTML（HTTP 200）而不是 JSON，客户端因此解析失败、看起来像「不通」。<strong>网关地址请用本页顶部「配置速查」里的地址</strong>：OpenAI 兼容客户端填 <code>{openaiBase}</code>，Claude Code / CC Switch 的 Claude Code 供应商填 <code>{anthropicBase}</code>（<strong>不带 <code>/v1</code></strong>，Claude Code 会自己拼 <code>{messagesPath}</code>），Key 填 <code>sk-wb-...</code>，模型名填<Link to="/models">可用模型</Link>里的别名。</p>
             <h3>提示额度不足 / 429？</h3>
             <p>本月点数、当日点数或 RPM/并发已达上限。四个维度额度都是<strong>账户级</strong>的，所有 Key 共用一份，换 Key 不会增加额度。到 <Link to="/quota">额度用量</Link> 查看实时用量与 429 原因，或到 <Link to="/plans">套餐</Link> 升级。</p>
             <h3>支持流式输出吗？</h3>

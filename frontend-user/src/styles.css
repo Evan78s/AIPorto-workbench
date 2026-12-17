@@ -149,6 +149,12 @@ td.empty { text-align: center; color: var(--muted); padding: 28px; }
 .faq h3 { font-size: 15px; margin-top: 18px; }
 .faq p { color: var(--muted); margin: 4px 0 0; }
 
+/* 配置速查提示条：两类客户端地址、域名坑的醒目说明，/docs 与 /workbench 共用 */
+.config-callout { border-left: 3px solid var(--accent); background: #eff6ff; border-radius: 0 8px 8px 0;
+  padding: 10px 14px; margin: 12px 0; font-size: 13px; line-height: 1.75; }
+.config-callout.warn { border-left-color: #f59e0b; background: #fffbeb; }
+.config-callout code { overflow-wrap: anywhere; }
+
 .models-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
 .models-toolbar input { flex: 1; max-width: 320px; padding: 9px 12px; border: 1px solid var(--border);
   border-radius: 8px; font-size: 14px; }

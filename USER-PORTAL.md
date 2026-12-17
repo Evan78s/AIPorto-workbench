@@ -166,6 +166,8 @@ docker compose -f docker-compose.prod.yaml up -d --force-recreate gateway user-u
 
 网关只注册了 `/v1/*` 与少数精确路由，没有裸 `/chat/completions`：**OpenAI 兼容客户端漏掉 `/v1` 会真的 404**。反过来 Anthropic 客户端多带一个 `/v1` 会变成 `/v1/v1/messages`，被 `/v1/*` 通配接住走 chat 链路、按 OpenAI 格式解析 Anthropic 请求体（响应形状与上游路径都会错），不是干净的 404，排查时更绕。
 
+**用户端可见性**：这两类地址不是只写在文档里。`GET /api/user/config` 是唯一真源，直接下发 `openai_base_url`（根 + `/v1`）与 `anthropic_base_url`（根，不带 `/v1`），前端不再自行拼 `/v1`；用户端 `/docs` 顶部「配置速查」卡片（tab 之外，始终可见）列出对照表、判断口诀、CC Switch 填法与「别填 www 域名」提示，`/workbench` ① 接入配置把两个地址分列且各自带复制按钮，并给两段可直接复制的配置块（OpenAI 兼容 `Agent 配置` 与 `ANTHROPIC_*`）。客户照着页面复制即可，不需要读运营文档。
+
 **切到生图 / 生视频模型不用改地址**：Base URL 和 `POST /v1/chat/completions` 都保持上表那三项配置不变，只把 `model` 换成 `/models` 里标注「图片生成 / 视频生成」的别名。网关按模型名查出能力类型，在 token 预扣之前自动切到对应上游 URL（生图 `/images/generations`、生视频 `/contents/generations/tasks`），请求体里的 `messages` 会被补成 `prompt` / `content[]`（含图生图、图生视频的图片块），成功响应再包成对话格式：图片给 markdown 可直接渲染，视频任务给状态与任务 ID，原始响应完整放在 `aiporto_capability` 字段里。Claude Code 走 `/v1/messages` 时同理，响应包成 Anthropic `message` 形状。见 `UI-README.md` §2.4.1。
 
 **视频任务轮询也在原地址上**：带 `X-Aiporto-Task-Id`（或 `?task_id=`）即查询任务，加 `X-Aiporto-Task-Action: delete` 取消，`action=list` 列任务；查询 / 列表 / 取消都不扣点。响应头 `X-Aiporto-Capability-Model` 回显实际选中的别名，用 `X-Aiporto-Model` 请求头或 `?model=` 带上它即可锁定同一条通道；`X-Aiporto-Capability` 回显切到的能力类型。
