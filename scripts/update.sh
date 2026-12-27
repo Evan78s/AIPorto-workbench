@@ -87,6 +87,8 @@ fi
 # ---------- 4. 重建容器 ----------
 # 注意：用 --force-recreate 确保 .env 变更生效（restart 不会重载环境变量）
 log "[4/6] 重建容器（gateway / admin-ui / user-ui）..."
+# 不带 --profile monitoring：可选监控容器会被 --remove-orphans 清掉，保持 5 个常驻容器。
+# 若确实开着监控，把 --profile monitoring 加回到下面三条命令即可。
 if ! docker compose -f "$COMPOSE_FILE" up -d --build --force-recreate --remove-orphans \
     gateway admin-ui user-ui >>"$LOG" 2>&1; then
   log "容器重建失败，回滚代码到 $OLD_SHORT 并重建..."

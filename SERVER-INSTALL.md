@@ -138,16 +138,17 @@ docker compose -f docker-compose.prod.yaml up -d --build
 docker compose -f docker-compose.prod.yaml ps
 ```
 
-第一次构建镜像会慢几分钟。`ps` 输出里 `STATUS` 一列**全部显示 `healthy`** 才算成功。六个服务分别是：
+第一次构建镜像会慢几分钟。`ps` 输出里 `STATUS` 一列**全部显示 `healthy`** 才算成功。默认常驻 5 个容器：
 
 | 服务 | 作用 | 端口 |
 | --- | --- | --- |
 | `gateway` | API 网关（`/v1/*`、`/api/*`） | 8080 |
 | `postgres` | 数据库 | 内部 |
 | `redis` | 限流与缓存 | 内部 |
-| `admin-ui` | 两个界面的网页 | 8081 |
-| `prometheus` | 监控 | 9090（仅内网） |
-| `node-exporter` | 机器指标 | 内部 |
+| `admin-ui` | 运营后台网页 | 8081 |
+| `user-ui` | 用户中心网页 | 8082 |
+
+`prometheus`（9090）与 `node-exporter` 是可选监控，挂在 `monitoring` profile 下、默认不启动，业务链路不依赖它们。需要时 `docker compose -f docker-compose.prod.yaml --profile monitoring up -d`，详见 `DEPLOYMENT.md` 第 2 节。
 
 如果某个服务没 healthy，看日志：
 

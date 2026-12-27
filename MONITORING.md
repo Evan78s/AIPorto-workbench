@@ -1,5 +1,9 @@
 # 监控指标清单与告警阈值
 
+> **默认是精简部署（5 个容器），Prometheus / node-exporter 未启动。** 网关第 1 节的 `/metrics`、`/healthz`、`/readyz` 与运营后台第 2 节的「异常告警」页都不依赖它们，日常排障照常可用。需要时序存储、PromQL 查询和第 4 节规则时，执行
+> `docker compose -f docker-compose.prod.yaml --profile monitoring up -d`
+> 开启（多 2 个容器）；`docker compose -f docker-compose.prod.yaml up -d --remove-orphans` 关掉。注意当前没有配 Alertmanager，规则只在 Prometheus 内部评估、不会对外发送通知。
+
 ## 1. 网关自曝指标（`GET http://127.0.0.1:8080/metrics`）
 
 零依赖实现，Prometheus 文本格式，不含任何请求体、key 或租户信息。

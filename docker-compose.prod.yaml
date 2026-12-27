@@ -1,5 +1,7 @@
-# 生产编排：网关 + PostgreSQL + Redis + 管理后台 + Prometheus + 主机指标。
+# 生产编排：网关 + PostgreSQL + Redis + 管理后台 + 用户中心 = 5 个常驻容器。
+# 监控（prometheus / node-exporter）是可选 profile，默认不启动，见下方说明。
 # 使用：docker compose -f docker-compose.prod.yaml up -d --build
+#   需要监控时：docker compose -f docker-compose.prod.yaml --profile monitoring up -d
 # 所有凭据来自同目录的 .env（.env.example 是模板，不要填真实值进模板）。
 
 x-logging: &default-logging
@@ -103,7 +105,11 @@ services:
     logging: *default-logging
     networks: [backend]
 
+  # ---- 可选监控：默认不启动，加上 --profile monitoring 才会拉起 ----
+  # 业务链路完全不依赖这两个容器；网关 /healthz、/readyz、/metrics 本身就够日常排障。
+  # alerts.yml 没有配 Alertmanager，规则只在 Prometheus 内部评估、不对外发送通知。
   prometheus:
+    profiles: ["monitoring"]
     image: prom/prometheus:v2.54.1
     restart: unless-stopped
     volumes:
@@ -119,6 +125,7 @@ services:
     networks: [backend]
 
   node-exporter:
+    profiles: ["monitoring"]
     image: prom/node-exporter:v1.8.2
     restart: unless-stopped
     command: ["--path.procfs=/host/proc", "--path.rootfs=/host"]

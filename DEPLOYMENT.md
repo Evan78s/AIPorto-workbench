@@ -44,11 +44,32 @@ docker compose -f docker-compose.prod.yaml ps
 
 `STATUS` 列全部变成 `healthy` 才算成功。第一次构建会慢一些。
 
+**默认起 5 个常驻容器**：`gateway`、`postgres`、`redis`、`admin-ui`、`user-ui`。这是标准分层，不是把服务拆碎：前两个是有状态组件（独立数据卷、独立备份、独立升级周期），网关是唯一的业务进程，两个前端是纯静态 nginx。容器只是进程隔离，多一个容器本身几乎不产生 CPU/内存开销，不要为了「数量少」把数据库塞进网关容器——`update.sh` 每次都会 `--force-recreate` 网关，塞在一起等于每次升级都重启数据库。
+
 | 端口 | 服务 | 建议暴露范围 |
 | --- | --- | --- |
 | 8080 | 网关 API（`/v1/*`、`/api/*`） | 内网或你的 TLS 反代之后 |
 | 8081 | 管理后台界面 | 仅内网；不要直接对公网开放 |
-| 9090 | Prometheus | 仅内网 |
+| 8082 | 用户中心界面 | 仅内网；由 `www` 域名反代 |
+| 9090 | Prometheus（可选，默认不开） | 仅内网 |
+
+### 可选监控（默认关闭）
+
+`prometheus` 与 `node-exporter` 挂在 `monitoring` profile 下，业务链路完全不依赖它们；网关自带的 `/healthz`、`/readyz`、`/metrics` 已覆盖日常排障，`monitoring/alerts.yml` 也没有配 Alertmanager，规则只在 Prometheus 内部评估、不会对外发通知。小内存机器上它们是性价比最低的两个容器（Prometheus 带 30 天 retention，常驻内存通常是其余容器之和）。需要时：
+
+```bash
+# 开启（会多起 2 个容器）
+docker compose -f docker-compose.prod.yaml --profile monitoring up -d
+
+# 关闭并清掉（不带 profile 的 up 会把它们当 orphan 移除）
+docker compose -f docker-compose.prod.yaml up -d --remove-orphans
+```
+
+日常升级脚本自带 `--remove-orphans` 且显式列出 5 个服务，运行时会自动清理这两个容器，无需手动处理。
+
+### 可选：给容器加内存上限
+
+担心某个容器吃满整机内存时，可在 compose 里给服务加 `mem_limit`（上限，不预分配，写宽一点不会误伤）：`postgres: 768m`、`gateway: 512m`、`redis: 256m`、两个 `*-ui: 128m`、`prometheus: 512m`。加上后 `--force-recreate` 生效。
 
 ## 3. 健康检查
 
