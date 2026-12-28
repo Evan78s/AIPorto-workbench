@@ -16,9 +16,9 @@ import (
 // 运营后台「重置当天用量」只放行日额度硬闸，不抹掉真实消费。
 // 这三条口径必须同时成立，UI 与接口文案都从这里取，避免运营误以为账单被清空：
 //  1. 只操作 quota.CreditDayKey 这一把 Redis key（日点数计数）；
-//  2. 月/周期累计、RPM、并发、usage_logs、v_usage_cost、账本流水一律不动；
+//  2. 月/周期累计、RPM、并发、usage_logs、v_usage_cost、账本流水一律不动，已用总量不变；
 //  3. 用户端 /quota 的「今日已用」与网关 429 日闸读同一把 key，因此会同步归零。
-const dailyUsageNote = "仅清零当天日额度计数（放行 429 日闸）；月/周期累计、用量看板、账本流水不变，不是删除消费记录。"
+const dailyUsageNote = "仅清零当天日额度计数（放行当天可用限制 / 429 日闸）；月/周期累计、用量看板、账本流水不变，已用总量不变，不是删除消费记录，也不是白送月额度。"
 
 type dailyUsageResponse struct {
 	TenantID    string `json:"tenant_id"`

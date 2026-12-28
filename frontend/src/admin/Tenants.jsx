@@ -14,6 +14,9 @@ export default function Tenants() {
   const [quota, setQuota] = useState({ plan_id: '', monthly_token_limit: 1000000, rpm_limit: 60, concurrency_limit: 4 })
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
+  const [resetFor, setResetFor] = useState(null)
+  const [resetInfo, setResetInfo] = useState(null)
+  const [resetOk, setResetOk] = useState('')
 
   const field = (k) => (e) => setForm({ ...form, [k]: ['rpm_limit', 'concurrency_limit', 'monthly_token_limit'].includes(k) ? Number(e.target.value) : e.target.value })
 
@@ -47,11 +50,55 @@ export default function Tenants() {
     } catch (err) { setMsg(err.message) } finally { setBusy(false) }
   }
 
+  // 重置前先读当天日闸计数，把「要放行多少」摆给运营确认。
+  async function openReset(t) {
+    setBusy(true); setMsg(''); setResetOk(''); setResetFor(t); setResetInfo(null)
+    try {
+      setResetInfo(await adminAPI.get(`/admin/tenants/${t.id}/daily-usage`))
+    } catch (err) { setMsg(err.message); setResetFor(null) } finally { setBusy(false) }
+  }
+
+  // 只放行当天可用限制（日闸），已用总量 / 账单不变。
+  async function confirmReset() {
+    setBusy(true); setMsg('')
+    try {
+      const r = await adminAPI.post(`/admin/tenants/${resetFor.id}/reset-daily-usage`, {})
+      setResetOk(`${r.tenant_name || resetFor.name}：当天可用限制已放行，日闸 ${Number(r.before || 0).toLocaleString()} 点 → 0；已用总量不变。`)
+      setResetFor(null); setResetInfo(null)
+    } catch (err) { setMsg(err.message) } finally { setBusy(false) }
+  }
+
   return (
     <>
       <h1>租户与 key</h1>
       {error && <div className="error">{error}</div>}
       {msg && <div className="error">{msg}</div>}
+      {resetOk && <div className="ok-msg">{resetOk}</div>}
+
+      {resetFor && (
+        <div className="card">
+          <h2>重置当天用量 · {resetFor.name}</h2>
+          <p className="muted">只放行<strong>当天的可用限制</strong>（429 日闸），<strong>已用总量不变</strong>：月/周期累计、用量看板、账本流水都不动，不是删除消费记录。</p>
+          {resetInfo ? (
+            <>
+              <div className="plan-form">
+                <Field label="统计日期" hint="按网关容器时区划分，北京时间不一定在零点换日">
+                  <input type="text" readOnly value={`${resetInfo.date || '-'}（${resetInfo.timezone || '-'}）`} />
+                </Field>
+                <Field label="当天日闸已用点数" hint="将被清零的值；用户端「今日已用」与 429 日闸读同一处">
+                  <input type="text" readOnly value={`${Number(resetInfo.used_credits || 0).toLocaleString()} 点`} />
+                </Field>
+                <Field label="自动重置时刻" hint="不手工重置也会在此刻自动归零">
+                  <input type="text" readOnly value={resetInfo.auto_reset_at || '-'} />
+                </Field>
+              </div>
+              <div className="notice">{resetInfo.note}</div>
+              <button className="danger" onClick={confirmReset} disabled={busy}>确认放行当天限制</button>{' '}
+              <button className="secondary" onClick={() => { setResetFor(null); setResetInfo(null) }}>取消</button>
+            </>
+          ) : <p className="muted">正在读取当天用量…</p>}
+        </div>
+      )}
 
       {secret && (
         <div className="card">
@@ -127,7 +174,8 @@ export default function Tenants() {
                 <td>{t.active_keys}</td>
                 <td>
                   <button className="secondary" onClick={() => issueKey(t.id)} disabled={busy}>签发 key</button>{' '}
-                  <button className="secondary" onClick={() => { setQuotaFor(t.id); setQuota({ ...quota, monthly_token_limit: t.monthly_token_limit || 1000000 }) }}>设置额度</button>
+                  <button className="secondary" onClick={() => { setQuotaFor(t.id); setQuota({ ...quota, monthly_token_limit: t.monthly_token_limit || 1000000 }) }}>设置额度</button>{' '}
+                  <button className="secondary" onClick={() => openReset(t)} disabled={busy}>重置当天用量</button>
                 </td>
               </tr>
             ))}
