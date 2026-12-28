@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Aiporto 智港｜一键配置模型价格倍率与三档套餐（幂等，可重复执行）
 #
-# 数据源：PRICING-CONFIG.csv（72 行，默认导入 63 行生产价格）
+# 数据源：PRICING-CONFIG.csv（80 行，默认导入 78 行生产价格）
 # 套餐：  PRICING-SETUP.md §0（starter / standard / pro，月费 ¥50 / ¥300 / ¥1,000）
 # 依据：  PRICING-STRATEGY.md §7、§8
 #
@@ -23,7 +23,7 @@
 #   或按 PRICING-SETUP.md §2.4 另建套餐 code，老用户到期后再迁。
 #
 # 可选环境变量：
-#   INCLUDE_ARK_MEDIUM=1   连 8 行方舟 Medium「仅测算」价格也导入（生产不建议）
+#   INCLUDE_ARK_MEDIUM=1   连最后 1 行方舟 AFP「仅测算」价格也导入（官方按量页无报价，生产不建议）
 #   SKIP_MODELS=模型A,模型B 额外跳过（默认已跳过 qwen-deep-research）
 #   PRICING_CUSTOMER_COEFFICIENT  对外定价系数 k，默认 0.9（与网关 .env 同名变量一致）
 #   COMPOSE_FILE / ENV_FILE 覆盖 compose 与 .env 路径
@@ -95,10 +95,11 @@ fi
 
 # ---- 三档套餐常量：必须与 PRICING-SETUP.md §0 完全一致 ----
 # code|name|monthly_token_limit|daily_token_limit|rpm_limit|concurrency_limit|price_per_month
+# 第 4 列 daily 由第 3 列 monthly / 20 派生（与 migrations/015 和后台同源），不要手填别的值。
 PLANS=(
-  "starter|入门版|50000000|2000000|30|2|50"
-  "standard|标准版|300000000|10000000|60|4|300"
-  "pro|专业版|1000000000|35000000|120|8|1000"
+  "starter|入门版|50000000|2500000|30|2|50"
+  "standard|标准版|300000000|15000000|60|4|300"
+  "pro|专业版|1000000000|50000000|120|8|1000"
 )
 
 # 生成写入事务：BEGIN → 前置断言 → 价格 upsert → 套餐 upsert → COMMIT。
@@ -299,9 +300,9 @@ if [ "$MODE" = "verify" ]; then
   echo "本模式只执行验收自检 SQL（只读），不会写入任何数据。"
 else
   if [ "$INCLUDE_ARK" = "1" ]; then
-    echo "将写入价格行: $PRICE_ROWS   （CSV 共 72 行；INCLUDE_ARK_MEDIUM=1 含 8 行方舟测算，仅跳过 qwen-deep-research）"
+    echo "将写入价格行: $PRICE_ROWS   （CSV 共 80 行；INCLUDE_ARK_MEDIUM=1 含 1 行方舟 AFP 测算，仅跳过 qwen-deep-research）"
   else
-    echo "将写入价格行: $PRICE_ROWS   （CSV 共 72 行；默认跳过 8 行方舟仅测算 + qwen-deep-research = 63 行）"
+    echo "将写入价格行: $PRICE_ROWS   （CSV 共 80 行；默认跳过 1 行方舟仅测算 + qwen-deep-research = 78 行）"
   fi
   echo "将写入套餐:   $PLAN_ROWS   （starter / standard / pro）"
   echo "注意：ON CONFLICT 会用 CSV / 手册的值覆盖同名价格行与三档套餐的当前值。"

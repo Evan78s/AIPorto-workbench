@@ -65,8 +65,8 @@ func TestPricingCatalogProductionSplit(t *testing.T) {
 			non++
 		}
 	}
-	if prod != 63 || non != 9 {
-		t.Errorf("内置参考库分组异常：生产 %d（应 63）、非生产 %d（应 9）", prod, non)
+	if prod != 78 || non != 2 {
+		t.Errorf("内置参考库分组异常：生产 %d（应 78）、非生产 %d（应 2）", prod, non)
 	}
 }
 
@@ -76,8 +76,12 @@ func TestPricingCatalogLookup(t *testing.T) {
 		t.Fatalf("基准模型查找失败：%+v ok=%v", ref, ok)
 	}
 	ark, ok := lookupPricingCatalog("doubao-seed-2.0-mini")
-	if !ok || ark.Production {
-		t.Error("方舟仅测算行应能查到原价，但必须标记 Production=false")
+	if !ok || !ark.Production || ark.InputPricePer1M != 0.8 || ark.OutputPricePer1M != 8 {
+		t.Errorf("方舟按量行必须是可导入的生产价（0.80/8.00），实际 %+v ok=%v", ark, ok)
+	}
+	nonProd, ok := lookupPricingCatalog("kimi-k2.8-preview")
+	if !ok || nonProd.Production {
+		t.Error("官方按量页无报价的 AFP 测算行必须标记 Production=false")
 	}
 	if _, ok := lookupPricingCatalog("my-private-model"); ok {
 		t.Error("参考库不该命中未收录的模型")
@@ -179,14 +183,19 @@ func TestSelectBulkPricingItems(t *testing.T) {
 	configured := map[string]configuredPriceRow{"qwen-plus": {in: 4.8, out: 64, mult: 80}}
 
 	items, skipped := selectBulkPricingItems(routes, configured, nil, true, false, baseCost, fallback, coefficient)
-	if len(items) != 2 || len(skipped) != 3 {
-		t.Fatalf("默认应保存 2 个、跳过 3 个，实际 saved=%d skipped=%d", len(items), len(skipped))
+	if len(items) != 3 || len(skipped) != 2 {
+		t.Fatalf("默认应保存 3 个、跳过 2 个，实际 saved=%d skipped=%d", len(items), len(skipped))
 	}
 	if items[0].model != "deepseek-flash" || math.Abs(items[0].mult-10.0) > 1e-9 {
 		t.Errorf("基准模型倍率 = %v, want 10.0", items[0].mult)
 	}
 	if items[1].model != "kimi-k3.1-pro-prime" || math.Abs(items[1].mult-170.0) > 1e-9 {
 		t.Errorf("最贵模型倍率 = %v, want 170.0", items[1].mult)
+	}
+	// 方舟按量行升级为生产价后，一键提取必须能直接给出正确的官方原价倍率。
+	if items[2].model != "doubao-seed-2.0-mini" || math.Abs(items[2].mult-10.0) > 1e-9 ||
+		math.Abs(items[2].in-0.8) > 1e-9 || math.Abs(items[2].out-8.0) > 1e-9 {
+		t.Errorf("方舟按量原价未被一键提取采用：%+v", items[2])
 	}
 	if math.Abs(items[0].in-2.0) > 1e-9 || math.Abs(items[0].out-8.0) > 1e-9 {
 		t.Error("写入价格必须是上游原价，不能用上浮 20% 展示价")
@@ -204,8 +213,8 @@ func TestSelectBulkPricingItems(t *testing.T) {
 	}
 	// only_unconfigured=false 时才允许覆盖已配置价格。
 	items4, _ := selectBulkPricingItems(routes, configured, nil, false, false, baseCost, fallback, coefficient)
-	if len(items4) != 3 {
-		t.Errorf("覆盖模式下应保存 3 个，实际 %d", len(items4))
+	if len(items4) != 4 {
+		t.Errorf("覆盖模式下应保存 4 个，实际 %d", len(items4))
 	}
 }
 

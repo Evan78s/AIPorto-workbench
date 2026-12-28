@@ -139,8 +139,8 @@ func TestPricingConfigCSVIsConsistent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read CSV: %v", err)
 	}
-	if len(records) != 72 {
-		t.Errorf("CSV 应有 72 行数据，实际 %d 行", len(records))
+	if len(records) != 80 {
+		t.Errorf("CSV 应有 80 行数据，实际 %d 行", len(records))
 	}
 
 	var production, ark, research int
@@ -187,8 +187,8 @@ func TestPricingConfigCSVIsConsistent(t *testing.T) {
 			production++
 		}
 	}
-	if production != 63 || ark != 8 || research != 1 {
-		t.Errorf("分组计数异常：生产 %d（应 63）、方舟仅测算 %d（应 8）、超高价排除 %d（应 1）",
+	if production != 78 || ark != 1 || research != 1 {
+		t.Errorf("分组计数异常：生产 %d（应 78）、方舟仅测算 %d（应 1）、超高价排除 %d（应 1）",
 			production, ark, research)
 	}
 
@@ -220,9 +220,9 @@ func TestApplyPricingScriptPlanConstants(t *testing.T) {
 	}
 	s := string(script)
 	for _, row := range []string{
-		"starter|入门版|50000000|2000000|30|2|50",
-		"standard|标准版|300000000|10000000|60|4|300",
-		"pro|专业版|1000000000|35000000|120|8|1000",
+		"starter|入门版|50000000|2500000|30|2|50",
+		"standard|标准版|300000000|15000000|60|4|300",
+		"pro|专业版|1000000000|50000000|120|8|1000",
 	} {
 		if !strings.Contains(s, row) {
 			t.Errorf("脚本缺少套餐常量 %q（与 PRICING-SETUP.md §0 不一致）", row)

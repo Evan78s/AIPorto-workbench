@@ -74,6 +74,7 @@ func (a *API) Mount(r chi.Router, extra ...func(chi.Router)) {
 			r.Delete("/plans/{id}", a.deletePlan)
 			r.Get("/pricing", a.listPricing)
 			r.Get("/pricing/route-models", a.pricingRouteModels)
+			r.Get("/pricing/ark-guide", a.arkPricingGuide)
 			r.Post("/pricing/bulk", a.bulkPricingFromCatalog)
 			r.Get("/pricing-fallback", a.pricingFallback)
 			r.Delete("/pricing/{id}", a.deletePricing)
@@ -199,8 +200,14 @@ func (a *API) createTenant(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "name is required"})
 		return
 	}
-	if req.RpmLimit <= 0 || req.ConcurrencyLimit <= 0 || req.DailyTokenLimit <= 0 {
+	if req.RpmLimit <= 0 || req.ConcurrencyLimit <= 0 {
 		writeJSON(w, 400, map[string]string{"error": "limits must be positive"})
+		return
+	}
+	// 日额度不接收客户端传值：由套餐月额度按 DailyCreditLimit 派生，
+	// 避免后台手填值与鉴权硬闸口径分叉。
+	if req.MonthlyTokenLimit > 0 && DailyCreditLimit(req.MonthlyTokenLimit) <= 0 {
+		writeJSON(w, 400, map[string]string{"error": "monthly_token_limit must be positive"})
 		return
 	}
 
@@ -219,22 +226,25 @@ func (a *API) createTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	planCode := strings.TrimSpace(req.PlanCode)
+	var daily int64
 	if planCode == "" {
 		planCode = "plan-" + randomHex(6)
 		monthly := req.MonthlyTokenLimit
 		if monthly <= 0 {
 			monthly = 1000000
 		}
+		daily = DailyCreditLimit(monthly)
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO plans(id, code, name, monthly_token_limit, rpm_limit, concurrency_limit, daily_token_limit)
 			VALUES($1,$2,$3,$4,$5,$6,$7)
-		`, util.NewID(), planCode, req.Name+" 默认套餐", monthly, req.RpmLimit, req.ConcurrencyLimit, req.DailyTokenLimit); err != nil {
+		`, util.NewID(), planCode, req.Name+" 默认套餐", monthly, req.RpmLimit, req.ConcurrencyLimit, daily); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
 	}
 	var planID string
-	if err := tx.QueryRow(ctx, `SELECT id::text FROM plans WHERE code=$1`, planCode).Scan(&planID); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT id::text, daily_token_limit::bigint FROM plans WHERE code=$1`, planCode).
+		Scan(&planID, &daily); err != nil {
 		writeJSON(w, 400, map[string]string{"error": "plan code not found"})
 		return
 	}
@@ -243,7 +253,7 @@ func (a *API) createTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	apiKey, err := a.insertAPIKey(ctx, tx, tenantID, req.RpmLimit, req.ConcurrencyLimit, req.DailyTokenLimit)
+	apiKey, err := a.insertAPIKey(ctx, tx, tenantID, req.RpmLimit, req.ConcurrencyLimit, daily)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
@@ -264,13 +274,23 @@ func (a *API) issueKey(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		RpmLimit         int   `json:"rpm_limit"`
 		ConcurrencyLimit int   `json:"concurrency_limit"`
-		DailyTokenLimit  int64 `json:"daily_token_limit"`
+		DailyTokenLimit  int64 `json:"daily_token_limit"` // 兼容旧客户端；忽略，按套餐派生
 	}
-	if err := decodeJSON(r, &req); err != nil || req.RpmLimit <= 0 || req.ConcurrencyLimit <= 0 || req.DailyTokenLimit <= 0 {
-		writeJSON(w, 400, map[string]string{"error": "positive rpm_limit, concurrency_limit, daily_token_limit required"})
+	if err := decodeJSON(r, &req); err != nil || req.RpmLimit <= 0 || req.ConcurrencyLimit <= 0 {
+		writeJSON(w, 400, map[string]string{"error": "positive rpm_limit, concurrency_limit required"})
 		return
 	}
-	plain, err := a.insertAPIKey(r.Context(), a.pg, tenantID, req.RpmLimit, req.ConcurrencyLimit, req.DailyTokenLimit)
+	// 日额度不接收客户端传值，直接沿用当前生效套餐的派生值；
+	// api_keys 上这三列只是开通快照，不参与鉴权（见 auth.go）。
+	var daily int64
+	if err := a.pg.QueryRow(r.Context(), `
+		SELECT COALESCE(p.daily_token_limit, 0)::bigint
+		FROM subscriptions s LEFT JOIN plans p ON p.id = s.plan_id
+		WHERE s.tenant_id=$1 AND s.status='active' LIMIT 1`, tenantID).Scan(&daily); err != nil || daily <= 0 {
+		writeJSON(w, 400, map[string]string{"error": "no active plan with daily credit limit for this tenant"})
+		return
+	}
+	plain, err := a.insertAPIKey(r.Context(), a.pg, tenantID, req.RpmLimit, req.ConcurrencyLimit, daily)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
@@ -338,11 +358,13 @@ func (a *API) updateQuota(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	// quota_override 里的日额度也由月额度派生，保证后台展示与套餐硬闸同口径。
+	daily := DailyCreditLimit(req.MonthlyTokenLimit)
 	override, _ := json.Marshal(map[string]any{
 		"monthly_token_limit": req.MonthlyTokenLimit,
 		"rpm_limit":           req.RpmLimit,
 		"concurrency_limit":   req.ConcurrencyLimit,
-		"daily_token_limit":   req.DailyTokenLimit,
+		"daily_token_limit":   daily,
 	})
 	_, err = tx.Exec(ctx, `
 		UPDATE subscriptions SET plan_id = COALESCE(NULLIF($2,''), plan_id), quota_override=$3::jsonb, updated_at=now()
@@ -351,10 +373,10 @@ func (a *API) updateQuota(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	if req.RpmLimit > 0 && req.ConcurrencyLimit > 0 && req.DailyTokenLimit > 0 {
+	if req.RpmLimit > 0 && req.ConcurrencyLimit > 0 && daily > 0 {
 		if _, err := tx.Exec(ctx, `
 			UPDATE api_keys SET rpm_limit=$2, concurrency_limit=$3, daily_token_limit=$4
-			WHERE tenant_id=$1 AND status='active'`, tenantID, req.RpmLimit, req.ConcurrencyLimit, req.DailyTokenLimit); err != nil {
+			WHERE tenant_id=$1 AND status='active'`, tenantID, req.RpmLimit, req.ConcurrencyLimit, daily); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
@@ -408,13 +430,18 @@ func (a *API) createPlan(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "code and name required"})
 		return
 	}
+	daily := DailyCreditLimit(req.MonthlyTokenLimit)
+	if daily <= 0 {
+		writeJSON(w, 400, map[string]string{"error": "positive monthly_token_limit required"})
+		return
+	}
 	_, err := a.pg.Exec(r.Context(), `
 		INSERT INTO plans(id, code, name, monthly_token_limit, rpm_limit, concurrency_limit, daily_token_limit, price_per_month)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8)
 		ON CONFLICT (code) DO UPDATE SET name=EXCLUDED.name, monthly_token_limit=EXCLUDED.monthly_token_limit,
 		rpm_limit=EXCLUDED.rpm_limit, concurrency_limit=EXCLUDED.concurrency_limit,
 		daily_token_limit=EXCLUDED.daily_token_limit, price_per_month=EXCLUDED.price_per_month
-	`, util.NewID(), req.Code, req.Name, req.MonthlyTokenLimit, req.RpmLimit, req.ConcurrencyLimit, req.DailyTokenLimit, req.PricePerMonth)
+	`, util.NewID(), req.Code, req.Name, req.MonthlyTokenLimit, req.RpmLimit, req.ConcurrencyLimit, daily, req.PricePerMonth)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
@@ -437,11 +464,16 @@ func (a *API) updatePlan(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "name required"})
 		return
 	}
+	daily := DailyCreditLimit(req.MonthlyTokenLimit)
+	if daily <= 0 {
+		writeJSON(w, 400, map[string]string{"error": "positive monthly_token_limit required"})
+		return
+	}
 	tag, err := a.pg.Exec(r.Context(), `
 		UPDATE plans SET name=$1, monthly_token_limit=$2, rpm_limit=$3, concurrency_limit=$4,
 		daily_token_limit=$5, price_per_month=$6 WHERE id=$7`,
 		req.Name, req.MonthlyTokenLimit, req.RpmLimit, req.ConcurrencyLimit,
-		req.DailyTokenLimit, req.PricePerMonth, id)
+		daily, req.PricePerMonth, id)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return

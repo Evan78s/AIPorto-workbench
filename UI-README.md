@@ -28,7 +28,7 @@
 | `/admin/usage` | 用量看板 | 按天/按租户/按模型聚合，含 token、点数与费用，按天有曲线 |
 | `/admin/ledger` | 账本流水 | 手动充值、流水列表 |
 | `/admin/alerts` | 异常告警 | 余额低、单日用量 3 倍突增、上游 429 激增 |
-| `/admin/plans` | 套餐与价格 | 新增可售套餐（点数额度，带字段说明）、套餐列表、模型价格 + **输入 / 输出双客户价倍率**录入（含旧单倍率兜底列）、「一键采用建议倍率」、**模型路由 · 参考价提取**（列出路由真实模型名、内置上游原价、建议客户价倍率入/出、通道类型、按量通道亏本红色提醒、未配置提示、一键填入 / 保存 / 一键提取），以及**未配价格兜底**的生效倍率 / 记账成本展示。三个价格表均显示**通道厂商**（即模型路由配置的上游通道编号 `upstream_providers.code`，直接复用 `/admin/pricing/route-models` 已有的 `providers` 字段；不新增表、不按模型名推断，仅运营后台可见，用户端统一白标 `Aiporto 智港`） |
+| `/admin/plans` | 套餐与价格 | 新增可售套餐（点数额度，带字段说明；**每日点数额度 = 月点数 ÷ 20 自动派生，只读**）、套餐列表、模型价格 + **输入 / 输出双客户价倍率**录入（含旧单倍率兜底列）、「一键采用建议倍率」、**方舟通道成本对比与配置指引**（按量 / Agent Plan Small·M·L·Max 四档套餐、逐模型套餐成本与毛利、同月费可换 token、五步配置法与红线，由 `GET /admin/pricing/ark-guide` 下发）、**模型路由 · 参考价提取**（列出路由真实模型名、内置上游原价、建议客户价倍率入/出、通道类型、按量通道亏本红色提醒、未配置提示、一键填入 / 保存 / 一键提取），以及**未配价格兜底**的生效倍率 / 记账成本展示。三个价格表均显示**通道厂商**（即模型路由配置的上游通道编号 `upstream_providers.code`，直接复用 `/admin/pricing/route-models` 已有的 `providers` 字段；不新增表、不按模型名推断，仅运营后台可见，用户端统一白标 `Aiporto 智港`） |
 | `/admin/system` | 系统更新 | 查看当前版本、复制一键升级命令、手动回滚说明（不执行系统操作） |
 | （用户端独立站点 `frontend-user`） | 首页/注册/登录/模型配置/**可用模型**/**额度用量**/用量账单/套餐/订单 | 登录后默认进入 `/workbench`（模型配置）；`/models` 与 `/workbench` 的「可用模型」区都标注**模型功能性质**（文本 / 图片 / 视频等标签、能力说明、按类型筛选）与**支持的输入模态**（文本 / 图片 / 音频 / 视频彩色徽标）；`/quota` 按月点数/单日点数/RPM/并发四维度展示实时额度与 429 诊断，见 `USER-PORTAL.md`，公网域名 `www.aiporto.net`，容器端口 8082 |
 
@@ -94,7 +94,8 @@
 | POST | `/api/admin/tenants/{id}/keys` | 为租户签发额外 API key |
 | GET | `/api/admin/tenants/{id}/keys` | 租户的 key 列表（无哈希、无明文） |
 | PUT | `/api/admin/tenants/{id}/quota` | 设置套餐与限流额度 |
-| GET / POST | `/api/admin/plans` | 套餐列表 / 新建或更新套餐（`monthly_token_limit` 字段语义为月度点数额度，同时返回 `monthly_credit_limit`） |
+| GET / POST | `/api/admin/plans` | 套餐列表 / 新建或更新套餐（`monthly_token_limit` 字段语义为月度点数额度，同时返回 `monthly_credit_limit`；`daily_token_limit` 由月额度 ÷ 20 后端派生，忽略请求传值） |
+| GET | `/api/admin/pricing/ark-guide` | 方舟按量 / Agent Plan 四档套餐的通道成本对比与五步配置指引（唯一真源 `internal/capability/ark_pricing.go`） |
 | GET | `/api/admin/system/version` | 当前构建版本（git commit）与升级命令，只读 |
 | GET | `/api/admin/usage?group=day\|tenant\|model&tenant_id=&days=` | 用量与费用聚合（含 `credits`） |
 | GET | `/api/admin/ledger?tenant_id=` | 账本流水 |
@@ -211,9 +212,9 @@ m_out = k × 官方按量输出单价
 
 | 环节 | 位置 | 行为 |
 | --- | --- | --- |
-| **一键配置** | `scripts/apply-pricing.sh` | 服务器执行 `--apply`，按 `PRICING-CONFIG.csv` 一次幂等写入 63 行生产价格倍率 + 三档套餐（¥50 / ¥300 / ¥1,000），带单事务、存量订阅保护与验收自检；默认只读预演、`--verify` 只复核。见 `PRICING-SETUP.md` §4 方式三 |
+| **一键配置** | `scripts/apply-pricing.sh` | 服务器执行 `--apply`，按 `PRICING-CONFIG.csv` 一次幂等写入 78 行生产价格倍率 + 三档套餐（¥50 / ¥300 / ¥1,000），带单事务、存量订阅保护与验收自检；默认只读预演、`--verify` 只复核。见 `PRICING-SETUP.md` §4 方式三 |
 | 倍率配置 | 后台「套餐与价格」下半页 | 按真实模型名填 `input_multiplier` / `output_multiplier` = `官方按量单价 × k`（默认 0.9，6 位小数），两列必须成对；`credit_multiplier` = `max(1.25 × 输入单价, 输出单价) ÷ PRICING_BASE_COST_PER_1M` 保留作旧口径兜底 / 回滚开关。列表给出 `suggested_input_multiplier` / `suggested_output_multiplier`，「一键采用全部建议倍率」同时刷新两列与旧单倍率 |
-| **参考价提取** | 后台「套餐与价格」→「模型路由 · 参考价提取」 | `GET /admin/pricing/route-models` 按 `routing_rules` 的真实模型名去重，关联 `model_pricing` 标出「分开计费 / 旧口径 / 未配置」；额外带出 `channel_kind`（subscription / payg / mixed / none）与 `channel_warning`。**按量通道 × k<1 会亏约 10%**，页面与 `apply-pricing.sh --verify` ⑦ 只提示、不自动改价（⑦ 是「仍会亏本」待办清单，倍率调够不亏下限后自动消失）。上游原价来自编译进后端的内置参考库（`PRICING-CONFIG.csv`），厂商 `/models` 不返回价格。`POST /admin/pricing/bulk` 单事务只为「尚未配置」的生产模型写入，已配置不覆盖，方舟仅测算与 `qwen-deep-research` 跳过。页面三个价格表统一显示**通道厂商**（即路由配置的上游通道编号 `upstream_providers.code`），直接取 `/admin/pricing/route-models` 已有的 `providers` 字段，不新增表、不新增厂商映射、不进数据库；无对应路由的价格行显示 `—`，用户端仍统一白标 `Aiporto 智港` |
+| **参考价提取** | 后台「套餐与价格」→「模型路由 · 参考价提取」 | `GET /admin/pricing/route-models` 按 `routing_rules` 的真实模型名去重，关联 `model_pricing` 标出「分开计费 / 旧口径 / 未配置」；额外带出 `channel_kind`（subscription / payg / mixed / none）与 `channel_warning`。**按量通道 × k<1 会亏约 10%**，页面与 `apply-pricing.sh --verify` ⑦ 只提示、不自动改价（⑦ 是「仍会亏本」待办清单，倍率调够不亏下限后自动消失）。上游原价来自编译进后端的内置参考库（`PRICING-CONFIG.csv`），厂商 `/models` 不返回价格。`POST /admin/pricing/bulk` 单事务只为「尚未配置」的生产模型写入，已配置不覆盖，方舟 AFP 仅测算与 `qwen-deep-research` 跳过。页面三个价格表统一显示**通道厂商**（即路由配置的上游通道编号 `upstream_providers.code`），直接取 `/admin/pricing/route-models` 已有的 `providers` 字段，不新增表、不新增厂商映射、不进数据库；无对应路由的价格行显示 `—`，用户端仍统一白标 `Aiporto 智港` |
 | 倍率生效 | `routing.routesFor` | 路由缓存 SQL `LEFT JOIN model_pricing`，三组倍率随候选通道一起返回；只有 `input_multiplier` 与 `output_multiplier` **都为正**才置 `Candidate.Split=true`，否则完全回退旧单倍率。非法值收敛到兜底倍率而非低倍率 |
 | **未配价格兜底** | `routing.routesSQL` 的 `fb` CTE | 路由放行但价格表无对应真实模型名时，按 `max(PRICING_FALLBACK_MULTIPLIER, 三类倍率最大值)` 扣点、按 `生效倍率 × 0.8` 元/百万 token 写成本快照；**不免费、不亏本、账单不虚高**。后台 `GET /admin/pricing-fallback` 显示当前生效值与 `customer_coefficient` |
 | 月度硬闸 | `quota` Redis Lua `gw:cr:month:<tenant>:<YYYYMM>`（存量）/ `gw:cr:cycle:<tenant>:<periodStartUnix>`（新购 · 升级） | 请求前原子预扣点数，用尽返回 `429 quota exceeded: monthly_credits`，**周期结束自动换 key 归零、无需 `DEL`**；请求结束按真实用量校正。周期由 `quota.CreditPeriod` 按 `subscriptions.period_start` 派生：`NULL` 走自然月次月 1 号 `EXPIREAT`，非 NULL 从支付时刻按日历月推进（月末 clamp） |
@@ -283,7 +284,7 @@ m_out = k × 官方按量输出单价
 1. **加模型是运营的日常操作，不需要改代码。** `pickAutoCandidates` 与后台 `autoRouteStatusSQL` 都按 `input_modalities` 动态取能力集合，没有任何模型名 / 模态白名单；运营在 `/admin/routes` 新增路由、勾好支持的输入模态并在「套餐与价格」配好倍率后，新模型最迟一个缓存周期就进入候选池，状态卡片自动多出一行并按倍率参与覆盖匹配。`internal/modality` 的 4 类清单、用户端 `modalities` 与能力徽标也已包含 audio / video，新增模型无需动前端映射。
 2. **能不能真的被选中，由端点能力表决定，而不是把模态种类写死在 auto 里。** `autoSupportedModalities` 默认只登记 `text` / `image`；标注了 audio / video 的模型虽已入池，状态卡片标「已入队 · audio/video 待端点适配」，请求需要这些模态时 `SupportedModality` 拒绝放行。将来适配音频 / 视频输入端点后，只需在 `cmd/gateway/main.go` 调一次 `routing.EnableModalities(modality.Audio, modality.Video)` 登记能力：候选选择、场景放行、后台状态卡片、用户端清单全自动跟进，`auto.go` 的挑选逻辑和计费链路一行都不用改。`X-Aiporto-Kind` 显式覆盖已采信全部已登记模态代码，补端点后无需重写识别层。
 
-**因此**：支持图片等多模态**输入**的对话模型上架后会自动出现在 auto 候选池里，这不是设计限制，只是还没上架；上架到能真正调用之间，还差一次输入端点适配，这与「自动入队」不是同一件事。当前 63 行价格表里没有任何 image / video 类输出模型（唯一的 `qwen3-vl-plus` 属图片理解）；已上架的生图 / 生视频模型按 §2.4 走独立端点与按次计费，不会误入 auto 候选池；后续新增同理。
+**因此**：支持图片等多模态**输入**的对话模型上架后会自动出现在 auto 候选池里，这不是设计限制，只是还没上架；上架到能真正调用之间，还差一次输入端点适配，这与「自动入队」不是同一件事。当前 78 行价格表里没有任何 image / video 类输出模型（唯一的 `qwen3-vl-plus` 属图片理解）；已上架的生图 / 生视频模型按 §2.4 走独立端点与按次计费，不会误入 auto 候选池；后续新增同理。
 
 两个需要向用户说明的边界：没有模型能覆盖所需模态时明确报错而非回落文本；故障转移切到更贵的模型时，结算按实际命中模型扣点，因此 auto 是「尽量选便宜」而非「锁定最低价」。计费周期、四维度额度与白标口径都不受 auto 影响。
 

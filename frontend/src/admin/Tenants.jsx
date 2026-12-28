@@ -3,18 +3,19 @@ import { adminAPI, formatNumber } from '../api'
 import { useFetch } from '../components/useFetch'
 import { Field, FieldAction } from '../components/Field'
 
-const emptyForm = { name: '', plan_code: '', rpm_limit: 60, concurrency_limit: 4, daily_token_limit: 100000, monthly_token_limit: 1000000 }
+const dailyOf = (monthly) => Math.max(1, Math.floor(Number(monthly || 0) / 20))
+const emptyForm = { name: '', plan_code: '', rpm_limit: 60, concurrency_limit: 4, monthly_token_limit: 1000000 }
 
 export default function Tenants() {
   const { data, error, reload } = useFetch(() => adminAPI.get('/admin/tenants'), [])
   const [form, setForm] = useState(emptyForm)
   const [secret, setSecret] = useState(null)
   const [quotaFor, setQuotaFor] = useState('')
-  const [quota, setQuota] = useState({ plan_id: '', monthly_token_limit: 1000000, rpm_limit: 60, concurrency_limit: 4, daily_token_limit: 100000 })
+  const [quota, setQuota] = useState({ plan_id: '', monthly_token_limit: 1000000, rpm_limit: 60, concurrency_limit: 4 })
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
 
-  const field = (k) => (e) => setForm({ ...form, [k]: ['rpm_limit', 'concurrency_limit', 'daily_token_limit', 'monthly_token_limit'].includes(k) ? Number(e.target.value) : e.target.value })
+  const field = (k) => (e) => setForm({ ...form, [k]: ['rpm_limit', 'concurrency_limit', 'monthly_token_limit'].includes(k) ? Number(e.target.value) : e.target.value })
 
   async function createTenant(e) {
     e.preventDefault()
@@ -31,7 +32,7 @@ export default function Tenants() {
     setBusy(true); setMsg('')
     try {
       const r = await adminAPI.post(`/admin/tenants/${id}/keys`, {
-        rpm_limit: 60, concurrency_limit: 4, daily_token_limit: 100000,
+        rpm_limit: 60, concurrency_limit: 4,
       })
       setSecret(r)
     } catch (err) { setMsg(err.message) } finally { setBusy(false) }
@@ -77,7 +78,7 @@ export default function Tenants() {
             <input type="number" value={form.concurrency_limit} onChange={field('concurrency_limit')} />
           </Field>
           <Field label="单日点数上限" hint="单日最大点数，防止一天把月额度耗光，每天零点重置">
-            <input type="number" value={form.daily_token_limit} onChange={field('daily_token_limit')} />
+            <input type="text" readOnly value={`${dailyOf(form.monthly_token_limit).toLocaleString()} 点（月点数 ÷ 20，自动）`} />
           </Field>
           <Field label="每月点数上限" hint="一个计费周期内累计可消耗的点数，用完后网关返回 429">
             <input type="number" value={form.monthly_token_limit} onChange={field('monthly_token_limit')} />
@@ -103,7 +104,7 @@ export default function Tenants() {
               <input type="number" value={quota.concurrency_limit} onChange={(e) => setQuota({ ...quota, concurrency_limit: Number(e.target.value) })} />
             </Field>
             <Field label="单日点数上限" hint="单日最大点数，每天零点重置">
-              <input type="number" value={quota.daily_token_limit} onChange={(e) => setQuota({ ...quota, daily_token_limit: Number(e.target.value) })} />
+              <input type="text" readOnly value={`${dailyOf(quota.monthly_token_limit).toLocaleString()} 点（自动）`} />
             </Field>
             <FieldAction><button disabled={busy}>保存额度</button></FieldAction>
             <FieldAction><button type="button" className="secondary" onClick={() => setQuotaFor('')}>取消</button></FieldAction>

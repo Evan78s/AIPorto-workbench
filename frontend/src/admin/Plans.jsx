@@ -1,20 +1,32 @@
 import { Fragment, useState } from 'react'
 import { adminAPI, formatNumber } from '../api'
 import { useFetch } from '../components/useFetch'
+import ArkPricingGuide from './ArkPricingGuide'
 
-// 火山方舟「按量计费 /api/v3」官方模型价格页。与内置参考库里 8 行
-// 「方舟 Medium（仅测算）」的 Agent Plan / Coding Plan AFP 折算价不是同一口径。
+// 火山方舟「按量计费 /api/v3」官方模型价格页。与 Agent Plan 套餐通道按 AFP
+// 抵扣折算出来的内部测算价不是同一口径，两者相差可达 20 倍以上。
 const ARK_OFFICIAL_PRICING_URL = 'https://docs.volcengine.com/docs/ark/model-pricing?lang=zh'
-// 2026-12-06 核对的静态快照，单位 元/M token。统一取高峰时段 / 最高输入长度分段 /
+// 2026-12-28 复核的静态快照，单位 元/M token。统一取高峰时段 / 最高输入长度分段 /
 // 缓存未命中的贵列，与上方表单「取忙时 / 最高档 / 缓存未命中」的填法一致。
+// 与 PRICING-CONFIG.csv 里「方舟按量 /api/v3」组同源（内置参考库由该 CSV 生成）。
 // 只列官方页明确给出、且能对上仓库路由真实模型名的型号；上游调价以官方页为准。
 const ARK_PAYG_REFERENCE = [
   { model: 'doubao-seed-2.0-mini', official: 'Doubao-Seed-2.0-mini · 输入 (128,256] K', input: 0.80, output: 8.00 },
+  { model: 'doubao-seed-2.0-lite', official: 'Doubao-Seed-2.0-lite · 输入 (128,256] K', input: 1.80, output: 10.80 },
+  { model: 'doubao-seed-2.0-pro', official: 'Doubao-Seed-2.0-pro · 输入 (128,256] K', input: 9.60, output: 48.00 },
   { model: 'doubao-seed-2.1-lite', official: 'Doubao-Seed-2.1-lite · 输入 [0,1024] K', input: 0.80, output: 2.70 },
+  { model: 'doubao-seed-2.1-turbo', official: 'Doubao-Seed-2.1-turbo · 输入 [0,256] K', input: 3.00, output: 15.00 },
   { model: 'doubao-seed-2.1-pro', official: 'Doubao-Seed-2.1-pro · 输入 [0,1024] K', input: 6.00, output: 30.00 },
-  { model: 'doubao-seed-evolving', official: 'Doubao-Seed-Evolving · 输入 [0,1024] K', input: 6.00, output: 30.00 },
+  { model: 'doubao-seed-2.2-turbo', official: 'Doubao-Seed-2.2-turbo · 输入 [0,1024] K', input: 3.00, output: 15.00 },
+  { model: 'coze-2.2-turbo', official: 'Coze-2.2-turbo · 输入 [0,1024] K', input: 3.00, output: 15.00 },
+  { model: 'doubao-seed-evolving', official: 'Doubao-Seed-Evolving · 输入 [0,1024] K', input: 3.00, output: 15.00 },
+  { model: 'doubao-seed-character', official: 'Doubao-Seed-Character · 输入 (32,128] K', input: 1.20, output: 6.00 },
+  { model: 'doubao-seed-translation', official: 'Doubao-Seed-Translation', input: 1.20, output: 3.60 },
+  { model: 'glm-5.2', official: 'GLM-5.2', input: 8.00, output: 28.00 },
+  { model: 'glm-5.3-flash', official: 'GLM-5.3-Flash', input: 0.80, output: 2.80 },
   { model: 'glm-5.4', official: 'GLM-5.4', input: 8.00, output: 28.00 },
   { model: 'kimi-k3.1-pro', official: 'Kimi-K3.1-Pro', input: 13.00, output: 68.00 },
+  { model: 'deepseek-v4-flash', official: 'DeepSeek-V4-Flash 正式版', input: 3.00, output: 9.00 },
   { model: 'deepseek-v4.1-flash', official: 'DeepSeek-V4.1-Flash · 高峰时段', input: 2.00, output: 8.00 },
   { model: 'deepseek-v4.1-flash-economy', official: 'DeepSeek-V4.1-Flash 经济版 · 高峰时段', input: 1.60, output: 6.40 },
   { model: 'deepseek-v4-pro', official: 'DeepSeek-V4-Pro 正式版', input: 9.00, output: 27.00 },
@@ -27,9 +39,12 @@ const emptyPrice = {
   model: '', input_price_per_1m: '', output_price_per_1m: '',
   credit_multiplier: '', input_multiplier: '', output_multiplier: '', currency: 'CNY',
 }
+const DAILY_DIVISOR = 20
+const dailyOf = (monthly) => Math.max(1, Math.floor(Number(monthly || 0) / DAILY_DIVISOR))
+
 const emptyPlan = {
   code: '', name: '', monthly_token_limit: 1000000, rpm_limit: 60,
-  concurrency_limit: 4, daily_token_limit: 100000, price_per_month: '', currency: 'CNY',
+  concurrency_limit: 4, price_per_month: '', currency: 'CNY',
 }
 
 export default function Plans() {
@@ -194,7 +209,7 @@ export default function Plans() {
     if (!window.confirm(
       `将按内置参考库（PRICING-CONFIG.csv）为 ${pending.length} 个尚未配置的路由模型保存上游原价，\n` +
       `并按官方原价 × ${customerK} 生成输入 / 输出倍率（旧单倍率按 W/0.8 保留作兜底）。\n` +
-      '已配置的价格不会被覆盖；方舟 Medium 仅测算与 qwen-deep-research 会跳过。\n确认继续？'
+      '已配置的价格不会被覆盖；方舟 AFP 仅测算与 qwen-deep-research 会跳过。\n确认继续？'
     )) return
     setExtracting(true)
     setRouteMsg('')
@@ -216,7 +231,6 @@ export default function Plans() {
         monthly_token_limit: Number(editingPlan.monthly_token_limit),
         rpm_limit: Number(editingPlan.rpm_limit),
         concurrency_limit: Number(editingPlan.concurrency_limit),
-        daily_token_limit: Number(editingPlan.daily_token_limit),
         price_per_month: Number(editingPlan.price_per_month),
       })
       setEditingPlan(null)
@@ -252,7 +266,6 @@ export default function Plans() {
         monthly_token_limit: Number(plan.monthly_token_limit),
         rpm_limit: Number(plan.rpm_limit),
         concurrency_limit: Number(plan.concurrency_limit),
-        daily_token_limit: Number(plan.daily_token_limit),
         price_per_month: Number(plan.price_per_month),
       })
       setSavedPlan(plan.code.trim())
@@ -318,10 +331,10 @@ export default function Plans() {
             <span className="field-example">示例 4 = 最多同时 4 路</span>
           </label>
           <label className="field">
-            <span className="field-label">每日点数额度 <em>必填</em></span>
-            <span className="field-hint">单日最大点数，防止一天把月额度耗光，每天零点重置</span>
-            <input type="number" min="1" value={plan.daily_token_limit} onChange={(e) => setPlan({ ...plan, daily_token_limit: e.target.value })} required />
-            <span className="field-example">示例 2000000 = 每天 200 万点</span>
+            <span className="field-label">每日点数额度 <em>自动</em></span>
+            <span className="field-hint">= 每月点数额度 ÷ {DAILY_DIVISOR}，由后端派生，无需填写；单日最多消耗月额度的 5%，防止一天把月额度耗光，每天零点重置</span>
+            <input type="text" readOnly value={`${dailyOf(plan.monthly_token_limit).toLocaleString()} 点`} />
+            <span className="field-example">示例 月 5000 万点 → 日 250 万点</span>
           </label>
           <label className="field">
             <span className="field-label">月费（元）<em>必填</em></span>
@@ -373,8 +386,8 @@ export default function Plans() {
               <input type="number" min="1" value={editingPlan.rpm_limit} onChange={(e) => setEditingPlan({ ...editingPlan, rpm_limit: e.target.value })} required /></label>
             <label className="field"><span className="field-label">并发数</span>
               <input type="number" min="1" value={editingPlan.concurrency_limit} onChange={(e) => setEditingPlan({ ...editingPlan, concurrency_limit: e.target.value })} required /></label>
-            <label className="field"><span className="field-label">每日点数额度</span>
-              <input type="number" min="1" value={editingPlan.daily_token_limit} onChange={(e) => setEditingPlan({ ...editingPlan, daily_token_limit: e.target.value })} required /></label>
+            <label className="field"><span className="field-label">每日点数额度（自动 = 月点数 ÷ {DAILY_DIVISOR}）</span>
+              <input type="text" readOnly value={`${dailyOf(editingPlan.monthly_token_limit).toLocaleString()} 点`} /></label>
             <label className="field"><span className="field-label">月费（元）</span>
               <input type="number" step="0.01" min="0" value={editingPlan.price_per_month} onChange={(e) => setEditingPlan({ ...editingPlan, price_per_month: e.target.value })} required />
               <span className="field-hint">填 0 会从用户购买页下架（下架比删除更安全）</span></label>
@@ -457,20 +470,21 @@ export default function Plans() {
         </form>
       </div>
 
+      <ArkPricingGuide />
       <div className="card table-wrap">
         <h2>上游官方价格参考 · 火山方舟（按量计费）</h2>
         <p className="muted" style={{ marginTop: 0, lineHeight: 1.8 }}>
           官方价格页：<a href={ARK_OFFICIAL_PRICING_URL} target="_blank" rel="noreferrer">{ARK_OFFICIAL_PRICING_URL}</a>
-          （核对日期 2026-12-06，单位 元/M token）。这是 <code>/api/v3</code> <strong>按 token 后付费</strong>的报价，
+          （核对日期 2026-12-28，单位 元/M token）。这是 <code>/api/v3</code> <strong>按 token 后付费</strong>的报价，
           同一型号会因<strong>输入长度分段、高峰 / 空闲时段、缓存命中、在线推理常规 / 低延迟 / 低优 / 批量推理</strong>而不同；
           下方速查表统一按「高峰时段 / 最高输入长度档 / 缓存未命中」的<strong>贵列</strong>取值，
           与上方表单「取忙时 / 最高档 / 缓存未命中」的填法一致。这是静态快照，上游调价后以官方页为准；
           分段计费要按<strong>整个请求</strong>所属区间的单价计，不要混用低档价。
         </p>
         <p className="muted" style={{ borderLeft: '3px solid #dc2626', paddingLeft: 12, lineHeight: 1.8 }}>
-          <strong>别把订阅套餐折算价当按量价。</strong>内置参考库里标「方舟 Medium（仅测算）」的 8 行来自
-          Agent Plan / Coding Plan 的 AFP 抵扣折算，<strong>不是这个官方页的报价</strong>；官方明确这类订阅套餐的文本生成模型
-          不可用于 API 调用、且有共享限流，所以「一键提取」会跳过它们。
+          <strong>别把订阅套餐折算价当按量价。</strong>内置参考库里「方舟按量 /api/v3」组已按 2026-12-28 官方报价更新为<strong>可导入的生产价</strong>，
+          一键提取会直接采用；仅剩 <code>kimi-k2.8-preview</code> 一行是 Agent Plan 的 AFP 抵扣折算（官方按量页无报价），仍会被跳过。
+          官方明确这类订阅套餐的文本生成模型不可用于 API 调用、且有共享限流，所以不能拿它的折算价当上游成本。
           例如 <code>doubao-seed-2.0-mini</code> 订阅折算 0.05 / 0.05，按量最高档是 0.80 / 8.00（客户价倍率 {fmt6(0.8 * customerK)} / {fmt6(8 * customerK)}），相差 128 倍；
           <code>doubao-seed-2.1-pro</code> 0.50 / 0.50 → 6.00 / 30.00，相差 48 倍。
           若生产通道用的是方舟按量版，请按官方页或下方速查表在上方表单配置，套用订阅折算价会让倍率严重偏低，按量通道直接亏本。
