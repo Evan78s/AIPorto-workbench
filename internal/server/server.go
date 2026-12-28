@@ -122,7 +122,7 @@ func New(addr string, h *proxy.Handler, st *store.Store, cfg config.Config) *htt
 	providers := payment.New(cfg)
 	userAPI := userapi.New(st.PG, st.RDB, cfg, mail, providers)
 
-	consoleAPI := consoleapi.New(st.PG, cfg)
+	consoleAPI := consoleapi.New(st.PG, st.RDB, cfg)
 	// 后台订单管理复用管理员双因素鉴权，作为额外路由注入。
 	consoleAPI.Mount(r, userAPI.RegisterAdminRoutes)
 	userAPI.Mount(r)

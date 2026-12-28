@@ -14,16 +14,19 @@ import (
 	"time"
 
 	"aiporto/internal/config"
+	"aiporto/internal/quota"
 	"aiporto/internal/util"
 	"aiporto/internal/version"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 )
 
 type API struct {
 	pg         *pgxpool.Pool
+	limiter    *quota.Limiter // 与网关额度硬闸共用同一 Redis 客户端，只读/重置日计数
 	pepper     []byte
 	masterKey  []byte // 上游厂商 key 的 AES-GCM 主密钥，仅用于加密入库，绝不外泄
 	adminUser  string
@@ -33,9 +36,10 @@ type API struct {
 	cfg        config.Config // 只读配置：支付状态接口需要，私钥字段绝不序列化输出
 }
 
-func New(pg *pgxpool.Pool, cfg config.Config) *API {
+func New(pg *pgxpool.Pool, rdb redis.UniversalClient, cfg config.Config) *API {
 	return &API{
 		pg:         pg,
+		limiter:    quota.New(rdb),
 		pepper:     cfg.KeyPepper,
 		masterKey:  cfg.MasterKey,
 		adminUser:  cfg.AdminUser,
@@ -61,6 +65,9 @@ func (a *API) Mount(r chi.Router, extra ...func(chi.Router)) {
 			r.Post("/tenants/{id}/keys", a.issueKey)
 			r.Get("/tenants/{id}/keys", a.adminListKeys)
 			r.Put("/tenants/{id}/quota", a.updateQuota)
+			// 当天用量：只读确认 + 重置日额度硬闸（不动月累计与账单）。
+			r.Get("/tenants/{id}/daily-usage", a.tenantDailyUsage)
+			r.Post("/tenants/{id}/reset-daily-usage", a.resetTenantDailyUsage)
 			r.Get("/plans", a.listPlans)
 			r.Post("/plans", a.createPlan)
 			r.Put("/plans/{id}", a.updatePlan)
